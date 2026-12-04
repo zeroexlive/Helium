@@ -131,7 +131,7 @@ static void greg_to_jalali(int gy, int gm, int gd, int *jy, int *jm, int *jd) {
     }
     *jy = y;
 }
-static void fmt_date_fa(char *buf, size_t cap, const char *iso) {
+void hl_fmt_date_fa(char *buf, size_t cap, const char *iso) {
     int gy, gm, gd;
     if (!iso || sscanf(iso, "%d-%d-%d", &gy, &gm, &gd) != 3) {
         snprintf(buf, cap, "%s", iso ? iso : "—");
@@ -290,7 +290,7 @@ int hl_route_table(hl_db *db, const char *route_id, hl_table *out) {
             if (sqlite3_column_type(st, c) == SQLITE_NULL) snprintf(buf, sizeof buf, "—");
             else if (f == 'm') hl_format_money(buf, sizeof buf, sqlite3_column_int64(st, c));
             else if (f == 'q') hl_format_qty(buf, sizeof buf, sqlite3_column_int64(st, c));
-            else if (f == 'j') fmt_date_fa(buf, sizeof buf, (const char *)sqlite3_column_text(st, c));
+            else if (f == 'j') hl_fmt_date_fa(buf, sizeof buf, (const char *)sqlite3_column_text(st, c));
             else snprintf(buf, sizeof buf, "%s", (const char *)sqlite3_column_text(st, c));
             cells[rows * cols + c] = xstrdup(buf);
         }

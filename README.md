@@ -24,6 +24,7 @@ ctest --test-dir build --output-on-failure
 ./build/helium                 # GUI; database in ~/.local/share/helium/
 ./build/helium --seed --db /tmp/helium.db
 ./build/helium --route sale-edit --dark
+./build/helium --seed --db /tmp/helium.db --export-pdf latest /tmp/invoice.pdf --page a4
 ```
 
 Core-only (no GUI, used by tests/CI):
@@ -60,6 +61,13 @@ at build time with pinned SHA256 hashes and installed to
 this repository. At runtime fonts are searched in `$HELIUM_FONT_DIR`,
 `./assets/fonts`, the installed share dir, and system font dirs; Noto
 Sans/Kufi Arabic is only a fallback if Vazirmatn is missing.
+
+Invoice PDF export (print-preview / invoice-detail screens, or
+`--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]`) renders
+A4/A5/80mm-thermal invoices with embedded subset Vazirmatn via
+Cairo + Pango + fontconfig, detected at build time (`HELIUM_PDF`,
+default on). Without those libraries the export returns a clear
+error and the rest of the app builds unchanged.
 
 ## What works
 

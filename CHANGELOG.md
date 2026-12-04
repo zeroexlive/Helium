@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+- Invoice PDF export: `hl_export_invoice_pdf` (A4/A5/80mm thermal,
+  multi-page, embedded Vazirmatn, joined Persian via Cairo/Pango,
+  optional dependency), PDF button + page-size choice on the print
+  preview and invoice detail screens, and headless
+  `--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]`.
 - No data in code: schema + chart of accounts read from
   `migrations/001_init.sql` at runtime; sample data moved to
   `data/sample.sql`, loaded only on explicit `--seed`.

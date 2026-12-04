@@ -216,12 +216,60 @@ static int backup_restore_and_format(void) {
     printf("backup/restore/format ok\n");
     return 0;
 }
+static int pdf_export(void) {
+    hl_db *db = fresh();
+    CHECK(hl_seed_sample(db) == HL_OK);
+    char idbuf[32] = "";
+    CHECK(hl_get_setting(db, "latest_sale_id", idbuf, sizeof idbuf) == HL_OK);
+    int64_t sale_id = atoll(idbuf);
+    CHECK(sale_id > 0);
+    int64_t latest = 0;
+    CHECK(hl_latest_invoice_id(db, &latest) == HL_OK && latest > 0);
+    const char *paths[3] = {"helium-test-invoice-a4.pdf",
+                            "helium-test-invoice-a5.pdf",
+                            "helium-test-invoice-thermal.pdf"};
+    for (int i = 0; i < 3; i++) {
+        int rc = hl_export_invoice_pdf(db, sale_id, paths[i], i);
+        if (rc != HL_OK && strstr(hl_last_error(db), "not built")) {
+            printf("pdf export skipped (deps not built)\n");
+            hl_close(db);
+            return 0;
+        }
+        CHECK(rc == HL_OK);
+        FILE *f = fopen(paths[i], "rb");
+        CHECK(f != NULL);
+        fseek(f, 0, SEEK_END);
+        long size = ftell(f);
+        CHECK(size > 5000);
+        fseek(f, 0, SEEK_SET);
+        char *data = malloc((size_t)size + 1);
+        CHECK(data != NULL);
+        CHECK(fread(data, 1, (size_t)size, f) == (size_t)size);
+        data[size] = 0;
+        fclose(f);
+        CHECK(memcmp(data, "%PDF", 4) == 0);
+        /* Embedded (subset) Vazirmatn font name appears in the PDF
+         * (binary-safe search; streams contain NUL bytes). */
+        int font_found = 0;
+        for (long i = 0; i + 9 <= size; i++)
+            if (memcmp(data + i, "Vazirmatn", 9) == 0) font_found = 1;
+        CHECK(font_found);
+        free(data);
+        remove(paths[i]);
+    }
+    CHECK(hl_export_invoice_pdf(db, 999999, "x.pdf", HL_PAGE_A4)
+          == HL_ERR_NOT_FOUND);
+    hl_close(db);
+    printf("pdf export ok\n");
+    return 0;
+}
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
     if (purchase_transfer_expense_cheque()) return 1;
     if (setup_and_sample_sql()) return 1;
     if (backup_restore_and_format()) return 1;
+    if (pdf_export()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

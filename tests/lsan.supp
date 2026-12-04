@@ -1,0 +1,11 @@
+# Fontconfig/Pango/Cairo keep process-global font caches that are not
+# freed at exit; these are library-owned, not Helium allocations.
+leak:libfontconfig
+leak:libpango
+leak:libpangocairo
+leak:libpangoft2
+leak:libcairo
+leak:libglib
+leak:libgobject
+leak:libharfbuzz
+leak:libfreetype

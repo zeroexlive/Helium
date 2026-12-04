@@ -45,4 +45,6 @@ int hl_stock_out(hl_db *db, int64_t product_id, int64_t warehouse_id,
 int hl_stock_in(hl_db *db, int64_t product_id, int64_t warehouse_id,
                 hl_qty qty_milli, hl_money value_in);
 int hl_is_service(hl_db *db, int64_t product_id);
+/* Gregorian ISO date -> Jalali with Persian digits (query.c). */
+void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
 #endif

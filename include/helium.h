@@ -170,6 +170,16 @@ int hl_route_table(hl_db *db, const char *route_id, hl_table *out);
 void hl_table_free(hl_table *t);
 int hl_export_route_csv(hl_db *db, const char *route_id, const char *path);
 
+/* Invoice PDF export (sale/purchase/return/quotation). Rendered with
+ * Cairo+Pango and embedded Vazirmatn when those libraries were found at
+ * build time; otherwise returns HL_ERR with a clear message. All data
+ * comes from the database. */
+enum hl_page_size { HL_PAGE_A4 = 0, HL_PAGE_A5 = 1, HL_PAGE_THERMAL80 = 2 };
+int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
+                          int page_size);
+/* Most recent sale/purchase/return/quotation document id. */
+int hl_latest_invoice_id(hl_db *db, int64_t *out_id);
+
 /* Product list for invoice editor. */
 typedef struct { int64_t id; char name[128]; hl_money sale_price, purchase_price; hl_qty stock_milli; } hl_product_info;
 int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count);

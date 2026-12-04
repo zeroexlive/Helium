@@ -9,9 +9,12 @@
   no IME composition handling of our own (committed text only), caret
   placement in heavily mixed-direction strings is approximate, and
   multi-line note fields edit as a single logical line.
-- Printing: no native print pipeline yet. The print route previews the
-  invoice and exports CSV/text; A4/A5/thermal templates and PDF export are
-  not implemented.
+- Printing: invoice PDF export is implemented (A4/A5/80mm thermal,
+  multi-page with repeated table header, embedded subset Vazirmatn) via
+  Cairo/Pango when those libraries are found at build time
+  (`HELIUM_PDF`, default on; without them the export returns a clear
+  error). There is still no direct-to-printer pipeline; print the PDF
+  with the OS viewer. Windows PDF build is untested.
 - Login is a local route only: no password hashing/roles enforcement yet
   (users table exists; do not rely on it for access control). Single
   business file; business switching is not implemented.

@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <time.h>
 
 typedef struct {
@@ -21,6 +22,7 @@ typedef struct {
     char filter[128];
     char status[256];
     int page;
+    int pdf_page;       /* HL_PAGE_A4 / HL_PAGE_A5 / HL_PAGE_THERMAL80 */
     /* invoice editor */
     char inv_contact[128], inv_number[32], inv_date[32], inv_warehouse[64];
     char inv_original[32], inv_reason[64], inv_method[64], inv_cash[64];
@@ -142,7 +144,8 @@ static void load_fonts(cui_ctx *ui) {
     dirs[6] = "/usr/share/fonts";
     dirs[7] = NULL;
     cui_font regular = -1, medium = -1, bold = -1;
-    for (int i = 0; dirs[i]; i++) {
+    for (int i = 0; i < 7; i++) {
+        if (!dirs[i] || !dirs[i][0]) continue;
         if (regular < 0) try_font(ui, dirs[i], "Vazirmatn-Regular.ttf", &regular);
         if (medium < 0) try_font(ui, dirs[i], "Vazirmatn-Medium.ttf", &medium);
         if (bold < 0) try_font(ui, dirs[i], "Vazirmatn-Bold.ttf", &bold);
@@ -884,6 +887,53 @@ static void set_status_ok(const char *msg) { snprintf(A.status, sizeof A.status,
 static void set_status_err(void) {
     snprintf(A.status, sizeof A.status, "خطا: %s", hl_last_error(A.db));
 }
+
+/* --- invoice PDF export (core service; Cairo/Pango + Vazirmatn) --- */
+static int have_file_dialog(void) {
+    const char *path = getenv("PATH");
+    if (!path) return 0;
+    static const char *tools[] = {"zenity", "kdialog", NULL};
+    char buf[2048];
+    snprintf(buf, sizeof buf, "%s", path);
+    for (char *dir = strtok(buf, ":"); dir; dir = strtok(NULL, ":")) {
+        for (int i = 0; tools[i]; i++) {
+            char full[1024];
+            snprintf(full, sizeof full, "%s/%s", dir, tools[i]);
+            if (access(full, X_OK) == 0) return 1;
+        }
+    }
+    return 0;
+}
+static void export_invoice_pdf_ui(void) {
+    int64_t doc = 0;
+    if (hl_latest_invoice_id(A.db, &doc) != HL_OK) { set_status_err(); return; }
+    char path[1024];
+    snprintf(path, sizeof path, "helium-invoice-%lld.pdf", (long long)doc);
+    if (have_file_dialog()) {
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_SAVE,
+            .title = "خروجی PDF فاکتور", .filter_name = "PDF",
+            .filter = "pdf", .default_name = path};
+        if (!cui_app_file_dialog(NULL, &opts, path, sizeof path))
+            return; /* user cancelled */
+    }
+    if (hl_export_invoice_pdf(A.db, doc, path, A.pdf_page) == HL_OK) {
+        char msg[240];
+        snprintf(msg, sizeof msg, "PDF فاکتور ذخیره شد: %.180s", path);
+        set_status_ok(msg);
+    } else set_status_err();
+}
+static void pdf_controls(cui_ctx *ui) {
+    cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+            .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, "اندازه صفحه", 12, C_MUTED, 0);
+        static const char *sizes[] = {"A4", "A5", "حرارتی ۸۰"};
+        cui_segmented(ui, "pdf-page-size", sizes, 3, &A.pdf_page);
+        cui_spacer(ui);
+        if (cui_button(ui, "خروجی PDF", .variant = CUI_BUTTON_PRIMARY,
+                       .icon = CUI_ICON_DOWNLOAD))
+            export_invoice_pdf_ui();
+    }
+}
 static void form_save(const char *route) {
     char today[32]; today_iso(today, sizeof today);
     int64_t id = 0, doc = 0;
@@ -1316,8 +1366,9 @@ static void print_view(cui_ctx *ui) {
     cui_separator(ui);
     table_view(ui, route_by_id("invoice-view"), 0);
     cui_separator(ui);
-    text_r(ui, "مبلغ نهایی از اسناد ثبت‌شده محاسبه می‌شود. چاپ بومی در نسخه فعلی با خروجی متنی/CSV انجام می‌شود.",
+    text_r(ui, "مبلغ نهایی از اسناد ثبت‌شده محاسبه می‌شود. خروجی PDF با فونت وزیرمتن جاسازی‌شده ساخته می‌شود.",
            12, C_MUTED, 0);
+    pdf_controls(ui);
     card_end(ui);
 }
 static const char *next_route(const char *id) {
@@ -1359,9 +1410,7 @@ static void page_action(const HlRoute *route) {
         return;
     }
     if (!strcmp(route->id, "print")) {
-        if (hl_export_route_csv(A.db, "invoice-view", "helium-invoice.csv") == HL_OK)
-            set_status_ok("خروجی فاکتور ذخیره شد: helium-invoice.csv");
-        else set_status_err();
+        export_invoice_pdf_ui();
         return;
     }
     if (!strcmp(route->kind, "report") || !strcmp(route->kind, "reports")) {
@@ -1432,6 +1481,7 @@ static void frame(cui_ctx *ui) {
                     else if (!strcmp(route->kind, "detail")) {
                         card_begin(ui, "detail");
                         text_r(ui, "اقلام سند", 15, C_TEXT, 1);
+                        pdf_controls(ui);
                         /* invoice-view cols are not in pages.js; supply headers via table */
                         hl_table t;
                         if (hl_route_table(A.db, "invoice-view", &t) == HL_OK) {
@@ -1486,15 +1536,25 @@ static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) 
 }
 int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
-    int seed = 0;
+    const char *pdf_doc = NULL, *pdf_path = NULL;
+    int seed = 0, pdf_page = HL_PAGE_A4;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
         else if (!strcmp(argv[i], "--route") && i + 1 < argc) route = argv[++i];
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--dark")) A.dark = 1;
         else if (!strcmp(argv[i], "--seed")) seed = 1;
+        else if (!strcmp(argv[i], "--export-pdf") && i + 2 < argc) {
+            pdf_doc = argv[++i]; pdf_path = argv[++i];
+        }
+        else if (!strcmp(argv[i], "--page") && i + 1 < argc) {
+            const char *pg = argv[++i];
+            pdf_page = !strcmp(pg, "a5") ? HL_PAGE_A5 :
+                       !strcmp(pg, "thermal") ? HL_PAGE_THERMAL80 : HL_PAGE_A4;
+        }
         else if (!strcmp(argv[i], "--help")) {
             printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
+                   "       [--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]]\n"
                    "  First run on a fresh database opens business setup.\n"
                    "  --seed explicitly loads sample data from data/sample.sql.\n");
             return 0;
@@ -1516,6 +1576,21 @@ int main(int argc, char **argv) {
             fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
             return 1;
         }
+    }
+    if (pdf_path) {
+        int64_t doc = 0;
+        int rc = !strcmp(pdf_doc, "latest")
+                     ? hl_latest_invoice_id(A.db, &doc)
+                     : (doc = atoll(pdf_doc), HL_OK);
+        if (rc == HL_OK) rc = hl_export_invoice_pdf(A.db, doc, pdf_path, pdf_page);
+        if (rc != HL_OK) {
+            fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
+            hl_close(A.db);
+            return 1;
+        }
+        printf("PDF saved: %s\n", pdf_path);
+        hl_close(A.db);
+        return 0;
     }
     /* First opening: setup, never the main page with predefined data. */
     if (!hl_is_configured(A.db)) route = "setup";
