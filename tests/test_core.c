@@ -263,6 +263,139 @@ static int pdf_export(void) {
     printf("pdf export ok\n");
     return 0;
 }
+
+/* Spec §6.2: purchase 100 @60,000 on credit, sell 5 @100,000 on credit,
+ * receive 100,000, return 2 healthy units. */
+static int spec_acceptance_62(void) {
+    hl_db *db = fresh();
+    int64_t supplier, customer, product, wh, cash, doc;
+    CHECK(hl_create_contact(db, "2001", "تأمین‌کننده", "supplier", "0912", 0, &supplier) == HL_OK);
+    CHECK(hl_create_contact(db, "2002", "علی رضایی", "customer", "0913", 0, &customer) == HL_OK);
+    CHECK(hl_create_product(db, "SKU-62", "کالای نمونه", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "W01", "انبار اصلی", &wh) == HL_OK);
+    CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
+    hl_line pl = {product, 100000, 60000};
+    hl_invoice purchase = {.kind = HL_DOC_PURCHASE, .contact_id = supplier,
+        .warehouse_id = wh, .date = "2026-02-01", .idempotency_key = "p62",
+        .lines = &pl, .line_count = 1};
+    CHECK(hl_post_invoice(db, &purchase, &doc) == HL_OK);
+    /* Double-post with same key is idempotent. */
+    int64_t dup;
+    CHECK(hl_post_invoice(db, &purchase, &dup) == HL_OK_DUPLICATE && dup == doc);
+    hl_line sl = {product, 5000, 100000};
+    hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = customer,
+        .warehouse_id = wh, .date = "2026-02-02", .idempotency_key = "s62",
+        .lines = &sl, .line_count = 1};
+    int64_t sale_id;
+    CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
+    CHECK(hl_post_payment(db, 1, customer, cash, 100000, "2026-02-03",
+                          sale_id, "pay62", &doc) == HL_OK);
+    hl_line rl = {product, 2000, 100000};
+    hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = customer,
+        .warehouse_id = wh, .date = "2026-02-04", .original_document_id = sale_id,
+        .idempotency_key = "r62", .lines = &rl, .line_count = 1};
+    CHECK(hl_post_invoice(db, &ret, &doc) == HL_OK);
+    /* Over-return (4 > 3 remaining) and void-with-dependents rejected. */
+    hl_line rl2 = {product, 4000, 100000};
+    hl_invoice ret2 = ret; ret2.lines = &rl2; ret2.idempotency_key = "r62b";
+    CHECK(hl_post_invoice(db, &ret2, &doc) == HL_ERR_OVER_RETURN);
+    CHECK(hl_void_document(db, sale_id, "test") == HL_ERR_VALIDATION);
+    hl_qty qty; hl_money value, bal, net, cogs; int balanced;
+    CHECK(hl_stock(db, product, wh, &qty, &value) == HL_OK);
+    CHECK(qty == 97000);
+    CHECK(hl_contact_balance(db, customer, &bal) == HL_OK && bal == 200000);
+    CHECK(hl_net_sales(db, &net) == HL_OK && net == 300000);
+    CHECK(hl_cogs(db, &cogs) == HL_OK && cogs == 180000);
+    CHECK(net - cogs == 120000);
+    CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
+    hl_close(db);
+    printf("spec 6.2 acceptance ok\n");
+    return 0;
+}
+
+/* Spec services: search normalization, pickers, archive, duplicate/delete
+ * draft, notifications, theme JSON, password auth. */
+static int spec_services(void) {
+    hl_db *db = fresh();
+    int64_t contact, product, wh, cash, doc;
+    CHECK(hl_create_contact(db, "3001", "كريم يوسفي", "customer", "09120001122", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "SKU-9", "ماوس", "عدد", 0, 1000, 2000, 5000, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "W01", "انبار", &wh) == HL_OK);
+    CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
+    CHECK(hl_opening_stock(db, product, wh, 3000, 1000, "2026-01-01", &doc) == HL_OK);
+    /* Search: Persian ی/ک query matches Arabic ي/ك name; Persian digits
+     * match Latin phone digits. */
+    hl_search_result res[16]; int n = 0;
+    CHECK(hl_search_global(db, "کریم", res, 16, &n) == HL_OK && n >= 1);
+    CHECK(res[0].kind == HL_SEARCH_CONTACT && res[0].id == contact);
+    CHECK(hl_search_global(db, "۰۹۱۲", res, 16, &n) == HL_OK && n >= 1);
+    CHECK(hl_search_global(db, "sku-9", res, 16, &n) == HL_OK && n >= 1);
+    CHECK(res[0].kind == HL_SEARCH_PRODUCT);
+    /* Picker lists carry IDs. */
+    hl_named named[8]; int cnt = 0;
+    CHECK(hl_list_contacts(db, named, 8, &cnt) == HL_OK && cnt == 1 && named[0].id == contact);
+    CHECK(hl_list_warehouses(db, named, 8, &cnt) == HL_OK && cnt == 1 && named[0].id == wh);
+    CHECK(hl_list_cash_accounts(db, named, 8, &cnt) == HL_OK && cnt == 1 && named[0].id == cash);
+    /* Archive/reactivate + edit. */
+    CHECK(hl_set_contact_archived(db, contact, 1) == HL_OK);
+    CHECK(hl_list_contacts(db, named, 8, &cnt) == HL_OK && named[0].archived == 1);
+    CHECK(hl_set_contact_archived(db, contact, 0) == HL_OK);
+    CHECK(hl_update_contact(db, contact, "کریم یوسفی", "both", "0912", 5000) == HL_OK);
+    CHECK(hl_set_product_active(db, product, 0) == HL_OK);
+    CHECK(hl_set_product_active(db, product, 1) == HL_OK);
+    /* Sale -> duplicate to draft (no links) -> delete draft; posted delete
+     * rejected; document info/lines scoped to correct ID. */
+    hl_line ln = {product, 1000, 2000};
+    hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact, .warehouse_id = wh,
+        .date = "2026-01-02", .idempotency_key = "svc-sale", .lines = &ln, .line_count = 1};
+    int64_t sale_id, draft_id;
+    CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
+    CHECK(hl_duplicate_document(db, sale_id, &draft_id) == HL_OK && draft_id != sale_id);
+    hl_document_info info;
+    CHECK(hl_document_info_get(db, draft_id, &info) == HL_OK);
+    CHECK(strcmp(info.status, "draft") == 0 && info.paid == 0 &&
+          info.original_document_id == 0 && info.total == 2000);
+    CHECK(hl_delete_draft(db, sale_id) == HL_ERR_VALIDATION);
+    CHECK(hl_delete_draft(db, draft_id) == HL_OK);
+    CHECK(hl_document_info_get(db, sale_id, &info) == HL_OK && info.id == sale_id);
+    hl_table t;
+    CHECK(hl_document_lines_table(db, sale_id, &t) == HL_OK && t.rows == 1);
+    hl_table_free(&t);
+    CHECK(hl_contact_ledger_table(db, contact, &t) == HL_OK && t.rows >= 1);
+    hl_table_free(&t);
+    /* Notifications: stock 2 <= low-stock 5. */
+    hl_notification notes[8]; int nn = 0;
+    CHECK(hl_notifications(db, notes, 8, &nn) == HL_OK && nn >= 1);
+    /* Theme JSON round-trip + invalid rejection. */
+    CHECK(hl_set_setting(db, "ui.theme_mode", "1") == HL_OK);
+    CHECK(hl_set_setting(db, "ui.accent_hex", "#087f70") == HL_OK);
+    CHECK(hl_theme_export(db, "helium-theme-test.json") == HL_OK);
+    CHECK(hl_set_setting(db, "ui.theme_mode", "0") == HL_OK);
+    CHECK(hl_theme_import(db, "helium-theme-test.json") == HL_OK);
+    char v[64] = "";
+    CHECK(hl_get_setting(db, "ui.theme_mode", v, sizeof v) == HL_OK && strcmp(v, "1") == 0);
+    FILE *f = fopen("helium-theme-bad.json", "wb");
+    CHECK(f != NULL);
+    fputs("{\"helium_theme\":1,\"preferences\":{\"ui.font_size\":\"999\"}}", f);
+    fclose(f);
+    CHECK(hl_theme_import(db, "helium-theme-bad.json") == HL_ERR_VALIDATION);
+    remove("helium-theme-test.json"); remove("helium-theme-bad.json");
+    /* Password auth (PBKDF2 when OpenSSL built). */
+    int rc = hl_set_user_password(db, "owner", "s3cret-pass");
+    if (rc == HL_OK) {
+        CHECK(hl_user_has_password(db, "owner") == 1);
+        CHECK(hl_verify_user_password(db, "owner", "s3cret-pass") == HL_OK);
+        CHECK(hl_verify_user_password(db, "owner", "wrong") == HL_ERR_VALIDATION);
+        char role[32] = "";
+        CHECK(hl_user_role(db, "owner", role, sizeof role) == HL_OK && role[0]);
+    } else {
+        printf("password hashing not built; skipped\n");
+    }
+    hl_close(db);
+    printf("spec services ok\n");
+    return 0;
+}
+
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -270,6 +403,8 @@ int main(void) {
     if (setup_and_sample_sql()) return 1;
     if (backup_restore_and_format()) return 1;
     if (pdf_export()) return 1;
+    if (spec_acceptance_62()) return 1;
+    if (spec_services()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

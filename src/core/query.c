@@ -245,7 +245,10 @@ static const RouteQuery QUERIES[] = {
      "JOIN documents d ON d.id=l.document_id JOIN products p ON p.id=l.product_id "
      "WHERE d.kind IN (3,4) AND d.status='posted'", "sqsm"},
     {"backup",
-     "SELECT 'ledger-backup.db',date('now'),'', 'سالم'", "sjss"},
+     "SELECT (SELECT value FROM settings WHERE key='last_backup_path'),"
+     "(SELECT value FROM settings WHERE key='last_backup_date'),'','سالم' "
+     "WHERE EXISTS(SELECT 1 FROM settings WHERE key='last_backup_path')",
+     "sjss"},
     {"audit", "SELECT at,actor,COALESCE((SELECT number FROM documents WHERE id=audit_logs.document_id),'—'),action,detail FROM audit_logs ORDER BY id DESC LIMIT 200", "sssss"},
     {"users", "SELECT username,role,CASE WHEN active THEN 'فعال' ELSE 'غیرفعال' END FROM users", "sss"},
     {"invoice-view",

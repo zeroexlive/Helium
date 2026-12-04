@@ -660,6 +660,17 @@ int hl_void_document(hl_db *db, int64_t document_id, const char *reason) {
     }
     int rc = HL_OK;
     if (strcmp(status, "posted") != 0) rc = hl_fail(db, HL_ERR_VALIDATION, "only posted documents can be voided");
+    /* Dependency check: posted returns or payment allocations against this
+     * document must be corrected first; never silently orphan them. */
+    if (!rc) {
+        int64_t deps = hl_scalar_i64(db,
+            "SELECT (SELECT COUNT(*) FROM documents WHERE original_document_id=?1 AND status='posted')"
+            "+(SELECT COUNT(*) FROM payment_allocations WHERE document_id=?1)",
+            document_id, NULL);
+        if (deps > 0)
+            rc = hl_fail(db, HL_ERR_VALIDATION,
+                         "document has dependent returns/allocations; correct them first");
+    }
     /* Reverse stock movements (inbound reversal may fail if stock was consumed). */
     if (!rc) {
         sqlite3_stmt *mv = hl_prep(db, "SELECT product_id,warehouse_id,qty_delta_milli,value_delta FROM stock_movements WHERE document_id=?1 ORDER BY id DESC");

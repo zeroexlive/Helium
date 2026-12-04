@@ -15,15 +15,20 @@
   (`HELIUM_PDF`, default on; without them the export returns a clear
   error). There is still no direct-to-printer pipeline; print the PDF
   with the OS viewer. Windows PDF build is untested.
-- Login is a local route only: no password hashing/roles enforcement yet
-  (users table exists; do not rely on it for access control). Single
-  business file; business switching is not implemented.
+- Login: owner password is PBKDF2-HMAC-SHA256 hashed (OpenSSL; clear
+  error when not built) and verified when set; lock forces the login
+  route. No rate limiting, business selector, or full role matrix yet
+  (viewer role is blocked from posting in the UI only). Single business
+  file; business switching is not implemented.
 - Backdated stock-affecting edits are not replayed; posted-document
   revision (reverse-and-replace with dependent returns/payments) is not
   implemented — void-by-reversal is available instead.
-- Invoice editor selects the first contact/warehouse/cash account and
-  products by row order; autocomplete pickers are not implemented yet.
-  Return posting uses the latest posted sale recorded in settings.
+- Invoice/payment/stock forms have searchable pickers; return source is
+  chosen by document number (no source picker/eligible-lines UI yet).
+  Appearance Latin-digit display and full English LTR localization are
+  partial (preference stored; brand/direction only). XLSX export, report
+  date controls, posted-document revision, and direct printing are not
+  implemented. See FEATURE_MATRIX.md for the full per-route audit.
 - Reports are correct derivations from posted ledgers but have no
   date-range controls yet. Balance sheet groups by account group only.
 - Windows/MSVC build is untested; verified on Linux with GCC in this VM.

@@ -85,6 +85,23 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
         hl_close(db);
         return NULL;
     }
+    /* Migration v2 (auth columns) applied when missing; schema evolution
+     * only, no data. */
+    {
+        sqlite3_stmt *st = hl_prep(db, "PRAGMA table_info(users)");
+        int have_hash = 0, have_salt = 0;
+        if (st) {
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const char *col = (const char *)sqlite3_column_text(st, 1);
+                if (col && !strcmp(col, "password_hash")) have_hash = 1;
+                if (col && !strcmp(col, "password_salt")) have_salt = 1;
+            }
+            sqlite3_finalize(st);
+        }
+        if (!have_hash) hl_exec(db, "ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''");
+        if (!have_salt) hl_exec(db, "ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''");
+        hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(2)");
+    }
     return db;
 }
 void hl_close(hl_db *db) {
@@ -225,6 +242,18 @@ int hl_backup(hl_db *db, const char *dest_path) {
     if (bk) sqlite3_backup_finish(bk);
     sqlite3_close(dest);
     if (rc != SQLITE_DONE) return hl_fail(db, HL_ERR, "backup failed");
+    hl_set_setting(db, "last_backup_path", dest_path);
+    {
+        sqlite3_stmt *st = hl_prep(db, "SELECT date('now')");
+        char today[32] = "";
+        if (st) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                snprintf(today, sizeof today, "%s",
+                         (const char *)sqlite3_column_text(st, 0));
+            sqlite3_finalize(st);
+        }
+        if (today[0]) hl_set_setting(db, "last_backup_date", today);
+    }
     hl_audit(db, "پشتیبان‌گیری", 0, dest_path);
     return HL_OK;
 }
@@ -275,7 +304,10 @@ void hl_normalize_fa(const char *in, char *out, size_t cap) {
         else { cp = *p & 0x07; len = 4; }
         for (int i = 1; i < len && p[i]; i++) cp = (cp << 6) | (p[i] & 0x3F);
         p += len;
-        if (cp == 0x064A) cp = 0x06CC;       /* ي -> ی */
+        if (cp >= 0x06F0 && cp <= 0x06F9) cp = '0' + (cp - 0x06F0);
+        else if (cp >= 0x0660 && cp <= 0x0669) cp = '0' + (cp - 0x0660);
+        else if (cp >= 'A' && cp <= 'Z') cp = cp - 'A' + 'a';
+        else if (cp == 0x064A) cp = 0x06CC;       /* ي -> ی */
         else if (cp == 0x0643) cp = 0x06A9;  /* ك -> ک */
         else if (cp == 0x0629) cp = 0x0647;  /* ة -> ه */
         else if (cp == 0x200C || (cp >= 0x064B && cp <= 0x0652)) continue;

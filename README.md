@@ -1,9 +1,10 @@
-# Helium / لِجر
+# Helium / هلیوم
 
 Native offline desktop accounting and inventory application, implemented in
 C11 with [CUI](https://github.com/yappologistic/CUI) (pinned v1.5.0) and
-SQLite. Persian-first RTL interface reproducing the Ledger design kit
-(49 routes, `assets/tokens.json` palette, 224px right sidebar, 65px header).
+SQLite. Persian-first RTL interface based on the design kit, implementing
+the functional specification in `docs/FUNCTIONAL-UI-SPEC.md` (50 routes
+including Appearance; see `FEATURE_MATRIX.md` for honest status), `assets/tokens.json` palette, 224px right sidebar, 65px header).
 No webview, Electron, Python or local HTTP server at runtime.
 
 > Alpha. Not production-ready and not regulatory/tax compliant. Iranian tax
@@ -24,6 +25,7 @@ ctest --test-dir build --output-on-failure
 ./build/helium                 # GUI; database in ~/.local/share/helium/
 ./build/helium --seed --db /tmp/helium.db
 ./build/helium --route sale-edit --dark
+./build/helium --route appearance   # theme/accent/font/layout preferences
 ./build/helium --seed --db /tmp/helium.db --export-pdf latest /tmp/invoice.pdf --page a4
 ```
 

@@ -97,7 +97,7 @@ endif()
 
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c src/core/seed.c
-  src/core/pdf.c)
+  src/core/pdf.c src/core/spec.c)
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
 # SQL files (schema/sample) are read at runtime, never embedded. These are
@@ -106,6 +106,14 @@ target_compile_definitions(helium-core PRIVATE
   HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
   HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium")
 target_link_libraries(helium-core PUBLIC helium_sqlite)
+find_package(OpenSSL QUIET)
+if(OPENSSL_FOUND)
+  target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_OPENSSL)
+  target_link_libraries(helium-core PUBLIC OpenSSL::Crypto)
+  message(STATUS "Helium: password hashing via OpenSSL ${OPENSSL_VERSION}")
+else()
+  message(WARNING "Helium: OpenSSL not found; password hashing disabled")
+endif()
 if(HELIUM_PDF_DEPS_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_PDF=1)
   target_include_directories(helium-core PRIVATE ${HELIUM_PDF_DEPS_INCLUDE_DIRS})

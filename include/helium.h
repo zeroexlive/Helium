@@ -1,4 +1,4 @@
-/* Helium / Ledger core API. Money is signed int64 minor units (toman by
+/* Helium core API. Money is signed int64 minor units (toman by
  * default); quantities are signed int64 milli-units (1000 = 1 unit).
  * No floating point is ever used for money or quantities. */
 #ifndef HELIUM_H
@@ -184,6 +184,61 @@ int hl_latest_invoice_id(hl_db *db, int64_t *out_id);
 typedef struct { int64_t id; char name[128]; hl_money sale_price, purchase_price; hl_qty stock_milli; } hl_product_info;
 int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count);
 
+
+/* --- Functional-spec services (search, pickers, document actions,
+ * notifications, preferences/theme, local auth) --- */
+typedef struct { int64_t id; char name[160]; char sub[160]; hl_money balance; int archived; } hl_named;
+int hl_list_contacts(hl_db *db, hl_named *out, int cap, int *count);
+int hl_list_warehouses(hl_db *db, hl_named *out, int cap, int *count);
+int hl_list_cash_accounts(hl_db *db, hl_named *out, int cap, int *count);
+int hl_set_contact_archived(hl_db *db, int64_t contact_id, int archived);
+int hl_set_product_active(hl_db *db, int64_t product_id, int active);
+int hl_update_contact(hl_db *db, int64_t id, const char *name, const char *kind,
+                      const char *phone, hl_money credit_limit);
+int hl_update_product(hl_db *db, int64_t id, const char *name, const char *unit,
+                      hl_money purchase_price, hl_money sale_price, hl_qty low_stock_milli);
+int hl_find_contact_by_code(hl_db *db, const char *code, int64_t *out_id);
+int hl_find_product_by_sku(hl_db *db, const char *sku, int64_t *out_id);
+int hl_find_document_by_number(hl_db *db, const char *number, int64_t *out_id, int *out_kind);
+int hl_contact_ledger_table(hl_db *db, int64_t contact_id, hl_table *out);
+int hl_document_lines_table(hl_db *db, int64_t document_id, hl_table *out);
+typedef struct {
+    int64_t id; int kind; char number[64]; char status[32];
+    char date[32]; char due_date[32]; char contact[160]; char warehouse[128];
+    int64_t contact_id, warehouse_id, original_document_id;
+    hl_money total, discount, tax, paid, remaining; char note[256];
+} hl_document_info;
+int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *out);
+/* Duplicate into a new draft (no payment/return links). */
+int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id);
+/* Delete only an unposted draft; posted documents are rejected. */
+int hl_delete_draft(hl_db *db, int64_t document_id);
+/* Export an already-filtered grid (all matching rows) as CSV. */
+int hl_export_table_csv(const hl_table *t, const char *const *headers, int nheaders,
+                        const char *path);
+
+enum hl_search_kind { HL_SEARCH_CONTACT = 1, HL_SEARCH_PRODUCT = 2, HL_SEARCH_DOCUMENT = 3 };
+typedef struct { int kind; int64_t id; char title[160]; char sub[160]; } hl_search_result;
+/* Normalized (Persian/Arabic letters+digits) search over contacts,
+ * products and documents. Query is matched as substring. */
+int hl_search_global(hl_db *db, const char *query, hl_search_result *out, int cap, int *count);
+
+typedef struct { char title[160]; char detail[200]; char route[48]; } hl_notification;
+int hl_notifications(hl_db *db, hl_notification *out, int cap, int *count);
+
+/* Versioned visual-preference JSON (ui.* settings only, no business data). */
+int hl_theme_export(hl_db *db, const char *path);
+int hl_theme_import(hl_db *db, const char *path);
+
+/* Local auth: PBKDF2-HMAC-SHA256 via OpenSSL when built with it;
+ * otherwise a clear error. Passwords are never stored or logged. */
+int hl_set_user_password(hl_db *db, const char *username, const char *password);
+/* HL_OK if correct (or no password set), HL_ERR_VALIDATION if wrong. */
+int hl_verify_user_password(hl_db *db, const char *username, const char *password);
+int hl_user_has_password(hl_db *db, const char *username);
+int hl_user_role(hl_db *db, const char *username, char *out, size_t cap);
+
+void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
 /* Formatting/parsing: Persian digits + thousands separator; parse accepts
  * Persian/Arabic/Latin digits and separators. */
 void hl_format_money(char *buf, size_t cap, hl_money value);

@@ -1,4 +1,4 @@
-/* Generated from the design kit pages.js (49 routes). Titles/columns are
+/* Design-kit routes (49) plus the functional-spec appearance route (50). Titles/columns are
  * the visual contract; row data always comes from the database. */
 typedef struct { const char *id,*title,*sub,*icon,*action,*kind; int ncols; const char *cols[6]; } HlRoute;
 static const HlRoute ROUTES[] = {
@@ -51,5 +51,6 @@ static const HlRoute ROUTES[] = {
  {"print","پیش‌نمایش چاپ فاکتور","چاپ A4 / A5 / حرارتی","print","چاپ","print",0,{"","","","","",""}},
  {"setup","راه‌اندازی کسب‌وکار","ایجاد پرونده محلی و تنظیمات اولیه","settings","شروع کار","form",0,{"","","","","",""}},
  {"login","ورود به برنامه","انتخاب کسب‌وکار و ورود محلی","shield","ورود","form",0,{"","","","","",""}},
+ {"appearance","ظاهر برنامه","تم، رنگ، فونت و چیدمان رابط کاربری","settings","ذخیره ظاهر","appearance",0,{"","","","","",""}},
 };
 #define ROUTE_COUNT (int)(sizeof ROUTES/sizeof ROUTES[0])

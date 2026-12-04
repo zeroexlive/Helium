@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- Functional-spec tranche (see FEATURE_MATRIX.md): Helium/هلیوم branding,
+  gallery nav removed, sidebar collapse/persist, normalized global search
+  (contacts/products/documents/commands, Enter/Esc), Ctrl+K/N/S/P
+  shortcuts, list status filter/sort/filtered CSV export, searchable
+  contact/product/warehouse/cash pickers in invoice/payment/stock forms,
+  document details by correct ID + duplicate-to-draft + void with
+  dependency check + delete-draft-only, archive/reactivate
+  contacts/products, Appearance route (theme light/dark/system, accent
+  presets + contrast-validated custom HEX, font/table/icon size, UI
+  scale, density, radius, sidebar, zebra/grid, contrast, motion, live
+  preview, apply/cancel/reset, validated theme JSON export/import,
+  persisted preferences), low-stock/due notifications, user menu + lock,
+  PBKDF2-HMAC-SHA256 owner password (OpenSSL) with login verification,
+  spec §6.2 acceptance test. Remaining gaps are listed in
+  FEATURE_MATRIX.md and docs/LIMITATIONS.md.
 - Invoice PDF export: `hl_export_invoice_pdf` (A4/A5/80mm thermal,
   multi-page, embedded Vazirmatn, joined Persian via Cairo/Pango,
   optional dependency), PDF button + page-size choice on the print

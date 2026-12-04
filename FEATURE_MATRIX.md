@@ -1,0 +1,96 @@
+# Helium feature matrix
+
+Audit against `docs/FUNCTIONAL-UI-SPEC.md` (normative, 50 routes).
+Status meanings: **implemented** = handler + service + persistence work;
+**tested** = covered by an automated test in `tests/test_core.c` /
+`tests/test_text.c`; **partial** = real but incomplete vs spec;
+**blocked** = not implemented / cannot work yet. Rendered-only controls
+are never marked done. Alpha: not production-ready, no tax compliance.
+
+Summary (routes): 0 fully implemented, 50 partial, 0 blocked.
+Core acceptance §6.2 and the original acceptance scenario are tested.
+
+## Global shell
+
+| Control | Status | Evidence / gap |
+|---|---|---|
+| Sidebar modules, active highlight | implemented | `sidebar()` groups; gallery nav removed |
+| Sidebar collapse + persisted width/collapsed | implemented | `prefs_save()` `ui.sidebar_*`; appearance slider/switch |
+| Breadcrumbs | partial | text only, not clickable parents |
+| Back with filters/selection | partial | no history stack; selection IDs retained in App state |
+| Global search contacts/products/documents/commands | implemented, tested (core) | `hl_search_global`, normalized ی/ي ک/ك + Persian/Arabic digits; Enter opens first, Esc dismisses; arrow-key selection missing |
+| Theme toggle persists | implemented | header toggle writes `ui.theme_mode` |
+| Lock (explicit label/tooltip) | implemented | header lock + user menu; locked state forces login route |
+| Notifications low-stock/due/cheques | implemented, tested (core) | `hl_notifications`; click navigates |
+| User menu (appearance/settings/users/lock/logout) | partial | no profile edit / switch business (single file) |
+| Native title bar | partial | OS/CUI window controls; no unsaved-work close confirm |
+| Lists: search/status filter/sort/pagination | implemented | normalized filter, status select applied, header-click sort, dynamic rows (no 512 cap) |
+| Lists: date/type filters, resizable columns, context menu | partial | not implemented |
+| Export filtered CSV (all matching rows) | implemented, tested (core helper) | `hl_export_table_csv`; XLSX not implemented (not offered) |
+| Forms: validation via core, status after commit | partial | inline field errors / dirty-cancel confirm missing |
+| Shortcuts Ctrl+K/N/S/P, Esc, Tab | implemented | frame `cui_shortcut`; Tab in custom fields |
+| Document duplicate/void/delete-draft | implemented, tested | `hl_duplicate_document`, void dependency check, `hl_delete_draft` |
+| Correct posted (revision) | blocked | void-by-reversal only |
+| Loading/empty/no-results/error states | partial | empty/no-results + status errors; no loading/permission-denied screens |
+
+## Routes
+
+| Route | Status | Evidence / gap |
+|---|---|---|
+| dashboard | partial | DB KPIs/chart/quick actions, drill-down buttons, refresh, low-stock/overdue; no period selector |
+| contacts | partial | search/filter/sort/export, details/edit/archive/reactivate; type/balance filters missing |
+| contact | partial | scoped ledger + running balance, prefilled sale/purchase/payment; tabs/date filter/statement export missing |
+| contact-edit | partial | create + update selected; opening balance document, full fields missing |
+| sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
+| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add/remove rows, discount/tax recalc, draft/post, due date; availability warning, dirty confirm missing |
+| return-edit | partial | source by document number, core eligibility/original cost; source picker + eligible-lines UI missing |
+| quotation | partial | no stock/accounting effect, draft; validity/convert-to-sale missing |
+| invoice-view | partial | correct ID header/lines/paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
+| products | partial | search/filter/export, edit, archive/reactivate, Kardex link; category/type/stock filters missing |
+| product-edit | partial | create + update selected; category/unit management, image, opening-stock flow missing |
+| inventory | partial | DB balances/value, filters/sort/export; scoped actions limited |
+| warehouses | partial | list; create via setup/stock flows, no dedicated editor |
+| stock-ledger | partial | movement ledger; not scoped to selected product |
+| stock-adjust / stock-count / stock-transfer | partial | product/warehouse pickers, core posting; multi-line count sheet missing |
+| payments | partial | list + document actions; allocation editor/auto-allocate missing |
+| payment-edit | partial | contact/cash pickers, date; allocation to specific invoice missing in UI (core supports) |
+| cash | partial | balances list; account editor missing |
+| cash-transfer | partial | from/to cash pickers, core transfer |
+| expenses | partial | list; details link generic |
+| expense-edit | partial | cash/contact pickers, core posting; category picker is free text |
+| cheques | partial | list, due notifications; settle action not in UI (core supports) |
+| cheque-edit | partial | contact picker, due date; status transitions missing |
+| accounts | partial | chart list; account editor missing |
+| journal | partial | list; details opens manual editor, not read-only detail |
+| journal-edit | partial | two-line balanced manual journal; multi-line editor missing |
+| reports | partial | hub links to 9 reports |
+| report-contacts/sales/stock/profit/balance/trial/ledger/cash/returns | partial | DB-derived, CSV export; date/as-of controls, drill-down, print missing |
+| settings | partial | business/currency/language save, link to appearance; numbering/defaults missing |
+| fiscal | partial | rename/close period; create/edit periods, opening wizard, reopen missing |
+| backup | partial | real SQLite backup + last-backup row from settings; schedule/retention/verify/restore UI missing (core restore exists) |
+| audit | partial | append-only list + export; search/filter missing |
+| users | partial | list; create/role matrix/reset/disable UI missing (core password/role helpers exist) |
+| print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
+| setup | partial | business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; storage path/browse/restore missing |
+| login | partial | password verify when set (PBKDF2), lock state; business selector, rate limiting, show/hide missing |
+| appearance | partial | theme light/dark/system, accent presets + custom HEX contrast check, font/table/icon size, scale, density, radius, sidebar width/collapsed, zebra/grid, contrast, motion, live preview, apply/save-close/cancel/reset, theme JSON export/import (validated), persisted `ui.*`; Latin digits + full English LTR are stored/partial only |
+
+## Core (§4/§6)
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Integer money / milli quantities, overflow checks | tested | `hl_add_money`, `hl_mul_qty_price` |
+| Atomic posting, idempotency, rollback | tested | duplicate key, negative-stock multi-line rollback |
+| Double-entry journals balanced | tested | `hl_journals_balanced` in acceptance tests |
+| Weighted-average cost, original-cost returns | tested | §6.2 + original acceptance |
+| Over-return / over-allocation rejection | tested | both acceptance tests |
+| Void dependency check | tested | void with return+allocation rejected |
+| Draft/quotation no effects | tested | draft test |
+| Closed-period rejection | tested | fiscal test |
+| Backup/restore (SQLite backup API) | tested | backup/restore test |
+| Password hashing PBKDF2-HMAC-SHA256 (OpenSSL) | tested | set/verify/wrong-password; clear error if OpenSSL absent |
+| Role checks | partial | viewer blocked from posting in UI; no service-layer matrix |
+| Backdated recosting | blocked | not replayed |
+| Single-instance, clean shutdown | partial | not enforced |
+| Windows/MSVC | blocked | untested |
+| IME composition | partial | committed text only, joined/shaped display |
