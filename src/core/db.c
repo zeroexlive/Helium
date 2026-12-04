@@ -179,6 +179,121 @@ int hl_load_sql(hl_db *db, const char *rel, const char *env_var) {
 int hl_is_configured(hl_db *db) {
     return hl_scalar_i64(db, "SELECT COUNT(*) FROM businesses", 0, NULL) > 0;
 }
+
+/* --- persisted session (settings session.* keys, no secrets) --- */
+static void session_now(hl_db *db, char *out, size_t cap) {
+    sqlite3_stmt *st = hl_prep(db, "SELECT datetime('now')");
+    out[0] = 0;
+    if (st) {
+        if (sqlite3_step(st) == SQLITE_ROW)
+            snprintf(out, cap, "%s", (const char *)sqlite3_column_text(st, 0));
+        sqlite3_finalize(st);
+    }
+}
+static int session_write(hl_db *db, const char *state, const char *username,
+                         int64_t user_id, int stamp_login) {
+    char now[32], idbuf[32], business[128] = "";
+    session_now(db, now, sizeof now);
+    snprintf(idbuf, sizeof idbuf, "%lld", (long long)user_id);
+    hl_get_setting(db, "business_name", business, sizeof business);
+    int rc = hl_set_setting(db, "session.state", state);
+    if (rc == HL_OK) rc = hl_set_setting(db, "session.username", username ? username : "");
+    if (rc == HL_OK) rc = hl_set_setting(db, "session.user_id", idbuf);
+    if (rc == HL_OK) rc = hl_set_setting(db, "session.business_name", business);
+    if (rc == HL_OK && stamp_login) rc = hl_set_setting(db, "session.login_at", now);
+    if (rc == HL_OK) rc = hl_set_setting(db, "session.updated_at", now);
+    return rc;
+}
+static void session_read_raw(hl_db *db, hl_session *out) {
+    char state[32] = "", idbuf[32] = "";
+    memset(out, 0, sizeof *out);
+    out->state = HL_SESSION_NONE;
+    if (hl_get_setting(db, "session.state", state, sizeof state) == HL_OK) {
+        if (!strcmp(state, "active")) out->state = HL_SESSION_ACTIVE;
+        else if (!strcmp(state, "locked")) out->state = HL_SESSION_LOCKED;
+        else if (!strcmp(state, "logged_out")) out->state = HL_SESSION_LOGGED_OUT;
+    }
+    hl_get_setting(db, "session.username", out->username, sizeof out->username);
+    if (hl_get_setting(db, "session.user_id", idbuf, sizeof idbuf) == HL_OK)
+        out->user_id = strtoll(idbuf, NULL, 10);
+    hl_get_setting(db, "session.business_name", out->business_name,
+                   sizeof out->business_name);
+    if (!out->business_name[0])
+        hl_get_setting(db, "business_name", out->business_name,
+                       sizeof out->business_name);
+    hl_get_setting(db, "session.login_at", out->login_at, sizeof out->login_at);
+    hl_get_setting(db, "session.updated_at", out->updated_at,
+                   sizeof out->updated_at);
+}
+int hl_session_get(hl_db *db, hl_session *out) {
+    if (!out) return hl_fail(db, HL_ERR_VALIDATION, "session out required");
+    session_read_raw(db, out);
+    if (!hl_is_configured(db)) {
+        /* First use: initial setup only, whatever stale keys exist. */
+        out->state = HL_SESSION_NONE;
+        out->user_id = 0;
+        return HL_OK;
+    }
+    if (out->state != HL_SESSION_NONE) return HL_OK;
+    /* Legacy configured DB (pre-session): migrate to an active owner
+     * session instead of forcing setup/login on existing users. */
+    char username[128] = "";
+    snprintf(username, sizeof username, "%s", out->username);
+    if (!username[0])
+        hl_get_setting(db, "owner_username", username, sizeof username);
+    if (!username[0]) {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT username FROM users WHERE active=1 ORDER BY id LIMIT 1");
+        if (st) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                snprintf(username, sizeof username, "%s",
+                         (const char *)sqlite3_column_text(st, 0));
+            sqlite3_finalize(st);
+        }
+    }
+    if (username[0] && hl_session_start(db, username) == HL_OK) {
+        session_read_raw(db, out);
+        return HL_OK;
+    }
+    /* Owner setting without a user row (or no user at all): still treat
+     * as logged in; never dead-end a configured database at login. */
+    session_write(db, "active", username, 0, 1);
+    session_read_raw(db, out);
+    return HL_OK;
+}
+int hl_session_start(hl_db *db, const char *username) {
+    if (!username || !*username)
+        return hl_fail(db, HL_ERR_VALIDATION, "username required");
+    if (!hl_is_configured(db))
+        return hl_fail(db, HL_ERR_VALIDATION, "not configured");
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT id FROM users WHERE username=?1 AND active=1");
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+    int64_t user_id = 0;
+    if (sqlite3_step(st) == SQLITE_ROW) user_id = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    if (!user_id) return hl_fail(db, HL_ERR_NOT_FOUND, "user not found");
+    return session_write(db, "active", username, user_id, 1);
+}
+int hl_session_lock(hl_db *db) {
+    hl_session s;
+    int rc = hl_session_get(db, &s);
+    if (rc != HL_OK) return rc;
+    if (s.state == HL_SESSION_NONE || s.state == HL_SESSION_LOGGED_OUT)
+        return hl_fail(db, HL_ERR_VALIDATION, "no active session to lock");
+    return session_write(db, "locked", s.username, s.user_id, 0);
+}
+int hl_session_logout(hl_db *db) {
+    hl_session s;
+    int rc = hl_session_get(db, &s);
+    if (rc != HL_OK) return rc;
+    if (s.state == HL_SESSION_NONE)
+        return hl_fail(db, HL_ERR_VALIDATION, "not configured");
+    /* Clear the active session; username/business stay remembered only
+     * so the login form can prefill them. Config is untouched. */
+    return session_write(db, "logged_out", s.username, 0, 0);
+}
 static int non_empty(const char *s) { return s && *s; }
 int hl_setup_business(hl_db *db, const hl_setup *st) {
     if (!st || !non_empty(st->business_name) || !non_empty(st->currency) ||
@@ -227,6 +342,9 @@ int hl_setup_business(hl_db *db, const hl_setup *st) {
             rc = hl_step_done(db, q);
         }
     }
+    /* Initial setup also saves the owner's logged-in session, so the
+     * next launch goes straight to the dashboard. */
+    if (rc == HL_OK) rc = hl_session_start(db, st->owner_username);
     if (rc != HL_OK) { hl_rollback(db); return rc; }
     return hl_commit(db);
 }

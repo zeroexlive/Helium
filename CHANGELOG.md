@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Persisted session: first use shows initial setup only; completing
+  setup and every login save an active session (`session.*` settings,
+  no password/token stored), so later launches go straight to the
+  dashboard. Explicit lock persists across restart until successful
+  login; logout clears the session (next launch = login, config kept,
+  business/username prefilled). Legacy configured DBs without a session
+  record migrate to an active owner session. Core API
+  `hl_session_get/start/lock/logout` with restart tests in
+  `tests/test_core.c`.
 - Row-button/duplicate-line fixes: every list/picker/search/report/
   invoice-line row now gets a per-row CUI ID scope (`cui_push_id`), so
   جزئیات/تکثیر/باطل/حذف پیش‌نویس/ویرایش/بایگانی/حذف ردیف act on the

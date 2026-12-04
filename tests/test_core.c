@@ -313,6 +313,98 @@ static int spec_acceptance_62(void) {
     return 0;
 }
 
+/* Persisted session: first use = initial setup, then the saved session
+ * decides every later launch (dashboard / locked login / logged-out
+ * login), across close+reopen (restart). */
+static void remove_db_files(const char *path) {
+    char buf[256];
+    remove(path);
+    snprintf(buf, sizeof buf, "%s-wal", path); remove(buf);
+    snprintf(buf, sizeof buf, "%s-shm", path); remove(buf);
+}
+static int session_persistence(void) {
+    char err[256] = "";
+    hl_session s;
+    remove_db_files("helium-session-test.db");
+    hl_db *db = hl_open("helium-session-test.db", err, sizeof err);
+    CHECK(db != NULL);
+    /* First use: unconfigured, no session -> initial setup only. */
+    CHECK(hl_is_configured(db) == 0);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_NONE);
+    CHECK(hl_session_lock(db) == HL_ERR_VALIDATION);
+    CHECK(hl_session_logout(db) == HL_ERR_VALIDATION);
+    /* Completing setup saves config AND the owner's logged-in session. */
+    hl_setup st = {.business_name = "کسب‌وکار نشست", .currency = "تومان",
+        .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
+        .fiscal_end = "2027-03-20", .warehouse_name = "انبار",
+        .cash_account_name = "صندوق", .bank_account_name = "",
+        .owner_username = "مالک"};
+    CHECK(hl_setup_business(db, &st) == HL_OK);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
+    CHECK(strcmp(s.username, "مالک") == 0 && s.user_id > 0);
+    CHECK(strcmp(s.business_name, "کسب‌وکار نشست") == 0);
+    CHECK(s.login_at[0] && s.updated_at[0]);
+    /* Restart with saved session: straight to dashboard state. */
+    hl_close(db);
+    db = hl_open("helium-session-test.db", err, sizeof err);
+    CHECK(db != NULL && hl_is_configured(db) == 1);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
+    CHECK(strcmp(s.username, "مالک") == 0);
+    /* Explicit lock persists across restart (no bypass). */
+    CHECK(hl_session_lock(db) == HL_OK);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_LOCKED);
+    hl_close(db);
+    db = hl_open("helium-session-test.db", err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_LOCKED);
+    CHECK(strcmp(s.username, "مالک") == 0); /* remembered for prefill */
+    /* Unknown user cannot unlock and does not disturb the lock. */
+    CHECK(hl_session_start(db, "ناشناس") == HL_ERR_NOT_FOUND);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_LOCKED);
+    /* Login restores and re-saves the active session. */
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+    hl_close(db);
+    db = hl_open("helium-session-test.db", err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
+    /* Logout clears the session; config remains, next launch = login. */
+    CHECK(hl_session_logout(db) == HL_OK);
+    hl_close(db);
+    db = hl_open("helium-session-test.db", err, sizeof err);
+    CHECK(db != NULL && hl_is_configured(db) == 1);
+    CHECK(hl_session_get(db, &s) == HL_OK &&
+          s.state == HL_SESSION_LOGGED_OUT && s.user_id == 0);
+    CHECK(strcmp(s.username, "مالک") == 0);
+    CHECK(strcmp(s.business_name, "کسب‌وکار نشست") == 0);
+    CHECK(hl_session_lock(db) == HL_ERR_VALIDATION);
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+    hl_close(db);
+    remove_db_files("helium-session-test.db");
+
+    /* Legacy configured DB without a session record (sample.sql has no
+     * session.* keys): migrated to an active owner session, persisted. */
+    remove_db_files("helium-session-legacy.db");
+    db = hl_open("helium-session-legacy.db", err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_seed_sample(db) == HL_OK);
+    CHECK(hl_is_configured(db) == 1);
+    char v[64] = "";
+    CHECK(hl_get_setting(db, "session.state", v, sizeof v) ==
+          HL_ERR_NOT_FOUND);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
+    CHECK(s.username[0] && s.user_id > 0);
+    CHECK(hl_get_setting(db, "session.state", v, sizeof v) == HL_OK &&
+          strcmp(v, "active") == 0);
+    hl_close(db);
+    db = hl_open("helium-session-legacy.db", err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
+    hl_close(db);
+    remove_db_files("helium-session-legacy.db");
+    printf("session persistence ok\n");
+    return 0;
+}
+
 /* Spec services: search normalization, pickers, archive, duplicate/delete
  * draft, notifications, theme JSON, password auth. */
 static int spec_services(void) {
@@ -404,6 +496,7 @@ int main(void) {
     if (backup_restore_and_format()) return 1;
     if (pdf_export()) return 1;
     if (spec_acceptance_62()) return 1;
+    if (session_persistence()) return 1;
     if (spec_services()) return 1;
     printf("all core tests passed\n");
     return 0;

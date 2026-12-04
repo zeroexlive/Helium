@@ -66,6 +66,38 @@ typedef struct {
 } hl_setup;
 int hl_setup_business(hl_db *db, const hl_setup *setup);
 
+/* Persisted local session, stored in the settings table (session.*
+ * keys: state, username, user_id, business_name, login_at, updated_at).
+ * No password or token is ever stored. Lifecycle:
+ *   unconfigured DB          -> HL_SESSION_NONE (UI shows initial setup)
+ *   setup completed / login  -> HL_SESSION_ACTIVE (next launch: dashboard)
+ *   explicit lock            -> HL_SESSION_LOCKED (survives restart;
+ *                               unlock only via successful login)
+ *   logout                   -> HL_SESSION_LOGGED_OUT (next launch: login,
+ *                               config kept, username/business remembered
+ *                               for prefill)
+ * A configured database from before sessions existed (no session.state)
+ * is migrated on first read to an ACTIVE session for the owner, so
+ * existing users are not forced through setup or login. */
+enum hl_session_state {
+    HL_SESSION_NONE = 0, HL_SESSION_ACTIVE = 1,
+    HL_SESSION_LOCKED = 2, HL_SESSION_LOGGED_OUT = 3
+};
+typedef struct {
+    int state; /* enum hl_session_state */
+    int64_t user_id; /* 0 when logged out / unknown */
+    char username[128];      /* current or last user (login prefill) */
+    char business_name[128]; /* remembered business (login prefill) */
+    char login_at[32];       /* UTC YYYY-MM-DD HH:MM:SS, may be empty */
+    char updated_at[32];
+} hl_session;
+int hl_session_get(hl_db *db, hl_session *out);
+/* Start/save an active session for an existing active user (login and
+ * setup completion). HL_ERR_NOT_FOUND if the user does not exist. */
+int hl_session_start(hl_db *db, const char *username);
+int hl_session_lock(hl_db *db);
+int hl_session_logout(hl_db *db);
+
 int hl_create_contact(hl_db *db, const char *code, const char *name,
                       const char *kind, const char *phone, hl_money credit_limit,
                       int64_t *out_id);

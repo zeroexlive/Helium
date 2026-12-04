@@ -83,6 +83,30 @@ static void go(const char *id) {
             if (strcmp(ROUTES[A.route].id, "appearance")) A.appearance_editing = 0;
             return; }
 }
+/* Persisted session: lock/logout write through to the DB so they
+ * survive restart; login/setup save an active session (core). */
+static void lock_session_ui(void) {
+    hl_session_lock(A.db);
+    A.locked = 1;
+    A.form_route[0] = 0; /* re-prefill login from saved session */
+    go("login");
+    set_status_ok("نشست قفل شد. برای ادامه وارد شوید.");
+}
+static void logout_session_ui(void) {
+    hl_session_logout(A.db);
+    A.locked = 1;
+    A.form_route[0] = 0;
+    go("login");
+    set_status_ok("خارج شدید. برای ورود دوباره وارد شوید.");
+}
+static void current_username(char *out, size_t cap) {
+    hl_session s;
+    out[0] = 0;
+    if (hl_session_get(A.db, &s) == HL_OK && s.username[0])
+        snprintf(out, cap, "%s", s.username);
+    else
+        hl_get_setting(A.db, "owner_username", out, cap);
+}
 static void prefs_defaults(void) {
     memset(&A.prefs, 0, sizeof A.prefs);
     A.prefs.font_size = 14; A.prefs.table_font_size = 13;
@@ -698,11 +722,8 @@ static void header(cui_ctx *ui) {
                             .tooltip = bell_tip))
             A.show_notifications = !A.show_notifications;
         if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE,
-                            .tooltip = "قفل نشست")) {
-            A.locked = 1;
-            go("login");
-            set_status_ok("نشست قفل شد. برای ادامه وارد شوید.");
-        }
+                            .tooltip = "قفل نشست"))
+            lock_session_ui();
         if (cui_icon_button(ui, A.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
                             .variant = CUI_BUTTON_OUTLINE, .tooltip = "تغییر تم")) {
             A.prefs.theme_mode = A.dark ? 0 : 1;
@@ -789,7 +810,7 @@ static void header(cui_ctx *ui) {
     }
     if (A.show_user_menu) {
         char owner[128] = "", role[32] = "";
-        hl_get_setting(A.db, "owner_username", owner, sizeof owner);
+        current_username(owner, sizeof owner);
         if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
@@ -809,12 +830,10 @@ static void header(cui_ctx *ui) {
                 A.show_user_menu = 0; go("users");
             }
             if (cui_button(ui, "قفل نشست", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; A.locked = 1; go("login");
-                set_status_ok("نشست قفل شد. برای ادامه وارد شوید.");
+                A.show_user_menu = 0; lock_session_ui();
             }
             if (cui_button(ui, "خروج", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; A.locked = 1; go("login");
-                set_status_ok("خارج شدید.");
+                A.show_user_menu = 0; logout_session_ui();
             }
             cui_pop_id(ui);
         }
@@ -1288,8 +1307,19 @@ static void form_init(const char *route) {
     if (!strcmp(route, "setup") || !strcmp(route, "settings") ||
         !strcmp(route, "login")) {
         hl_get_setting(A.db, "business_name", A.form[0], sizeof A.form[0]);
-        if (!strcmp(route, "login"))
-            hl_get_setting(A.db, "owner_username", A.form[1], sizeof A.form[1]);
+        if (!strcmp(route, "login")) {
+            /* Remembered business/username from the saved session. */
+            hl_session s;
+            if (hl_session_get(A.db, &s) == HL_OK) {
+                if (s.business_name[0])
+                    snprintf(A.form[0], sizeof A.form[0], "%s", s.business_name);
+                if (s.username[0])
+                    snprintf(A.form[1], sizeof A.form[1], "%s", s.username);
+            }
+            if (!A.form[1][0])
+                hl_get_setting(A.db, "owner_username", A.form[1], sizeof A.form[1]);
+            A.form[2][0] = 0; /* never prefill a password */
+        }
         else {
             char cur[64] = "";
             if (hl_get_setting(A.db, "currency", cur, sizeof cur) == HL_OK && cur[0])
@@ -1505,7 +1535,8 @@ static void form_save(const char *route) {
                 if (prc != HL_OK) set_status_err();
             }
             hl_set_setting(A.db, "language", A.form[9]);
-            set_status_ok("کسب‌وکار راه‌اندازی شد.");
+            A.locked = 0; /* setup saved the owner's session (core) */
+            set_status_ok("کسب‌وکار راه‌اندازی شد و نشست شما ذخیره شد.");
             go("dashboard");
         } else set_status_ok("همه فیلدهای راه‌اندازی را کامل کنید.");
     } else if (!strcmp(route, "settings")) {
@@ -1514,7 +1545,11 @@ static void form_save(const char *route) {
         hl_set_setting(A.db, "language", A.form[2]);
         set_status_ok("تنظیمات ذخیره شد.");
     } else if (!strcmp(route, "login")) {
-        const char *user = A.form[1][0] ? A.form[1] : "owner";
+        const char *user = A.form[1];
+        if (!user[0]) {
+            set_status_ok("نام کاربری را وارد کنید.");
+            return;
+        }
         if (hl_user_has_password(A.db, user)) {
             rc = hl_verify_user_password(A.db, user, A.form[2]);
             if (rc != HL_OK) {
@@ -1522,9 +1557,16 @@ static void form_save(const char *route) {
                 return;
             }
         }
+        /* Successful login saves the session for next launches. This
+         * also rejects unknown/inactive users. */
+        rc = hl_session_start(A.db, user);
+        if (rc != HL_OK) {
+            set_status_ok("کاربر یافت نشد.");
+            return;
+        }
         A.locked = 0;
         A.form[2][0] = 0;
-        set_status_ok("ورود انجام شد.");
+        set_status_ok("ورود انجام شد و نشست شما ذخیره شد.");
         go("dashboard");
     } else if (!strcmp(route, "stock-adjust") || !strcmp(route, "stock-count")) {
         hl_money qty = 0, cost = 0;
@@ -2461,7 +2503,7 @@ static void page_action(const HlRoute *route) {
     if (A.locked && strcmp(route->id, "login")) { go("login"); return; }
     {
         char owner[128] = "", role[32] = "";
-        hl_get_setting(A.db, "owner_username", owner, sizeof owner);
+        current_username(owner, sizeof owner);
         if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
         if (!strcmp(role, "viewer") &&
             (!strcmp(route->kind, "invoice") || !strcmp(route->kind, "form") ||
@@ -2632,10 +2674,12 @@ static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) 
 int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
-    int seed = 0, pdf_page = HL_PAGE_A4;
+    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
-        else if (!strcmp(argv[i], "--route") && i + 1 < argc) route = argv[++i];
+        else if (!strcmp(argv[i], "--route") && i + 1 < argc) {
+            route = argv[++i]; route_explicit = 1;
+        }
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--dark")) A.dark = 1;
         else if (!strcmp(argv[i], "--search") && i + 1 < argc) {
@@ -2663,7 +2707,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--help")) {
             printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
                    "       [--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]]\n"
-                   "  First run on a fresh database opens business setup.\n"
+                   "  First use on a fresh database opens initial setup; setup and\n"
+                   "  login save the session, so later launches go straight in.\n"
+                   "  Lock/logout persist across restarts until the next login.\n"
                    "  --seed explicitly loads sample data from data/sample.sql.\n");
             return 0;
         }
@@ -2700,8 +2746,24 @@ int main(int argc, char **argv) {
         hl_close(A.db);
         return 0;
     }
-    /* First opening: setup, never the main page with predefined data. */
-    if (!hl_is_configured(A.db)) route = "setup";
+    /* First use: initial setup only, never the main page with
+     * predefined data. Afterwards the saved session decides: active
+     * goes straight to the dashboard (or an explicit --route for dev
+     * screenshots); locked/logged-out must log in first, even across
+     * restarts. Legacy configured DBs migrate to an active session. */
+    if (!hl_is_configured(A.db)) {
+        route = "setup";
+    } else {
+        hl_session sess;
+        if (hl_session_get(A.db, &sess) == HL_OK &&
+            (sess.state == HL_SESSION_LOCKED ||
+             sess.state == HL_SESSION_LOGGED_OUT)) {
+            A.locked = 1;
+            route = "login";
+        } else if (!route_explicit) {
+            route = "dashboard";
+        }
+    }
     prefs_load();
     go(route);
     cui_app_desc desc = {.title = "Helium — هلیوم", .width = 1440, .height = 900,

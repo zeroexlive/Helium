@@ -44,9 +44,17 @@ cmake -S . -B build-asan -DHELIUM_CORE_ONLY=ON -DHELIUM_SANITIZERS=ON
 cmake --build build-asan -j4 && ./build-asan/helium-core-test
 ```
 
-On first opening with a fresh database the app shows the business setup
+On first use with a fresh database the app shows the initial setup
 screen (business name, currency, fiscal period, warehouse, cash/bank
-accounts, owner) — it never jumps into the main page with predefined data.
+accounts, owner) — it never jumps into the main page with predefined
+data. Completing setup (and every later login) saves a local session in
+the database (`session.*` settings: state, username, user id, business,
+timestamps — never a password or token), so subsequent launches go
+straight to the dashboard with no setup or login prompt. Explicit lock
+persists across restarts until a successful login; logout clears the
+session so the next launch shows login (config kept, business/username
+prefilled). Databases configured before sessions existed are migrated
+to an active owner session on first launch.
 No sample/business data is hard-coded in code: the schema and chart of
 accounts are read at runtime from `migrations/001_init.sql`, and sample
 data lives only in `data/sample.sql`, loaded explicitly with `--seed`

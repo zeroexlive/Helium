@@ -20,7 +20,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Back with filters/selection | partial | no history stack; selection IDs retained in App state |
 | Global search contacts/products/documents/commands | implemented, tested (core) | `hl_search_global`, normalized ی/ي ک/ك + Persian/Arabic digits; Enter opens first, Esc dismisses; arrow-key selection missing |
 | Theme toggle persists | implemented | header toggle writes `ui.theme_mode` |
-| Lock (explicit label/tooltip) | implemented | header lock + user menu; locked state forces login route |
+| Lock (explicit label/tooltip) | implemented, tested | header lock + user menu; `hl_session_lock` persists locked state across restart, forces login until successful login |
 | Notifications low-stock/due/cheques | implemented, tested (core) | `hl_notifications`; click navigates |
 | User menu (appearance/settings/users/lock/logout) | partial | no profile edit / switch business (single file) |
 | Native title bar | partial | OS/CUI window controls; no unsaved-work close confirm |
@@ -71,8 +71,8 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | audit | partial | append-only list + export; search/filter missing |
 | users | partial | list; create/role matrix/reset/disable UI missing (core password/role helpers exist) |
 | print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
-| setup | partial | business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; storage path/browse/restore missing |
-| login | partial | password verify when set (PBKDF2), lock state; business selector, rate limiting, show/hide missing |
+| setup | partial | first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
+| login | partial | password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |
 | appearance | partial | theme light/dark/system, accent presets + custom HEX contrast check, font/table/icon size, scale, density, radius, sidebar width/collapsed, zebra/grid, contrast, motion, live preview, apply/save-close/cancel/reset, theme JSON export/import (validated), persisted `ui.*`; Latin digits + full English LTR are stored/partial only |
 
 ## Core (§4/§6)
@@ -89,6 +89,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Closed-period rejection | tested | fiscal test |
 | Backup/restore (SQLite backup API) | tested | backup/restore test |
 | Password hashing PBKDF2-HMAC-SHA256 (OpenSSL) | tested | set/verify/wrong-password; clear error if OpenSSL absent |
+| Persisted session (setup/login/lock/logout/legacy) | tested | `hl_session_*`; restart = close+reopen in tests; no password/token stored |
 | Role checks | partial | viewer blocked from posting in UI; no service-layer matrix |
 | Backdated recosting | blocked | not replayed |
 | Single-instance, clean shutdown | partial | not enforced |
