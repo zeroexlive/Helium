@@ -1,0 +1,158 @@
+/* Helium / Ledger core API. Money is signed int64 minor units (toman by
+ * default); quantities are signed int64 milli-units (1000 = 1 unit).
+ * No floating point is ever used for money or quantities. */
+#ifndef HELIUM_H
+#define HELIUM_H
+#include <stdint.h>
+#include <stddef.h>
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct hl_db hl_db;
+typedef int64_t hl_money;
+typedef int64_t hl_qty; /* milli-units */
+
+enum {
+    HL_OK = 0,
+    HL_OK_DUPLICATE = 1, /* idempotency key already posted; existing id returned */
+    HL_ERR = -1,
+    HL_ERR_VALIDATION = -2,
+    HL_ERR_NEGATIVE_STOCK = -3,
+    HL_ERR_OVER_RETURN = -4,
+    HL_ERR_OVERFLOW = -5,
+    HL_ERR_NOT_FOUND = -6,
+    HL_ERR_CLOSED_PERIOD = -7,
+    HL_ERR_OVER_ALLOCATION = -8
+};
+
+enum hl_doc_kind {
+    HL_DOC_SALE = 1, HL_DOC_PURCHASE = 2, HL_DOC_RETURN_SALE = 3,
+    HL_DOC_RETURN_PURCHASE = 4, HL_DOC_QUOTATION = 5, HL_DOC_PAYMENT = 6,
+    HL_DOC_EXPENSE = 7, HL_DOC_TRANSFER_CASH = 8, HL_DOC_STOCK = 9,
+    HL_DOC_CHEQUE = 10, HL_DOC_MANUAL = 11, HL_DOC_OPENING = 12
+};
+
+/* Checked arithmetic (return HL_ERR_OVERFLOW). */
+int hl_add_money(hl_money a, hl_money b, hl_money *out);
+int hl_mul_qty_price(hl_qty qty_milli, hl_money unit_price, hl_money *out);
+
+hl_db *hl_open(const char *path, char *err, size_t err_cap);
+void hl_close(hl_db *db);
+const char *hl_last_error(hl_db *db);
+int hl_backup(hl_db *db, const char *dest_path);
+int hl_restore(hl_db *db, const char *src_path);
+int hl_seed_sample(hl_db *db); /* idempotent sample data, marked sample=1 */
+
+int hl_create_contact(hl_db *db, const char *code, const char *name,
+                      const char *kind, const char *phone, hl_money credit_limit,
+                      int64_t *out_id);
+int hl_create_product(hl_db *db, const char *sku, const char *name,
+                      const char *unit, int is_service, hl_money purchase_price,
+                      hl_money sale_price, hl_qty low_stock_milli, int64_t *out_id);
+int hl_create_warehouse(hl_db *db, const char *code, const char *name, int64_t *out_id);
+int hl_create_cash_account(hl_db *db, const char *name, const char *kind, int64_t *out_id);
+int hl_set_setting(hl_db *db, const char *key, const char *value);
+int hl_get_setting(hl_db *db, const char *key, char *out, size_t cap);
+int hl_first_id(hl_db *db, const char *table, int64_t *out_id);
+
+typedef struct {
+    int64_t product_id;
+    hl_qty qty_milli;
+    hl_money unit_price;
+} hl_line;
+
+typedef struct {
+    int kind; /* HL_DOC_SALE/PURCHASE/RETURN_*/ 
+    int64_t contact_id;
+    int64_t warehouse_id;
+    const char *date;      /* canonical Gregorian YYYY-MM-DD */
+    const char *due_date;  /* may be NULL */
+    hl_money discount;     /* document discount, minor units */
+    int tax_bps;           /* e.g. 1000 = 10% */
+    hl_money paid_amount;  /* immediate cash settlement, may be 0 */
+    int64_t cash_account_id;
+    int64_t original_document_id; /* returns only */
+    const char *idempotency_key;  /* may be NULL */
+    const char *note;
+    const hl_line *lines;
+    int line_count;
+} hl_invoice;
+
+/* Post (or, for HL_DOC_QUOTATION / hl_create_draft, store with no effects). */
+int hl_post_invoice(hl_db *db, const hl_invoice *inv, int64_t *out_doc_id);
+int hl_create_draft(hl_db *db, const hl_invoice *inv, int64_t *out_doc_id);
+/* Receipt (is_receipt=1: Dr cash Cr AR) or payment (Dr AP Cr cash).
+ * alloc_document_id 0 = unapplied advance. */
+int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
+                    int64_t cash_account_id, hl_money amount, const char *date,
+                    int64_t alloc_document_id, const char *idempotency_key,
+                    int64_t *out_doc_id);
+int hl_post_expense(hl_db *db, int is_income, const char *category,
+                    int64_t cash_account_id, hl_money amount, const char *date,
+                    int64_t contact_id, int64_t *out_doc_id);
+int hl_cash_transfer(hl_db *db, int64_t from_cash, int64_t to_cash,
+                     hl_money amount, const char *date, int64_t *out_doc_id);
+/* Manual stock in/out. delta>0 receipt at unit_cost; delta<0 issue at avg. */
+int hl_stock_adjust(hl_db *db, int64_t product_id, int64_t warehouse_id,
+                    hl_qty delta_milli, hl_money unit_cost, const char *date,
+                    const char *reason, int64_t *out_doc_id);
+int hl_opening_stock(hl_db *db, int64_t product_id, int64_t warehouse_id,
+                     hl_qty qty_milli, hl_money unit_cost, const char *date,
+                     int64_t *out_doc_id);
+int hl_stock_transfer(hl_db *db, int64_t product_id, int64_t from_wh,
+                      int64_t to_wh, hl_qty qty_milli, const char *date,
+                      int64_t *out_doc_id);
+int hl_create_cheque(hl_db *db, int is_received, int64_t contact_id,
+                     const char *number, const char *bank, hl_money amount,
+                     const char *due_date, int64_t *out_cheque_id);
+int hl_settle_cheque(hl_db *db, int64_t cheque_id, int64_t cash_account_id,
+                     const char *date);
+/* Balanced manual journal: two lines (debit account code, credit account code). */
+int hl_manual_journal(hl_db *db, const char *debit_code, const char *credit_code,
+                      hl_money amount, const char *date, const char *note,
+                      int64_t *out_doc_id);
+/* Void a posted document by reversal (journal + stock). Never deletes. */
+int hl_void_document(hl_db *db, int64_t document_id, const char *reason);
+int hl_opening_balance(hl_db *db, int64_t contact_id, hl_money debit_minus_credit,
+                       const char *date, int64_t *out_doc_id);
+int hl_close_fiscal_period(hl_db *db, const char *name, const char *start,
+                           const char *end);
+
+/* Queries (posted ledgers only). */
+int hl_contact_balance(hl_db *db, int64_t contact_id, hl_money *debit_minus_credit);
+int hl_stock(hl_db *db, int64_t product_id, int64_t warehouse_id,
+             hl_qty *qty_milli, hl_money *value);
+int hl_net_sales(hl_db *db, hl_money *out);
+int hl_cogs(hl_db *db, hl_money *out);
+int hl_journals_balanced(hl_db *db, int *balanced);
+typedef struct {
+    hl_money net_sales, receivable, payable, inventory_value;
+    int low_stock_count, overdue_count;
+} hl_dashboard;
+int hl_dashboard_data(hl_db *db, hl_dashboard *out);
+
+/* Generic string grid for UI tables/reports. Caller frees with hl_table_free. */
+typedef struct {
+    int cols, rows;
+    char **cells; /* rows*cols, row-major */
+} hl_table;
+int hl_route_table(hl_db *db, const char *route_id, hl_table *out);
+void hl_table_free(hl_table *t);
+int hl_export_route_csv(hl_db *db, const char *route_id, const char *path);
+
+/* Product list for invoice editor. */
+typedef struct { int64_t id; char name[128]; hl_money sale_price, purchase_price; hl_qty stock_milli; } hl_product_info;
+int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count);
+
+/* Formatting/parsing: Persian digits + thousands separator; parse accepts
+ * Persian/Arabic/Latin digits and separators. */
+void hl_format_money(char *buf, size_t cap, hl_money value);
+void hl_format_qty(char *buf, size_t cap, hl_qty qty_milli);
+int hl_parse_money(const char *text, hl_money *out);
+void hl_normalize_fa(const char *in, char *out, size_t cap);
+
+#ifdef __cplusplus
+}
+#endif
+#endif

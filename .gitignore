@@ -1,0 +1,9 @@
+build/
+build-core/
+build-asan/
+screenshots/
+*.db
+*.db-wal
+*.db-shm
+*.csv
+*.ppm

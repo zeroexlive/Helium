@@ -1,0 +1,87 @@
+# Helium / لِجر
+
+Native offline desktop accounting and inventory application, implemented in
+C11 with [CUI](https://github.com/yappologistic/CUI) (pinned v1.5.0) and
+SQLite. Persian-first RTL interface reproducing the Ledger design kit
+(49 routes, `assets/tokens.json` palette, 224px right sidebar, 65px header).
+No webview, Electron, Python or local HTTP server at runtime.
+
+> Alpha. Not production-ready and not regulatory/tax compliant. Iranian tax
+> integrations and payroll are out of scope. See `docs/LIMITATIONS.md`.
+
+## Build
+
+Requirements: CMake ≥ 3.20, a C11 compiler, and (for the GUI on Linux) X11
+development libraries used by CUI. SQLite is taken from the system package
+when available; otherwise a pinned SQLite 3.46.1 amalgamation is downloaded
+from sqlite.org and hash-verified. CUI is fetched at a pinned commit, or use
+a local checkout with `-DHELIUM_CUI_DIR=/path/to/CUI`.
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+./build/helium                 # GUI; database in ~/.local/share/helium/
+./build/helium --seed --db /tmp/helium.db
+./build/helium --route sale-edit --dark
+```
+
+Core-only (no GUI, used by tests/CI):
+
+```sh
+cmake -S . -B build-core -DHELIUM_CORE_ONLY=ON
+cmake --build build-core -j4
+./build-core/helium-core-test
+```
+
+Sanitizers:
+
+```sh
+cmake -S . -B build-asan -DHELIUM_CORE_ONLY=ON -DHELIUM_SANITIZERS=ON
+cmake --build build-asan -j4 && ./build-asan/helium-core-test
+```
+
+On first run with an empty database, clearly-marked sample data
+(فروشگاه آریا, علی رضایی, …) is seeded through the same posting services as
+real data so the screens match the design references.
+
+## What works
+
+- Double-entry journal (always balanced), chart of accounts, contact
+  dimension, receivables/payables, revenue/returns/COGS, cash/bank, tax,
+  expenses, equity/opening balances.
+- Sales, purchases, sale/purchase returns linked to the original document
+  (cumulative over-return rejected, original cost restored), quotations and
+  drafts with no financial effect, immediate cash settlement, payment
+  allocation with over-allocation rejection, idempotency keys.
+- Inventory: stock movement ledger + cached balances, moving
+  weighted-average cost per product/warehouse, negative-stock rejection,
+  transfers, adjustments, physical count, opening stock. Services never
+  affect inventory.
+- Treasury: cash/bank accounts, receipts/payments, transfers,
+  expenses/income, cheque lifecycle (create/settle with accounting events).
+- Void by reversal (journal + stock), closed fiscal periods, audit log,
+  backup/restore via the SQLite online backup API, CSV export.
+- Reports from posted ledgers: contacts/aging, sales, stock valuation,
+  profit/loss, balance sheet groups, trial balance, ledger, cash flow,
+  returns.
+- Integer money (int64 minor units) and fixed-scale quantities
+  (milli-units) with overflow checks; no floating point for money.
+- All 49 design routes reachable from the sidebar gallery and page search;
+  dark theme; Persian digit formatting; Jalali date display (Gregorian
+  stored canonically).
+
+## Layout
+
+```
+include/helium.h        core API
+src/core/               db, posting services, queries/reports, seed
+src/ui/main.c           CUI shell (routes generated in src/ui/routes.h)
+migrations/001_init.sql schema v1
+tests/test_core.c       acceptance + integration tests
+docs/                   architecture, schema, limitations
+assets/                 design tokens + logo from the kit
+```
+
+See `docs/ARCHITECTURE.md`, `docs/SCHEMA.md`, `docs/LIMITATIONS.md`,
+`CHANGELOG.md`.

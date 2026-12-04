@@ -1,0 +1,26 @@
+# Schema (v1, migrations/001_init.sql)
+
+Money columns are INTEGER minor units; quantity columns are INTEGER
+milli-units. Dates are canonical Gregorian `YYYY-MM-DD` text, displayed
+Jalali in the UI.
+
+Tables: `businesses`, `fiscal_periods`, `users`, `settings`, `contacts`
+(code unique, normalized name for Persian/Arabic search variants, credit
+limit, archived), `categories`, `units`, `products` (SKU unique, service
+flag, prices, low-stock threshold), `warehouses`, `accounts` (chart of
+accounts by code), `cash_accounts`, `document_sequences`,
+`documents` (kind, scoped number unique per kind, status
+draft/posted/voided, contact/warehouse FKs, total/discount/tax,
+original_document_id for returns, idempotency_key unique, revision),
+`document_lines` (qty, unit price, line total, captured cost_total,
+original_line_id), `stock_movements` (authoritative ledger),
+`stock_balances` (rebuildable cache, PK product+warehouse),
+`journal_entries` (document FK, reversal_of), `journal_lines` (account FK,
+debit/credit CHECKs, contact and cash-account dimensions),
+`payments`, `payment_allocations`, `cheques`, `audit_logs`,
+`schema_migrations`.
+
+Indexes cover documents by kind/date, lines by document, movements by
+product/warehouse/date, journal lines by journal/account/contact, and
+normalized-name search. Foreign keys are enabled on every connection;
+all writes use prepared statements inside transactions.
