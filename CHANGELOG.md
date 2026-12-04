@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Row-button/duplicate-line fixes: every list/picker/search/report/
+  invoice-line row now gets a per-row CUI ID scope (`cui_push_id`), so
+  جزئیات/تکثیر/باطل/حذف پیش‌نویس/ویرایش/بایگانی/حذف ردیف act on the
+  clicked row instead of the first (CUI identity is the label hash).
+  Invoice lines: adding a product already present merges quantity into
+  the existing row (keeping its price) instead of a duplicate row —
+  افزودن ردیف opens the product picker; changing a line's product to
+  one already present merges likewise. Removing a line removes exactly
+  that line. Line logic factored into `src/ui/invoice_lines.h` with
+  `tests/test_lines.c`. Core error banners localized to Persian (no raw
+  English/SQLite errors shown).
 - Functional-spec tranche (see FEATURE_MATRIX.md): Helium/هلیوم branding,
   gallery nav removed, sidebar collapse/persist, normalized global search
   (contacts/products/documents/commands, Enter/Esc), Ctrl+K/N/S/P

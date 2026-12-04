@@ -4,6 +4,7 @@
 #include "helium.h"
 #include "routes.h"
 #include "text_edit.h"
+#include "invoice_lines.h"
 #include <cui/cui.h>
 #include <cui/cui_app.h>
 #include <cui/cui_icons.h>
@@ -28,8 +29,9 @@ typedef struct {
     char inv_contact[128], inv_number[32], inv_date[32], inv_warehouse[64];
     char inv_original[32], inv_reason[64], inv_method[64], inv_cash[64];
     char inv_due[32], inv_paid[32], inv_note[256];
-    char line_qty[8][32], line_price[8][32];
-    int line_product[8], line_count; int64_t line_product_id[8];
+    HlEditorLine lines[8];
+    int line_count;
+    int demo_merge; /* screenshot hook: add first product twice (merged) */
     char discount[32], tax_pct[32];
     /* generic form */
     char form[12][128];
@@ -739,19 +741,27 @@ static void header(cui_ctx *ui) {
                     .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
                     .radius = P_.radius, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, "نتایج جست‌وجو — Enter برای باز کردن، Esc برای بستن", 12, C_MUTED, 0);
+                /* CUI widget identity is the label hash: identical labels
+                 * collide and every copy fires. Scope each row by ID. */
                 for (int i = 0; i < nres; i++) {
-                    char label[360];
+                    char label[360], scope[64];
                     snprintf(label, sizeof label, "%s — %s", res[i].title, res[i].sub);
+                    snprintf(scope, sizeof scope, "search-%d-%lld", res[i].kind,
+                             (long long)res[i].id);
+                    cui_push_id(ui, scope);
                     if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true))
                         open_search_result(res[i].kind, res[i].id);
+                    cui_pop_id(ui);
                 }
                 for (int i = 0; i < ncmd; i++) {
                     char label[200];
                     snprintf(label, sizeof label, "دستور: %s (%s)",
                              ROUTES[cmd_idx[i]].title, ROUTES[cmd_idx[i]].id);
+                    cui_push_id(ui, ROUTES[cmd_idx[i]].id);
                     if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true)) {
                         A.search_open = 0; A.search[0] = 0; go(ROUTES[cmd_idx[i]].id);
                     }
+                    cui_pop_id(ui);
                 }
                 if (!nres && !ncmd) text_r(ui, "نتیجه‌ای یافت نشد.", 13, C_MUTED, 0);
             }
@@ -768,10 +778,12 @@ static void header(cui_ctx *ui) {
             for (int i = 0; i < nnotes; i++) {
                 char label[380];
                 snprintf(label, sizeof label, "%.150s — %.180s", notes[i].title, notes[i].detail);
+                cui_push_id_int(ui, i);
                 if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true)) {
                     A.show_notifications = 0;
                     go(notes[i].route);
                 }
+                cui_pop_id(ui);
             }
         }
     }
@@ -782,6 +794,7 @@ static void header(cui_ctx *ui) {
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
                 .radius = P_.radius, .direction = CUI_DIRECTION_RTL) {
+            cui_push_id(ui, "user-menu");
             char line[200];
             snprintf(line, sizeof line, "کاربر: %s · نقش: %s",
                      owner[0] ? owner : "—", role[0] ? role : "owner");
@@ -803,6 +816,7 @@ static void header(cui_ctx *ui) {
                 A.show_user_menu = 0; A.locked = 1; go("login");
                 set_status_ok("خارج شدید.");
             }
+            cui_pop_id(ui);
         }
     }
 }
@@ -1063,6 +1077,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
             .direction = CUI_DIRECTION_RTL) {
         for (int c = 0; c < cols; c++) {
+            cui_push_id_int(ui, c);
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 if (with_toolbar) {
                     char label[96];
@@ -1075,6 +1090,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                     }
                 } else cell_text(ui, route->cols[c], 1);
             }
+            cui_pop_id(ui);
         }
         cui_box(ui, .width = CUI_PX(action_w)) { cell_text(ui, "عملیات", 1); }
     }
@@ -1085,6 +1101,11 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     if (A.page < 0) A.page = 0;
     for (int i = A.page * per_page; i < nf && shown < per_page; i++, shown++) {
         int r = filtered[i];
+        /* Row scope: جزئیات/تکثیر/باطل/… labels repeat on every row; without
+         * a per-row ID scope CUI resolves the click to all/first rows. */
+        char row_scope[96];
+        snprintf(row_scope, sizeof row_scope, "row-%s-%d", route->id, r);
+        cui_push_id(ui, row_scope);
         cui_color row_bg = C_SURFACE;
         if (P_.zebra && shown % 2 == 1)
             row_bg = A.dark ? CUI_RGB(0x1f2f36) : CUI_RGB(0xf7faf9);
@@ -1195,6 +1216,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             }
         }
         cui_separator(ui);
+        cui_pop_id(ui);
     }
     if (nf == 0) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
     if (with_toolbar) {
@@ -1292,7 +1314,64 @@ static int64_t first_or(const char *table) {
 }
 static void set_status_ok(const char *msg) { snprintf(A.status, sizeof A.status, "%s", msg); }
 static void set_status_err(void) {
-    snprintf(A.status, sizeof A.status, "خطا: %s", hl_last_error(A.db));
+    /* Never show raw core/SQLite English to the user: map known errors to
+     * Persian, fall back to a generic Persian message. */
+    static const struct { const char *en, *fa; } MAP[] = {
+        {"document has dependent returns/allocations; correct them first",
+         "این سند مرجوعی یا تخصیص وابسته دارد؛ ابتدا آن‌ها را اصلاح کنید."},
+        {"only posted documents can be voided", "فقط اسناد قطعی قابل ابطال‌اند."},
+        {"only drafts can be deleted", "فقط پیش‌نویس‌ها قابل حذف‌اند."},
+        {"insufficient stock", "موجودی انبار کافی نیست."},
+        {"return quantity exceeds original",
+         "مقدار مرجوعی از مقدار سند اصلی بیشتر است."},
+        {"product not on original document", "این کالا در سند اصلی نیست."},
+        {"fiscal period is closed", "دوره مالی بسته است."},
+        {"allocation exceeds open amount", "مبلغ تخصیص از مانده باز بیشتر است."},
+        {"paid amount exceeds total", "مبلغ پرداختی از مبلغ سند بیشتر است."},
+        {"discount exceeds subtotal", "تخفیف از جمع اقلام بیشتر است."},
+        {"amount must be positive", "مبلغ باید مثبت باشد."},
+        {"line qty must be positive", "تعداد هر ردیف باید مثبت باشد."},
+        {"invoice needs lines and date", "سند به اقلام و تاریخ نیاز دارد."},
+        {"return needs original document", "مرجوعی به سند مبدأ نیاز دارد."},
+        {"contact name required", "نام شخص الزامی است."},
+        {"product name required", "نام کالا الزامی است."},
+        {"document not found", "سند یافت نشد."},
+        {"record not found", "رکورد یافت نشد."},
+        {"contact not found", "شخص یافت نشد."},
+        {"product not found", "کالا یافت نشد."},
+        {"account not found", "حساب یافت نشد."},
+        {"cheque not found", "چک یافت نشد."},
+        {"cheque not open", "این چک باز نیست."},
+        {"invalid transfer", "انتقال نامعتبر است."},
+        {"zero adjustment", "مقدار تعدیل صفر است."},
+        {"setup fields are required", "همه فیلدهای راه‌اندازی را کامل کنید."},
+        {"wrong password", "رمز عبور نادرست است."},
+        {"user not found", "کاربر یافت نشد."},
+        {"only invoice documents can be duplicated",
+         "فقط اسناد فاکتور قابل تکثیرند."},
+        {"document has no lines", "سند اقلامی ندارد."},
+        {"theme file not found", "فایل تم یافت نشد."},
+        {"invalid theme file", "فایل تم نامعتبر است."},
+        {"not a Helium theme file", "این فایل تم هلیوم نیست."},
+        {"invalid theme value", "مقدار تم نامعتبر است."},
+        {"theme file has no preferences", "فایل تم تنظیمی ندارد."},
+        {"no invoice document", "سند فاکتوری یافت نشد."},
+        {"cannot create PDF file", "ساخت فایل PDF ممکن نشد."},
+        {"PDF rendering failed", "ساخت PDF ناموفق بود."},
+        {"backup failed", "پشتیبان‌گیری ناموفق بود."},
+        {"restore failed", "بازیابی ناموفق بود."},
+        {"cannot open export file", "باز کردن فایل خروجی ممکن نشد."},
+        {"cannot open theme file for writing", "نوشتن فایل تم ممکن نشد."},
+        {"password hashing not built (OpenSSL not found)",
+         "رمزنگاری رمز عبور در این ساخت فعال نیست."},
+        {"username and a 4+ character password required",
+         "نام کاربری و رمز عبور حداقل ۴ نویسه‌ای لازم است."},
+    };
+    const char *err = hl_last_error(A.db);
+    const char *fa = "عملیات انجام نشد. داده‌ها را بررسی و دوباره تلاش کنید.";
+    for (size_t i = 0; i < sizeof MAP / sizeof MAP[0]; i++)
+        if (err && !strcmp(err, MAP[i].en)) { fa = MAP[i].fa; break; }
+    snprintf(A.status, sizeof A.status, "خطا: %s", fa);
 }
 
 /* --- invoice PDF export (core service; Cairo/Pango + Vazirmatn) --- */
@@ -1501,18 +1580,28 @@ static void form_save(const char *route) {
 /* --- searchable pickers (contact/product/warehouse/cash) --- */
 static void picker_apply(int64_t id, const char *name) {
     int kind = A.picker_kind, target = A.picker_target;
-    if (target >= 100) { /* invoice line product */
-        int i = target - 100;
-        if (i >= 0 && i < 8) {
-            A.line_product_id[i] = id;
-            hl_product_info prods[64]; int n = 0;
-            hl_list_products(A.db, prods, 64, &n);
-            for (int k = 0; k < n; k++)
-                if (prods[k].id == id) {
-                    A.line_product[i] = k;
-                    snprintf(A.line_price[i], sizeof A.line_price[i], "%lld",
-                             (long long)prods[k].sale_price);
-                }
+    if (target >= 100 || target == -2) { /* invoice line product / add line */
+        hl_product_info prods[64]; int n = 0;
+        hl_list_products(A.db, prods, 64, &n);
+        int k = 0;
+        char price[32] = "0";
+        for (int j = 0; j < n; j++)
+            if (prods[j].id == id) {
+                k = j;
+                snprintf(price, sizeof price, "%lld",
+                         (long long)prods[j].sale_price);
+            }
+        if (target == -2) {
+            /* Adding a product already in the lines only raises its
+             * quantity; no duplicate row is created. */
+            if (hl_editor_line_add(A.lines, &A.line_count, 8, id, k, 1,
+                                   price) < 0)
+                set_status_ok("حداکثر ۸ ردیف قابل ثبت است.");
+        } else {
+            int i = target - 100;
+            if (i >= 0 && i < A.line_count)
+                hl_editor_line_set_product(A.lines, &A.line_count, i, id, k,
+                                           price);
         }
     } else if (target >= 0 && target < 12) { /* generic form field */
         snprintf(A.form[target], sizeof A.form[target], "%s", name);
@@ -1565,8 +1654,13 @@ static void picker_view(cui_ctx *ui) {
                     hl_format_money(price, sizeof price, prods[i].sale_price);
                     snprintf(label, sizeof label, "%s — موجودی %s · قیمت %s",
                              prods[i].name, qty, price);
+                    char scope[64];
+                    snprintf(scope, sizeof scope, "pick-product-%lld",
+                             (long long)prods[i].id);
+                    cui_push_id(ui, scope);
                     if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true))
                         picker_apply(prods[i].id, prods[i].name);
+                    cui_pop_id(ui);
                 }
                 if (!n) text_r(ui, "کالایی تعریف نشده است.", 13, C_MUTED, 0);
             } else {
@@ -1584,15 +1678,22 @@ static void picker_view(cui_ctx *ui) {
                     snprintf(label, sizeof label, "%s — %s · مانده %s%s",
                              items[i].name, items[i].sub, bal,
                              items[i].archived ? " · بایگانی" : "");
+                    char scope[64];
+                    snprintf(scope, sizeof scope, "pick-%d-%lld", A.picker_kind,
+                             (long long)items[i].id);
+                    cui_push_id(ui, scope);
                     if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true))
                         picker_apply(items[i].id, items[i].name);
+                    cui_pop_id(ui);
                 }
                 if (!n) text_r(ui, "رکوردی یافت نشد.", 13, C_MUTED, 0);
             }
         }
         cui_dialog_footer(ui) {
+            cui_push_id(ui, "picker");
             if (cui_button(ui, "انصراف", .variant = CUI_BUTTON_OUTLINE))
                 A.picker_kind = 0;
+            cui_pop_id(ui);
         }
     }
     if (!open) A.picker_kind = 0;
@@ -1627,11 +1728,13 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
                     rtl_input(ui, id, A.form[i], sizeof A.form[i],
                               f->label[i], CUI_FILL, 40, 1, is_pw, 0);
                     int pk = picker_kind_for_field(route->id, i);
+                    cui_push_id_int(ui, i);
                     if (pk && cui_button(ui, "انتخاب از فهرست…",
                                          .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
                         A.picker_kind = pk; A.picker_target = i;
                         A.picker_search[0] = 0;
                     }
+                    cui_pop_id(ui);
                 }
             }
         }
@@ -1709,14 +1812,27 @@ static void invoice_init(const char *route) {
     snprintf(A.tax_pct, sizeof A.tax_pct, "0");
     hl_product_info prods[16]; int nprods = 0;
     hl_list_products(A.db, prods, 16, &nprods);
-    A.line_count = nprods < 3 ? nprods : 3;
-    if (A.line_count == 0) A.line_count = 1;
-    for (int i = 0; i < A.line_count; i++) {
-        A.line_product[i] = nprods ? i % nprods : 0;
-        A.line_product_id[i] = nprods ? prods[A.line_product[i]].id : 0;
-        snprintf(A.line_qty[i], sizeof A.line_qty[i], "1");
-        snprintf(A.line_price[i], sizeof A.line_price[i], "%lld",
-                 (long long)(nprods ? prods[A.line_product[i]].sale_price : 0));
+    A.line_count = 0;
+    if (A.demo_merge && nprods) {
+        /* Screenshot hook: add the first product twice; must show one
+         * merged row with quantity 2. */
+        char price[32];
+        snprintf(price, sizeof price, "%lld", (long long)prods[0].sale_price);
+        hl_editor_line_add(A.lines, &A.line_count, 8, prods[0].id, 0, 1, price);
+        hl_editor_line_add(A.lines, &A.line_count, 8, prods[0].id, 0, 1, price);
+        return;
+    }
+    int initial = nprods < 3 ? nprods : 3;
+    for (int i = 0; i < initial; i++) {
+        char price[32];
+        snprintf(price, sizeof price, "%lld", (long long)prods[i].sale_price);
+        hl_editor_line_add(A.lines, &A.line_count, 8, prods[i].id, i, 1, price);
+    }
+    if (A.line_count == 0) {
+        A.line_count = 1;
+        memset(&A.lines[0], 0, sizeof A.lines[0]);
+        snprintf(A.lines[0].qty, sizeof A.lines[0].qty, "1");
+        snprintf(A.lines[0].price, sizeof A.lines[0].price, "0");
     }
 }
 static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
@@ -1724,8 +1840,8 @@ static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
     hl_money sub = 0;
     for (int i = 0; i < A.line_count; i++) {
         hl_money q = 0, p = 0, lt = 0;
-        hl_parse_money(A.line_qty[i], &q);
-        hl_parse_money(A.line_price[i], &p);
+        hl_parse_money(A.lines[i].qty, &q);
+        hl_parse_money(A.lines[i].price, &p);
         hl_mul_qty_price(q * 1000, p, &lt);
         sub += lt;
     }
@@ -1738,11 +1854,11 @@ static void invoice_post(const HlRoute *route, int draft) {
     hl_line lines[8];
     for (int i = 0; i < A.line_count; i++) {
         hl_money q = 0, p = 0;
-        hl_parse_money(A.line_qty[i], &q);
-        hl_parse_money(A.line_price[i], &p);
-        int idx = A.line_product[i] % nprods;
-        lines[i].product_id = A.line_product_id[i] ? A.line_product_id[i]
-                                                   : prods[idx].id;
+        hl_parse_money(A.lines[i].qty, &q);
+        hl_parse_money(A.lines[i].price, &p);
+        int idx = A.lines[i].product_index % nprods;
+        lines[i].product_id = A.lines[i].product_id ? A.lines[i].product_id
+                                                    : prods[idx].id;
         lines[i].qty_milli = q * 1000;
         lines[i].unit_price = p;
     }
@@ -1838,13 +1954,11 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
         text_r(ui, "اقلام سند", 15, C_TEXT, 1);
         cui_spacer(ui);
         if (cui_button(ui, "افزودن ردیف", .variant = CUI_BUTTON_OUTLINE, .icon = CUI_ICON_PLUS)) {
-            if (A.line_count < 8 && nprods) {
-                int i = A.line_count++;
-                A.line_product[i] = i % nprods;
-                A.line_product_id[i] = prods[A.line_product[i]].id;
-                snprintf(A.line_qty[i], sizeof A.line_qty[i], "1");
-                snprintf(A.line_price[i], sizeof A.line_price[i], "%lld",
-                         (long long)prods[A.line_product[i]].sale_price);
+            if (!nprods) set_status_ok("ابتدا کالا تعریف کنید.");
+            else {
+                /* Pick the product to add; if it is already in the lines
+                 * its quantity increases instead of a duplicate row. */
+                A.picker_kind = 2; A.picker_target = -2; A.picker_search[0] = 0;
             }
         }
     }
@@ -1856,7 +1970,9 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) { cell_text(ui, heads[c], 1); }
     }
     for (int i = 0; i < A.line_count; i++) {
-        int idx = nprods ? A.line_product[i] % nprods : 0;
+        int idx = nprods ? A.lines[i].product_index % nprods : 0;
+        /* Per-line scope: product-name and حذف ردیف labels repeat per row. */
+        cui_push_id_int(ui, i);
         cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(56),
                 .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
@@ -1867,15 +1983,8 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                     A.picker_search[0] = 0;
                 }
                 if (A.line_count > 1 &&
-                    cui_button(ui, "حذف ردیف", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
-                    for (int k = i; k + 1 < A.line_count; k++) {
-                        A.line_product[k] = A.line_product[k + 1];
-                        A.line_product_id[k] = A.line_product_id[k + 1];
-                        snprintf(A.line_qty[k], sizeof A.line_qty[k], "%s", A.line_qty[k + 1]);
-                        snprintf(A.line_price[k], sizeof A.line_price[k], "%s", A.line_price[k + 1]);
-                    }
-                    A.line_count--;
-                }
+                    cui_button(ui, "حذف ردیف", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    hl_editor_line_remove(A.lines, &A.line_count, i);
             }
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 char buf[64];
@@ -1884,22 +1993,23 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             }
             cui_box(ui, .width = CUI_FILL) {
                 char id[32]; snprintf(id, sizeof id, "qty-%d", i);
-                rtl_input(ui, id, A.line_qty[i], sizeof A.line_qty[i], "", CUI_FILL, 40, 0, 0, 0);
+                rtl_input(ui, id, A.lines[i].qty, sizeof A.lines[i].qty, "", CUI_FILL, 40, 0, 0, 0);
             }
             cui_box(ui, .width = CUI_FILL) {
                 char id[32]; snprintf(id, sizeof id, "price-%d", i);
-                rtl_input(ui, id, A.line_price[i], sizeof A.line_price[i], "", CUI_FILL, 40, 0, 0, 0);
+                rtl_input(ui, id, A.lines[i].price, sizeof A.lines[i].price, "", CUI_FILL, 40, 0, 0, 0);
             }
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 hl_money q = 0, p = 0, lt = 0;
-                hl_parse_money(A.line_qty[i], &q);
-                hl_parse_money(A.line_price[i], &p);
+                hl_parse_money(A.lines[i].qty, &q);
+                hl_parse_money(A.lines[i].price, &p);
                 hl_mul_qty_price(q * 1000, p, &lt);
                 char buf[128]; hl_format_money(buf, sizeof buf, lt);
                 cell_text(ui, buf, 0);
             }
         }
         cui_separator(ui);
+        cui_pop_id(ui);
     }
     card_end(ui);
     hl_money sub = invoice_subtotal(prods, nprods);
@@ -2187,12 +2297,14 @@ static void appearance_view(cui_ctx *ui) {
             .direction = CUI_DIRECTION_RTL) {
         for (size_t i = 0; i < sizeof sliders / sizeof sliders[0]; i++) {
             float v = (float)*sliders[i].v;
+            cui_push_id_int(ui, (int)i);
             cui_column(ui, .gap = 4, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, sliders[i].label, 12, C_MUTED, 0);
                 if (cui_slider(ui, sliders[i].label, &v, sliders[i].lo,
                                sliders[i].hi, .step = 1, .show_value = true))
                     *sliders[i].v = (int)(v + 0.5f);
             }
+            cui_pop_id(ui);
         }
     }
     bool zebra = A.prefs_draft.zebra, grid = A.prefs_draft.grid;
@@ -2285,8 +2397,10 @@ static void reports_view(cui_ctx *ui) {
                 cui_icon(ui, CUI_ICON_CHART_BAR, 22, C_ACCENT);
                 text_r(ui, r->title, 15, C_TEXT, 1);
                 text_r(ui, "از دفتر ثبت‌شده", 12, C_MUTED, 0);
+                cui_push_id(ui, r->id);
                 if (cui_button(ui, "مشاهده گزارش", .variant = CUI_BUTTON_OUTLINE))
                     go(r->id);
+                cui_pop_id(ui);
             }
         }
     }
@@ -2537,6 +2651,7 @@ int main(int argc, char **argv) {
             A.picker_target = -1;
         }
         else if (!strcmp(argv[i], "--seed")) seed = 1;
+        else if (!strcmp(argv[i], "--demo-merge")) A.demo_merge = 1;
         else if (!strcmp(argv[i], "--export-pdf") && i + 2 < argc) {
             pdf_doc = argv[++i]; pdf_path = argv[++i];
         }

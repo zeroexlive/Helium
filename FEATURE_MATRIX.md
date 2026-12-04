@@ -42,7 +42,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | contact | partial | scoped ledger + running balance, prefilled sale/purchase/payment; tabs/date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
 | sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
-| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add/remove rows, discount/tax recalc, draft/post, due date; availability warning, dirty confirm missing |
+| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, discount/tax recalc, draft/post, due date; availability warning, dirty confirm missing |
 | return-edit | partial | source by document number, core eligibility/original cost; source picker + eligible-lines UI missing |
 | quotation | partial | no stock/accounting effect, draft; validity/convert-to-sale missing |
 | invoice-view | partial | correct ID header/lines/paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
