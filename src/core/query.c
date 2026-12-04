@@ -324,3 +324,44 @@ int hl_export_route_csv(hl_db *db, const char *route_id, const char *path) {
     hl_table_free(&t);
     return HL_OK;
 }
+
+int hl_chart_data(hl_db *db, hl_chart *out) {
+    memset(out, 0, sizeof *out);
+    static const char *JM[] = {"فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور",
+                               "مهر","آبان","آذر","دی","بهمن","اسفند"};
+    /* End month: current month, or latest document month if later. */
+    char end_ym[16] = "";
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT MAX(x) FROM (SELECT strftime('%Y-%m','now') AS x "
+        "UNION ALL SELECT substr(MAX(date),1,7) FROM documents WHERE status='posted')");
+    if (!st) return HL_ERR;
+    if (sqlite3_step(st) == SQLITE_ROW && sqlite3_column_text(st, 0))
+        snprintf(end_ym, sizeof end_ym, "%s", (const char *)sqlite3_column_text(st, 0));
+    sqlite3_finalize(st);
+    int ey = 2026, em = 1;
+    sscanf(end_ym, "%d-%d", &ey, &em);
+    for (int i = 0; i < 6; i++) {
+        int m = em - (5 - i), y = ey;
+        while (m <= 0) { m += 12; y--; }
+        char ym[16];
+        snprintf(ym, sizeof ym, "%04d-%02d", y, m);
+        int jy, jm, jd;
+        greg_to_jalali(y, m, 15, &jy, &jm, &jd);
+        (void)jy; (void)jd;
+        snprintf(out->labels[i], sizeof out->labels[i], "%s", JM[(jm - 1 + 12) % 12]);
+        /* net sales = sales - sale returns; net purchases likewise */
+        const char *sql =
+            "SELECT COALESCE(SUM(CASE WHEN kind=1 THEN total WHEN kind=3 THEN -total ELSE 0 END),0),"
+            "COALESCE(SUM(CASE WHEN kind=2 THEN total WHEN kind=4 THEN -total ELSE 0 END),0) "
+            "FROM documents WHERE status='posted' AND substr(date,1,7)=?1";
+        st = hl_prep(db, sql);
+        if (!st) return HL_ERR;
+        sqlite3_bind_text(st, 1, ym, -1, SQLITE_TRANSIENT);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            out->sales[i] = sqlite3_column_int64(st, 0);
+            out->purchases[i] = sqlite3_column_int64(st, 1);
+        }
+        sqlite3_finalize(st);
+    }
+    return HL_OK;
+}

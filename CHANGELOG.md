@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+- No data in code: schema + chart of accounts read from
+  `migrations/001_init.sql` at runtime; sample data moved to
+  `data/sample.sql`, loaded only on explicit `--seed`.
+- First opening shows business setup instead of auto-seeding into the
+  dashboard; setup creates business/fiscal/warehouse/cash/bank/owner.
+- Dashboard chart computed from posted sales/purchases in the database.
+- Custom RTL text field: Persian in inputs now displays joined/shaped
+  (logical-order buffers, cluster editing, selection, clipboard).
+- Vazirmatn v33.003 (OFL-1.1) is the primary UI font, fetched pinned at
+  build time and installed with the app; Noto Arabic is fallback only.
+
 ## 0.1.0 — first implementation
 - Core domain + SQLite layer: schema/migrations, double-entry posting for
   sales/purchases/returns/quotations/drafts, payments with allocation,

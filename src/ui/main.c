@@ -3,6 +3,7 @@
  * accent #087f70, 12px cards. All data comes from helium-core/SQLite. */
 #include "helium.h"
 #include "routes.h"
+#include "text_edit.h"
 #include <cui/cui.h>
 #include <cui/cui_app.h>
 #include <cui/cui_icons.h>
@@ -31,6 +32,12 @@ typedef struct {
     char form[12][128];
     char form_route[48];
     int fonts_loaded;
+    /* custom RTL text field registry/focus (logical-order buffers) */
+    struct { char id[64]; char *buf; size_t cap; int rtl, password; } fields[80];
+    int nfields;
+    char focus_id[64];
+    size_t cursor;
+    long anchor; /* selection anchor byte offset, -1 = none */
 } App;
 static App A;
 
@@ -101,18 +108,64 @@ static void apply_theme(cui_ctx *ui) {
     t->heading[0] = 30; t->heading[1] = 22; t->heading[2] = 16; t->heading[3] = 14;
     t->control_md = 40;
 }
+static int try_font(cui_ctx *ui, const char *dir, const char *file, cui_font *out) {
+    if (!dir || !*dir) return 0;
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    cui_font f = cui_font_load_file(ui, path);
+    if (f < 0) return 0;
+    *out = f;
+    return 1;
+}
 static void load_fonts(cui_ctx *ui) {
     if (A.fonts_loaded) return;
     A.fonts_loaded = 1;
-    static const char *regular[] = {
+    /* Vazirmatn is the primary UI font (pinned release, OFL-1.1; fetched at
+     * build time, installed under share/helium/fonts). Search order:
+     * $HELIUM_FONT_DIR, ./assets/fonts, installed share dir, build font dir,
+     * system font dirs. Noto Arabic is only a fallback. */
+    const char *dirs[8];
+    char installed[1024] = "";
+#ifdef HELIUM_INSTALL_DATA_DIR
+    snprintf(installed, sizeof installed, "%s/fonts", HELIUM_INSTALL_DATA_DIR);
+#endif
+    dirs[0] = getenv("HELIUM_FONT_DIR");
+    dirs[1] = "assets/fonts";
+    dirs[2] = installed;
+#ifdef HELIUM_FONT_DIR
+    dirs[3] = HELIUM_FONT_DIR;
+#else
+    dirs[3] = NULL;
+#endif
+    dirs[4] = "/usr/share/fonts/truetype/vazirmatn";
+    dirs[5] = "/usr/local/share/fonts";
+    dirs[6] = "/usr/share/fonts";
+    dirs[7] = NULL;
+    cui_font regular = -1, medium = -1, bold = -1;
+    for (int i = 0; dirs[i]; i++) {
+        if (regular < 0) try_font(ui, dirs[i], "Vazirmatn-Regular.ttf", &regular);
+        if (medium < 0) try_font(ui, dirs[i], "Vazirmatn-Medium.ttf", &medium);
+        if (bold < 0) try_font(ui, dirs[i], "Vazirmatn-Bold.ttf", &bold);
+    }
+    if (regular >= 0) {
+        cui_font_set_role(ui, CUI_FONT_BODY, regular);
+        cui_font_set_role(ui, CUI_FONT_MONO, regular);
+        if (medium < 0) medium = regular;
+        if (bold < 0) bold = medium;
+        cui_font_set_role(ui, CUI_FONT_MEDIUM, medium);
+        cui_font_set_role(ui, CUI_FONT_DISPLAY, bold);
+        return;
+    }
+    /* Fallback only when Vazirmatn files are missing. */
+    static const char *nregular[] = {
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Regular.ttf",
         "/usr/share/fonts/truetype/noto/NotoKufiArabic-Regular.ttf", NULL};
-    static const char *bold[] = {
+    static const char *nbold[] = {
         "/usr/share/fonts/truetype/noto/NotoSansArabic-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoKufiArabic-Bold.ttf", NULL};
     cui_font fr = -1, fb = -1;
-    for (int i = 0; regular[i] && fr < 0; i++) fr = cui_font_load_file(ui, regular[i]);
-    for (int i = 0; bold[i] && fb < 0; i++) fb = cui_font_load_file(ui, bold[i]);
+    for (int i = 0; nregular[i] && fr < 0; i++) fr = cui_font_load_file(ui, nregular[i]);
+    for (int i = 0; nbold[i] && fb < 0; i++) fb = cui_font_load_file(ui, nbold[i]);
     if (fr >= 0) {
         cui_font_add_fallback(ui, CUI_FONT_BODY, fr);
         cui_font_add_fallback(ui, CUI_FONT_MEDIUM, fr);
@@ -164,6 +217,256 @@ static void logo_paint(cui_ctx *ui, cui_rect r, void *user) {
     cui_draw_rect(ui, (cui_rect){r.x + 21, r.y + 9, 10, 9}, CUI_CORNERS(2), w);
     cui_draw_rect(ui, (cui_rect){r.x + 21, r.y + 22, 10, 9}, CUI_CORNERS(2), w);
 }
+
+/* --- Custom RTL text field -------------------------------------------------
+ * CUI shaping joins static Persian text, but built-in inputs draw unshaped
+ * (separated letters). This field stores logical-order UTF-8 in the caller's
+ * buffer and paints it with cui_draw_text (shaped), right-aligned for RTL.
+ * Input arrives through cui_set_input_hook; focus/click via a focusable
+ * canvas with component_input. */
+typedef struct {
+    char text[320];
+    char placeholder[128];
+    int focused, rtl, password, search;
+    size_t cursor;
+    long anchor;
+} FieldPaint;
+static void field_paint(cui_ctx *ui, cui_rect r, void *user) {
+    FieldPaint *f = user;
+    cui_draw_rect_border(ui, r, CUI_CORNERS(8), C_SURFACE,
+                         f->focused ? C_ACCENT : C_BORDER, f->focused ? 2 : 1);
+    char display[320];
+    if (f->password && f->text[0]) {
+        size_t o = 0, pos = 0, len = strlen(f->text);
+        while (pos < len && o + 4 < sizeof display) {
+            memcpy(display + o, "●", 3); o += 3;
+            pos = hl_utf8_next_cluster(f->text, pos);
+        }
+        display[o] = 0;
+    } else {
+        snprintf(display, sizeof display, "%s", f->text);
+    }
+    const char *shown = display[0] ? display : f->placeholder;
+    cui_color col = display[0] ? C_TEXT : C_MUTED;
+    cui_push_clip(ui, (cui_rect){r.x + 4, r.y + 2, r.w - 8, r.h - 4});
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 14, shown, -1);
+    float pad = 12 + (f->search ? 24 : 0);
+    float x = f->rtl ? r.x + r.w - pad - m.width : r.x + pad;
+    float y = r.y + (r.h > 48 ? 12 : (r.h - 20) / 2);
+    if (f->focused && f->anchor >= 0 && display[0] &&
+        (size_t)f->anchor != f->cursor) {
+        size_t from = (size_t)f->anchor < f->cursor ? (size_t)f->anchor : f->cursor;
+        size_t to = (size_t)f->anchor < f->cursor ? f->cursor : (size_t)f->anchor;
+        char sel[320];
+        size_t n = to - from < sizeof sel - 1 ? to - from : sizeof sel - 1;
+        memcpy(sel, f->text + from, n); sel[n] = 0;
+        cui_text_metrics sm = cui_measure_text(ui, CUI_FONT_BODY, 14, sel, -1);
+        char prefix[320];
+        size_t pn = to < sizeof prefix - 1 ? to : sizeof prefix - 1;
+        memcpy(prefix, f->text, pn); prefix[pn] = 0;
+        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+        float sx = f->rtl ? r.x + r.w - pad - pm.width : r.x + pad + (pm.width - sm.width);
+        cui_draw_rect(ui, (cui_rect){sx, y - 1, sm.width, 22}, CUI_CORNERS(3), C_SOFT);
+    }
+    if (shown[0])
+        cui_draw_text(ui, CUI_FONT_BODY, 14, (cui_vec2){x, y}, col, shown, -1);
+    if (f->search)
+        cui_draw_icon(ui, CUI_ICON_SEARCH,
+                      (cui_rect){r.x + 10, r.y + (r.h - 18) / 2, 18, 18}, 16, C_MUTED);
+    if (f->focused) {
+        char prefix[320];
+        size_t pn = f->cursor < sizeof prefix - 1 ? f->cursor : sizeof prefix - 1;
+        if (f->password) {
+            size_t o = 0, pos = 0;
+            while (pos < pn && o + 4 < sizeof prefix) {
+                memcpy(prefix + o, "●", 3); o += 3;
+                pos = hl_utf8_next_cluster(f->text, pos);
+            }
+            prefix[o] = 0;
+        } else {
+            memcpy(prefix, f->text, pn); prefix[pn] = 0;
+        }
+        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+        float cx = f->rtl ? r.x + r.w - pad - pm.width : r.x + pad + pm.width;
+        cui_draw_line(ui, (cui_vec2){cx, y}, (cui_vec2){cx, y + 20}, 1.5f, C_ACCENT);
+    }
+    cui_pop_clip(ui);
+}
+static int rtl_input(cui_ctx *ui, const char *id, char *buf, size_t cap,
+                     const char *placeholder, cui_size width, float height,
+                     int rtl, int password, int search) {
+    if (A.nfields < 80) {
+        int i = A.nfields++;
+        snprintf(A.fields[i].id, sizeof A.fields[i].id, "%s", id);
+        A.fields[i].buf = buf;
+        A.fields[i].cap = cap;
+        A.fields[i].rtl = rtl;
+        A.fields[i].password = password;
+    }
+    int focused = strcmp(A.focus_id, id) == 0;
+    if (focused && A.cursor > strlen(buf)) A.cursor = strlen(buf);
+    FieldPaint fp;
+    memset(&fp, 0, sizeof fp);
+    snprintf(fp.text, sizeof fp.text, "%s", buf);
+    snprintf(fp.placeholder, sizeof fp.placeholder, "%s", placeholder ? placeholder : "");
+    fp.focused = focused; fp.rtl = rtl; fp.password = password; fp.search = search;
+    fp.cursor = focused ? A.cursor : strlen(buf);
+    fp.anchor = focused ? A.anchor : -1;
+    const cui_canvas_opts opts = {.focusable = true, .component_input = true};
+    cui_canvas_result res = cui_canvas_ex(ui, id, width, CUI_PX(height),
+                                          field_paint, &fp, sizeof fp, &opts);
+    if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_TEXT);
+    if (res.clicked) {
+        snprintf(A.focus_id, sizeof A.focus_id, "%s", id);
+        A.anchor = -1;
+        /* Place cursor at nearest cluster boundary to the click (approx.
+         * visual mapping via shaped prefix widths). */
+        size_t len = strlen(buf), best = len;
+        float bestd = 1e9f;
+        float pad = 12 + (search ? 24 : 0);
+        for (size_t pos = 0;; pos = hl_utf8_next_cluster(buf, pos)) {
+            char prefix[320];
+            size_t pn = pos < sizeof prefix - 1 ? pos : sizeof prefix - 1;
+            memcpy(prefix, buf, pn); prefix[pn] = 0;
+            cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+            float cx = rtl ? res.rect.w - pad - pm.width : pad + pm.width;
+            float d = cx > res.mouse.x ? cx - res.mouse.x : res.mouse.x - cx;
+            if (d < bestd) { bestd = d; best = pos; }
+            if (pos >= len) break;
+        }
+        A.cursor = best;
+        cui_request_component_focus(ui, cui_last_id(ui));
+    }
+    return focused;
+}
+static int field_index(const char *id) {
+    for (int i = 0; i < A.nfields; i++)
+        if (!strcmp(A.fields[i].id, id)) return i;
+    return -1;
+}
+static void field_focus_index(int i) {
+    if (i < 0 || i >= A.nfields) return;
+    snprintf(A.focus_id, sizeof A.focus_id, "%s", A.fields[i].id);
+    A.cursor = strlen(A.fields[i].buf);
+    A.anchor = -1;
+}
+static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
+    (void)user;
+    if (!A.focus_id[0]) return false;
+    int fi = field_index(A.focus_id);
+    if (fi < 0) return false;
+    char *buf = A.fields[fi].buf;
+    size_t cap = A.fields[fi].cap;
+    int rtl = A.fields[fi].rtl;
+    if (A.cursor > strlen(buf)) A.cursor = strlen(buf);
+    if (ev->kind == CUI_INPUT_TEXT && ev->text && ev->text[0]) {
+        if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
+            size_t from = (size_t)A.anchor < A.cursor ? (size_t)A.anchor : A.cursor;
+            size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
+            hl_text_delete_range(buf, &A.cursor, from, to);
+            A.anchor = -1;
+        }
+        /* strip control chars/newlines from committed text */
+        char clean[256]; size_t o = 0;
+        for (const char *p = ev->text; *p && o + 1 < sizeof clean; p++)
+            if ((unsigned char)*p >= 0x20) clean[o++] = *p;
+        clean[o] = 0;
+        if (clean[0]) hl_text_insert(buf, cap, &A.cursor, clean);
+        return true;
+    }
+    if (ev->kind != CUI_INPUT_KEY || !ev->down) return false;
+    int shift = (ev->mods & CUI_MOD_SHIFT) != 0;
+    int ctrl = (ev->mods & (CUI_MOD_CTRL | CUI_MOD_SUPER)) != 0;
+    switch (ev->key) {
+    case CUI_KEY_TAB:
+        field_focus_index(fi + (shift ? -1 : 1) < 0 ? A.nfields - 1 :
+                          fi + (shift ? -1 : 1) >= A.nfields ? 0 :
+                          fi + (shift ? -1 : 1));
+        return true;
+    case CUI_KEY_ESCAPE:
+    case CUI_KEY_ENTER:
+        A.focus_id[0] = 0; A.anchor = -1;
+        return true;
+    case CUI_KEY_BACKSPACE:
+        if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
+            size_t from = (size_t)A.anchor < A.cursor ? (size_t)A.anchor : A.cursor;
+            size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
+            hl_text_delete_range(buf, &A.cursor, from, to);
+            A.anchor = -1;
+        } else hl_text_backspace(buf, &A.cursor);
+        return true;
+    case CUI_KEY_DELETE:
+        if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
+            size_t from = (size_t)A.anchor < A.cursor ? (size_t)A.anchor : A.cursor;
+            size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
+            hl_text_delete_range(buf, &A.cursor, from, to);
+            A.anchor = -1;
+        } else hl_text_delete(buf, &A.cursor);
+        return true;
+    case CUI_KEY_LEFT:
+    case CUI_KEY_RIGHT: {
+        int forward = rtl ? ev->key == CUI_KEY_LEFT : ev->key == CUI_KEY_RIGHT;
+        if (shift && A.anchor < 0) A.anchor = (long)A.cursor;
+        if (!shift) A.anchor = -1;
+        A.cursor = forward ? hl_utf8_next_cluster(buf, A.cursor)
+                           : hl_utf8_prev_cluster(buf, A.cursor);
+        return true;
+    }
+    case CUI_KEY_HOME:
+        if (shift && A.anchor < 0) A.anchor = (long)A.cursor;
+        if (!shift) A.anchor = -1;
+        A.cursor = 0;
+        return true;
+    case CUI_KEY_END:
+        if (shift && A.anchor < 0) A.anchor = (long)A.cursor;
+        if (!shift) A.anchor = -1;
+        A.cursor = strlen(buf);
+        return true;
+    case CUI_KEY_A:
+        if (!ctrl) return false;
+        A.anchor = 0; A.cursor = strlen(buf);
+        return true;
+    case CUI_KEY_C:
+    case CUI_KEY_X: {
+        if (!ctrl) return false;
+        size_t from = 0, to = strlen(buf);
+        if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
+            from = (size_t)A.anchor < A.cursor ? (size_t)A.anchor : A.cursor;
+            to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
+        }
+        char sel[512];
+        size_t n = to - from < sizeof sel - 1 ? to - from : sizeof sel - 1;
+        memcpy(sel, buf + from, n); sel[n] = 0;
+        cui_set_clipboard_text(ui, sel);
+        if (ev->key == CUI_KEY_X) {
+            hl_text_delete_range(buf, &A.cursor, from, to);
+            A.anchor = -1;
+        }
+        return true;
+    }
+    case CUI_KEY_V: {
+        if (!ctrl) return false;
+        const char *clip = cui_get_clipboard_text(ui);
+        if (clip && clip[0]) {
+            char clean[512]; size_t o = 0;
+            for (const char *p = clip; *p && o + 1 < sizeof clean; p++)
+                if ((unsigned char)*p >= 0x20) clean[o++] = *p;
+            clean[o] = 0;
+            if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
+                size_t from = (size_t)A.anchor < A.cursor ? (size_t)A.anchor : A.cursor;
+                size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
+                hl_text_delete_range(buf, &A.cursor, from, to);
+                A.anchor = -1;
+            }
+            hl_text_insert(buf, cap, &A.cursor, clean);
+        }
+        return true;
+    }
+    default:
+        return false;
+    }
+}
+
 static void sidebar(cui_ctx *ui) {
     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(224), .height = CUI_FILL,
             .pad = 16, .gap = 4, .bg = C_SURFACE, .border = 1,
@@ -185,16 +488,25 @@ static void sidebar(cui_ctx *ui) {
                 .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
                 .border = 1, .border_color = C_BORDER, .radius = 10,
                 .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+            char name[128] = "";
+            hl_get_setting(A.db, "business_name", name, sizeof name);
+            char initial[8] = "؟";
+            if (name[0]) {
+                size_t adv;
+                hl_utf8_decode(name, strlen(name), 0, &adv);
+                snprintf(initial, sizeof initial, "%.*s", (int)(adv ? adv : 1), name);
+            }
             cui_box(ui, .width = CUI_PX(34), .height = CUI_PX(34), .bg = C_SOFT,
                     .radius = 8, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-                cui_text(ui, "آ", .size = 16, .color = C_ACCENT, .font = CUI_FONT_MEDIUM,
-                         .align = CUI_TEXT_CENTER);
+                cui_text(ui, initial, .size = 16, .color = C_ACCENT, .font = CUI_FONT_MEDIUM,
+                         .align = CUI_TEXT_CENTER, .direction = CUI_DIRECTION_RTL);
             }
             cui_column(ui, .gap = 0) {
-                char name[128] = "فروشگاه آریا";
-                hl_get_setting(A.db, "business_name", name, sizeof name);
-                text_r(ui, name, 14, C_TEXT, 1);
-                text_r(ui, "سال مالی ۱۴۰۵", 11, C_MUTED, 0);
+                text_r(ui, name[0] ? name : "کسب‌وکار جدید", 14, C_TEXT, 1);
+                char fy[64] = "", line[128];
+                hl_get_setting(A.db, "fiscal_year", fy, sizeof fy);
+                snprintf(line, sizeof line, "سال مالی %s", fy[0] ? fy : "—");
+                text_r(ui, line, 11, C_MUTED, 0);
             }
         }
         cui_gap(ui, 8);
@@ -236,8 +548,15 @@ static void header(cui_ctx *ui) {
             .border_color = C_BORDER, .align = CUI_ALIGN_CENTER) {
         cui_box(ui, .width = CUI_PX(34), .height = CUI_PX(34), .bg = C_SOFT,
                 .radius = 8, .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-            cui_text(ui, "م", .size = 15, .color = C_ACCENT, .font = CUI_FONT_MEDIUM,
-                     .align = CUI_TEXT_CENTER);
+            char owner[128] = "", initial[8] = "؟";
+            hl_get_setting(A.db, "owner_username", owner, sizeof owner);
+            if (owner[0]) {
+                size_t adv;
+                hl_utf8_decode(owner, strlen(owner), 0, &adv);
+                snprintf(initial, sizeof initial, "%.*s", (int)(adv ? adv : 1), owner);
+            }
+            cui_text(ui, initial, .size = 15, .color = C_ACCENT, .font = CUI_FONT_MEDIUM,
+                     .align = CUI_TEXT_CENTER, .direction = CUI_DIRECTION_RTL);
         }
         if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE, .tooltip = "پشتیبان"))
             go("backup");
@@ -246,15 +565,13 @@ static void header(cui_ctx *ui) {
             A.dark = !A.dark;
             cui_set_theme(ui, A.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
         }
-        int ev = cui_search(ui, "global-search", A.search, sizeof A.search,
-                            .placeholder = "جست‌وجوی صفحات…", .width = CUI_PX(260));
-        if (ev & (CUI_CHANGED | CUI_SUBMITTED)) {
-            if (A.search[0]) {
-                for (int i = 0; i < ROUTE_COUNT; i++)
-                    if (strstr(ROUTES[i].title, A.search) || strstr(ROUTES[i].id, A.search)) {
-                        A.route = i; break;
-                    }
-            }
+        rtl_input(ui, "global-search", A.search, sizeof A.search,
+                  "جست‌وجوی صفحات…", CUI_PX(260), 40, 1, 0, 1);
+        if (A.search[0] && strcmp(A.focus_id, "global-search") == 0) {
+            for (int i = 0; i < ROUTE_COUNT; i++)
+                if (strstr(ROUTES[i].title, A.search) || strstr(ROUTES[i].id, A.search)) {
+                    A.route = i; break;
+                }
         }
         cui_spacer(ui);
         char crumb[256];
@@ -264,10 +581,10 @@ static void header(cui_ctx *ui) {
 }
 
 /* --- dashboard --- */
-typedef struct { float sales[6], buys[6]; } ChartPaint;
+typedef struct { float sales[6], buys[6]; char labels[6][32]; } ChartPaint;
 static void chart_paint(cui_ctx *ui, cui_rect r, void *user) {
     ChartPaint *c = user;
-    static const char *months[6] = {"تیر","مرداد","شهریور","مهر","آبان","آذر"};
+    const char (*months)[32] = c->labels;
     float base = r.y + r.h - 24, top = r.y + 8;
     cui_draw_line(ui, (cui_vec2){r.x, base}, (cui_vec2){r.x + r.w, base}, 1, C_BORDER);
     float slot = r.w / 6.0f;
@@ -315,8 +632,20 @@ static void dashboard(cui_ctx *ui) {
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "روند خرید و فروش", 15, C_TEXT, 1);
             text_r(ui, "■ فروش   ■ خرید", 11, C_MUTED, 0);
-            ChartPaint cp = {{0.42f,0.57f,0.48f,0.65f,0.73f,0.84f},
-                             {0.28f,0.34f,0.31f,0.42f,0.45f,0.52f}};
+            hl_chart ch;
+            hl_chart_data(A.db, &ch);
+            hl_money mx = 1;
+            for (int i = 0; i < 6; i++) {
+                if (ch.sales[i] > mx) mx = ch.sales[i];
+                if (ch.purchases[i] > mx) mx = ch.purchases[i];
+            }
+            ChartPaint cp;
+            memset(&cp, 0, sizeof cp);
+            for (int i = 0; i < 6; i++) {
+                cp.sales[i] = ch.sales[i] > 0 ? (float)ch.sales[i] / (float)mx * 0.92f : 0;
+                cp.buys[i] = ch.purchases[i] > 0 ? (float)ch.purchases[i] / (float)mx * 0.92f : 0;
+                snprintf(cp.labels[i], sizeof cp.labels[i], "%s", ch.labels[i]);
+            }
             cui_canvas(ui, "chart", CUI_FILL, CUI_PX(190), chart_paint, &cp, sizeof cp);
         }
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 20, .gap = 12,
@@ -398,8 +727,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     if (with_toolbar) {
         cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
-            cui_search(ui, "table-filter", A.filter, sizeof A.filter,
-                       .placeholder = "جست‌وجو در فهرست…", .width = CUI_PX(300));
+            rtl_input(ui, "table-filter", A.filter, sizeof A.filter,
+                      "جست‌وجو در فهرست…", CUI_PX(300), 40, 1, 0, 1);
             cui_spacer(ui);
             static const char *statuses[] = {"همه وضعیت‌ها", "قطعی", "پیش‌نویس"};
             static int status_idx;
@@ -482,33 +811,35 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
 
 /* --- generic forms (fields from design kit app.js) --- */
 typedef struct { const char *route; int n; const char *label[12]; const char *def[12]; } FormDef;
+/* Labels only: field values come from the database or start empty.
+ * No sample/business data is hard-coded here. */
 static const FormDef FORMS[] = {
  {"contact-edit",10,{"نام و نام خانوادگی","نوع شخص","موبایل","کد ملی","نام شرکت","تلفن","مانده اولیه","نوع مانده","سقف اعتبار","آدرس"},
-  {"علی رضایی","مشتری","۰۹۱۲۱۲۳۴۵۶۷","","","","۰","بدون مانده","۱۰٬۰۰۰٬۰۰۰","تهران"}},
+  {"","مشتری","","","","","","بدون مانده","",""}},
  {"product-edit",10,{"نام کالا","کد کالا","بارکد","نوع","واحد","دسته","قیمت خرید","قیمت فروش","حداقل موجودی","مالیات درصد"},
-  {"کابل HDMI","SKU-01","","کالا","عدد","لوازم جانبی","۱۵۰٬۰۰۰","۲۵۰٬۰۰۰","۱۰","۰"}},
+  {"","","","کالا","","","","","",""}},
  {"payment-edit",8,{"نوع سند","شخص","مبلغ","حساب","تاریخ","فاکتور مرتبط","شماره پیگیری","روش"},
-  {"دریافت","علی رضایی","۱٬۵۰۰٬۰۰۰","بانک ملت","۱۴۰۵/۰۹/۱۳","","","کارت"}},
- {"cash-transfer",4,{"مبدأ","مقصد","مبلغ","تاریخ"},{"صندوق","بانک ملت","۱٬۰۰۰٬۰۰۰","۱۴۰۵/۰۹/۱۳"}},
+  {"دریافت","","","","","","",""}},
+ {"cash-transfer",4,{"مبدأ","مقصد","مبلغ","تاریخ"},{"","","",""}},
  {"expense-edit",6,{"نوع","دسته","مبلغ","حساب","تاریخ","طرف حساب"},
-  {"هزینه","اجاره","۶٬۰۰۰٬۰۰۰","بانک ملت","۱۴۰۵/۰۹/۱۳",""}},
+  {"هزینه","","","","",""}},
  {"cheque-edit",7,{"نوع","شخص","شماره چک","بانک","مبلغ","سررسید","وضعیت"},
-  {"دریافتی","علی رضایی","۸۲۱۴","ملت","۵٬۰۰۰٬۰۰۰","۱۴۰۵/۱۰/۰۱","در جریان"}},
+  {"دریافتی","","","","","","در جریان"}},
  {"fiscal",5,{"نام سال مالی","شروع","پایان","وضعیت","مانده افتتاحیه"},
-  {"۱۴۰۵","۱۴۰۵/۰۱/۰۱","۱۴۰۵/۱۲/۲۹","باز","۰"}},
- {"setup",4,{"نام کسب‌وکار","واحد پول","زبان","انبار پیش‌فرض"},
-  {"فروشگاه آریا","تومان","فارسی","انبار اصلی"}},
- {"login",3,{"کسب‌وکار","نام کاربری","رمز عبور"},{"فروشگاه آریا","مدیر",""}},
- {"settings",4,{"نام کسب‌وکار","واحد پول","زبان","تم"},{"فروشگاه آریا","تومان","فارسی","روشن"}},
+  {"","","","باز",""}},
+ {"setup",10,{"نام کسب‌وکار","واحد پول","نام سال مالی","شروع سال مالی (YYYY-MM-DD)","پایان سال مالی (YYYY-MM-DD)","انبار پیش‌فرض","حساب صندوق","حساب بانک","نام کاربری مالک","زبان"},
+  {"","تومان","","","","","","","","فارسی"}},
+ {"login",3,{"کسب‌وکار","نام کاربری","رمز عبور"},{"","",""}},
+ {"settings",4,{"نام کسب‌وکار","واحد پول","زبان","تم"},{"","","فارسی","روشن"}},
  {"stock-adjust",5,{"کالا","انبار","تغییر تعداد","بهای واحد","دلیل"},
-  {"کابل HDMI","انبار اصلی","۱","۱۵۰٬۰۰۰","تعدیل"}},
+  {"","","","",""}},
  {"stock-count",4,{"کالا","انبار","موجودی واقعی","دلیل"},
-  {"کابل HDMI","انبار اصلی","۴۸","انبارگردانی"}},
+  {"","","",""}},
  {"stock-transfer",4,{"کالا","انبار مبدأ","انبار مقصد","تعداد"},
-  {"کابل HDMI","انبار اصلی","انبار معیوب","۱"}},
+  {"","","",""}},
  {"journal-edit",5,{"حساب بدهکار (کد)","حساب بستانکار (کد)","مبلغ","تاریخ","شرح"},
-  {"۵۲۰۰","۱۱۰۰","۱٬۰۰۰٬۰۰۰","۱۴۰۵/۰۹/۱۳","سند دستی"}},
- {"warehouses-new",2,{"کد انبار","نام انبار"},{"W03","انبار جدید"}},
+  {"","","","",""}},
+ {"warehouses-new",2,{"کد انبار","نام انبار"},{"",""}},
 };
 static const FormDef *form_def(const char *route) {
     for (size_t i = 0; i < sizeof FORMS / sizeof FORMS[0]; i++)
@@ -521,6 +852,22 @@ static void form_init(const char *route) {
     const FormDef *f = form_def(route);
     for (int i = 0; i < 12; i++)
         snprintf(A.form[i], sizeof A.form[i], "%s", f && i < f->n ? f->def[i] : "");
+    /* Prefill from the database where a value already exists. */
+    if (!strcmp(route, "setup") || !strcmp(route, "settings") ||
+        !strcmp(route, "login")) {
+        hl_get_setting(A.db, "business_name", A.form[0], sizeof A.form[0]);
+        if (!strcmp(route, "login"))
+            hl_get_setting(A.db, "owner_username", A.form[1], sizeof A.form[1]);
+        else {
+            char cur[64] = "";
+            if (hl_get_setting(A.db, "currency", cur, sizeof cur) == HL_OK && cur[0])
+                snprintf(A.form[1], sizeof A.form[1], "%s", cur);
+        }
+        if (!strcmp(route, "setup"))
+            hl_get_setting(A.db, "fiscal_year", A.form[2], sizeof A.form[2]);
+    }
+    if (!strcmp(route, "fiscal"))
+        hl_get_setting(A.db, "fiscal_year", A.form[0], sizeof A.form[0]);
 }
 static void today_iso(char *buf, size_t cap) {
     time_t t = time(NULL);
@@ -588,11 +935,23 @@ static void form_save(const char *route) {
             rc = HL_OK;
         }
         if (!rc) set_status_ok("دوره مالی ذخیره شد.");
-    } else if (!strcmp(route, "setup") || !strcmp(route, "settings")) {
+    } else if (!strcmp(route, "setup")) {
+        hl_setup st = {.business_name = A.form[0], .currency = A.form[1],
+            .fiscal_name = A.form[2], .fiscal_start = A.form[3],
+            .fiscal_end = A.form[4], .warehouse_name = A.form[5],
+            .cash_account_name = A.form[6], .bank_account_name = A.form[7],
+            .owner_username = A.form[8]};
+        rc = hl_setup_business(A.db, &st);
+        if (!rc) {
+            hl_set_setting(A.db, "language", A.form[9]);
+            set_status_ok("کسب‌وکار راه‌اندازی شد.");
+            go("dashboard");
+        } else set_status_ok("همه فیلدهای راه‌اندازی را کامل کنید.");
+    } else if (!strcmp(route, "settings")) {
         hl_set_setting(A.db, "business_name", A.form[0]);
         hl_set_setting(A.db, "currency", A.form[1]);
+        hl_set_setting(A.db, "language", A.form[2]);
         set_status_ok("تنظیمات ذخیره شد.");
-        if (!strcmp(route, "setup")) go("dashboard");
     } else if (!strcmp(route, "login")) {
         set_status_ok("ورود انجام شد.");
         go("dashboard");
@@ -648,17 +1007,16 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
                     char id[64];
                     snprintf(id, sizeof id, "field-%s-%d", route->id, i);
                     int is_pw = strstr(f->label[i], "رمز") != NULL;
-                    cui_input(ui, id, A.form[i], sizeof A.form[i],
-                              .placeholder = f->label[i], .password = is_pw,
-                              .width = CUI_FILL);
+                    rtl_input(ui, id, A.form[i], sizeof A.form[i],
+                              f->label[i], CUI_FILL, 40, 1, is_pw, 0);
                 }
             }
         }
         cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "یادداشت", 12, C_MUTED, 0);
             static char note[256];
-            cui_textarea(ui, "form-note", note, sizeof note,
-                         .placeholder = "توضیحات اختیاری", .width = CUI_FILL, .height = 64);
+            rtl_input(ui, "form-note", note, sizeof note,
+                      "توضیحات اختیاری", CUI_FILL, 64, 1, 0, 0);
         }
         card_end(ui);
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(320), .pad = 20, .gap = 12,
@@ -679,29 +1037,42 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
 }
 
 /* --- invoice editor --- */
+static void first_cell(const char *route, int col, char *out, size_t cap) {
+    out[0] = 0;
+    hl_table t;
+    if (hl_route_table(A.db, route, &t) == HL_OK) {
+        if (t.rows > 0 && col < t.cols)
+            snprintf(out, cap, "%s", t.cells[col]);
+        hl_table_free(&t);
+    }
+}
 static void invoice_init(const char *route) {
     static char last[48] = "";
     if (!strcmp(last, route)) return;
     snprintf(last, sizeof last, "%s", route);
-    snprintf(A.inv_contact, sizeof A.inv_contact, "علی رضایی");
-    snprintf(A.inv_number, sizeof A.inv_number, "F-103");
-    snprintf(A.inv_date, sizeof A.inv_date, "۱۴۰۵/۰۹/۱۳");
-    snprintf(A.inv_warehouse, sizeof A.inv_warehouse, "انبار اصلی");
-    snprintf(A.inv_original, sizeof A.inv_original, "F-101");
-    snprintf(A.inv_reason, sizeof A.inv_reason, "عدم نیاز");
+    /* Defaults come from the database (first contact/warehouse/cash account
+     * and product prices), never from hard-coded sample data. */
+    first_cell("contacts", 1, A.inv_contact, sizeof A.inv_contact);
+    first_cell("warehouses", 1, A.inv_warehouse, sizeof A.inv_warehouse);
+    first_cell("cash", 0, A.inv_cash, sizeof A.inv_cash);
+    A.inv_number[0] = 0;
+    today_iso(A.inv_date, sizeof A.inv_date);
+    A.inv_original[0] = 0;
+    A.inv_reason[0] = 0;
     snprintf(A.inv_method, sizeof A.inv_method, "نسیه");
-    snprintf(A.inv_cash, sizeof A.inv_cash, "بانک ملت");
-    snprintf(A.inv_due, sizeof A.inv_due, "۱۴۰۵/۱۰/۰۱");
-    snprintf(A.inv_paid, sizeof A.inv_paid, "۱٬۰۰۰٬۰۰۰");
-    snprintf(A.discount, sizeof A.discount, "80000");
+    A.inv_due[0] = 0;
+    snprintf(A.inv_paid, sizeof A.inv_paid, "0");
+    snprintf(A.discount, sizeof A.discount, "0");
     snprintf(A.tax_pct, sizeof A.tax_pct, "0");
-    static const char *qty[3] = {"4", "2", "1"};
-    static const char *price[3] = {"250000", "450000", "680000"};
-    A.line_count = 3;
-    for (int i = 0; i < 3; i++) {
-        A.line_product[i] = i;
-        snprintf(A.line_qty[i], sizeof A.line_qty[i], "%s", qty[i]);
-        snprintf(A.line_price[i], sizeof A.line_price[i], "%s", price[i]);
+    hl_product_info prods[16]; int nprods = 0;
+    hl_list_products(A.db, prods, 16, &nprods);
+    A.line_count = nprods < 3 ? nprods : 3;
+    if (A.line_count == 0) A.line_count = 1;
+    for (int i = 0; i < A.line_count; i++) {
+        A.line_product[i] = nprods ? i % nprods : 0;
+        snprintf(A.line_qty[i], sizeof A.line_qty[i], "1");
+        snprintf(A.line_price[i], sizeof A.line_price[i], "%lld",
+                 (long long)(nprods ? prods[A.line_product[i]].sale_price : 0));
     }
 }
 static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
@@ -775,7 +1146,7 @@ static void invoice_post(const HlRoute *route, int draft) {
 static void field_box(cui_ctx *ui, const char *label, const char *id, char *buf, size_t cap) {
     cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
         text_r(ui, label, 12, C_MUTED, 0);
-        cui_input(ui, id, buf, cap, .placeholder = label, .width = CUI_FILL);
+        rtl_input(ui, id, buf, cap, label, CUI_FILL, 40, 1, 0, 0);
     }
 }
 static void invoice_view(cui_ctx *ui, const HlRoute *route) {
@@ -839,11 +1210,11 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             }
             cui_box(ui, .width = CUI_FILL) {
                 char id[32]; snprintf(id, sizeof id, "qty-%d", i);
-                cui_input(ui, id, A.line_qty[i], sizeof A.line_qty[i], .width = CUI_FILL);
+                rtl_input(ui, id, A.line_qty[i], sizeof A.line_qty[i], "", CUI_FILL, 40, 0, 0, 0);
             }
             cui_box(ui, .width = CUI_FILL) {
                 char id[32]; snprintf(id, sizeof id, "price-%d", i);
-                cui_input(ui, id, A.line_price[i], sizeof A.line_price[i], .width = CUI_FILL);
+                rtl_input(ui, id, A.line_price[i], sizeof A.line_price[i], "", CUI_FILL, 40, 0, 0, 0);
             }
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 hl_money q = 0, p = 0, lt = 0;
@@ -877,8 +1248,8 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             }
             cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, "توضیحات", 12, C_MUTED, 0);
-                cui_textarea(ui, "inv-note", A.inv_note, sizeof A.inv_note,
-                             .width = CUI_FILL, .height = 64);
+                rtl_input(ui, "inv-note", A.inv_note, sizeof A.inv_note,
+                          "", CUI_FILL, 64, 1, 0, 0);
             }
         }
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 20, .gap = 12,
@@ -893,12 +1264,12 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, "تخفیف", 13, C_TEXT, 0); cui_spacer(ui);
-                cui_input(ui, "inv-discount", A.discount, sizeof A.discount, .width = CUI_PX(130));
+                rtl_input(ui, "inv-discount", A.discount, sizeof A.discount, "", CUI_PX(130), 40, 0, 0, 0);
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, "مالیات درصد", 13, C_TEXT, 0); cui_spacer(ui);
-                cui_input(ui, "inv-tax", A.tax_pct, sizeof A.tax_pct, .width = CUI_PX(90));
+                rtl_input(ui, "inv-tax", A.tax_pct, sizeof A.tax_pct, "", CUI_PX(90), 40, 0, 0, 0);
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
@@ -933,8 +1304,15 @@ static void reports_view(cui_ctx *ui) {
 }
 static void print_view(cui_ctx *ui) {
     card_begin(ui, "print-card");
-    text_r(ui, "فروشگاه آریا", 20, C_TEXT, 1);
-    text_r(ui, "فاکتور فروش F-103 · علی رضایی · ۱۴۰۵/۰۹/۱۳", 13, C_MUTED, 0);
+    char biz[128] = "";
+    hl_get_setting(A.db, "business_name", biz, sizeof biz);
+    text_r(ui, biz[0] ? biz : "کسب‌وکار", 20, C_TEXT, 1);
+    char num[64], date[64], who[128], line[320];
+    first_cell("sales", 0, num, sizeof num);
+    first_cell("sales", 1, date, sizeof date);
+    first_cell("sales", 2, who, sizeof who);
+    snprintf(line, sizeof line, "فاکتور فروش %s · %s · %s", num, who, date);
+    text_r(ui, line, 13, C_MUTED, 0);
     cui_separator(ui);
     table_view(ui, route_by_id("invoice-view"), 0);
     cui_separator(ui);
@@ -1000,6 +1378,8 @@ static void page_action(const HlRoute *route) {
     if (next) go(next);
 }
 static void frame(cui_ctx *ui) {
+    A.nfields = 0;
+    cui_set_input_hook(ui, input_hook, NULL);
     load_fonts(ui);
     apply_theme(ui);
     const HlRoute *route = &ROUTES[A.route];
@@ -1074,7 +1454,11 @@ static void frame(cui_ctx *ui) {
                         card_end(ui);
                     }
                     cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
-                        text_r(ui, "نسخه طراحی — بدون ثبت مالی واقعی", 11, C_MUTED, 0);
+                        char sample[8] = "";
+                        hl_get_setting(A.db, "sample_data", sample, sizeof sample);
+                        text_r(ui, sample[0] == '1' ? "داده نمونه — از فایل SQL بارگذاری شده"
+                                                    : "داده‌های محلی کسب‌وکار",
+                               11, C_MUTED, 0);
                         cui_spacer(ui);
                         cui_text(ui, "LEDGER / DESIGN SYSTEM", .size = 11, .color = C_MUTED);
                     }
@@ -1110,7 +1494,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dark")) A.dark = 1;
         else if (!strcmp(argv[i], "--seed")) seed = 1;
         else if (!strcmp(argv[i], "--help")) {
-            printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n");
+            printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
+                   "  First run on a fresh database opens business setup.\n"
+                   "  --seed explicitly loads sample data from data/sample.sql.\n");
             return 0;
         }
     }
@@ -1125,11 +1511,14 @@ int main(int argc, char **argv) {
     char err[256] = "";
     A.db = hl_open(db_path, err, sizeof err);
     if (!A.db) { fprintf(stderr, "helium: %s\n", err); return 1; }
-    if (seed) hl_seed_sample(A.db);
-    else {
-        int64_t id;
-        if (hl_first_id(A.db, "contacts", &id) != HL_OK) hl_seed_sample(A.db);
+    if (seed) {
+        if (hl_seed_sample(A.db) != HL_OK) {
+            fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
+            return 1;
+        }
     }
+    /* First opening: setup, never the main page with predefined data. */
+    if (!hl_is_configured(A.db)) route = "setup";
     go(route);
     cui_app_desc desc = {.title = "Helium — لِجر", .width = 1440, .height = 900,
         .min_width = 1024, .min_height = 768,
@@ -1137,6 +1526,8 @@ int main(int argc, char **argv) {
         .accent = CUI_ACCENT_GREEN, .continuous = shot != NULL, .app_id = "org.helium.Ledger"};
     cui_app *app = cui_app_create(&desc);
     if (!app) { fprintf(stderr, "helium: cannot create window\n"); return 1; }
+    A.anchor = -1;
+    cui_set_input_hook(cui_app_ui(app), input_hook, NULL);
     int frames = 0;
     while (cui_app_frame(app)) {
         frame(cui_app_ui(app));

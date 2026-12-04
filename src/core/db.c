@@ -1,5 +1,4 @@
 #include "internal.h"
-#include "schema_sql.h"
 
 int hl_fail(hl_db *db, int code, const char *msg) {
     if (db) snprintf(db->err, sizeof db->err, "%s", msg ? msg : "error");
@@ -66,24 +65,6 @@ int64_t hl_account_id(hl_db *db, const char *code) {
     return id;
 }
 
-static const char *ACCOUNTS[][4] = {
-    {"1100","صندوق و بانک","دارایی","بدهکار"},
-    {"1200","چک‌های دریافتی","دارایی","بدهکار"},
-    {"1300","حساب‌های دریافتنی","دارایی","بدهکار"},
-    {"1400","موجودی کالا","دارایی","بدهکار"},
-    {"1500","مالیات ورودی","دارایی","بدهکار"},
-    {"2100","حساب‌های پرداختنی","بدهی","بستانکار"},
-    {"2200","چک‌های پرداختی","بدهی","بستانکار"},
-    {"2300","مالیات خروجی","بدهی","بستانکار"},
-    {"3100","سرمایه و افتتاحیه","حقوق مالکانه","بستانکار"},
-    {"4100","درآمد فروش","درآمد","بستانکار"},
-    {"4110","برگشت از فروش","درآمد","بدهکار"},
-    {"4200","سایر درآمدها","درآمد","بستانکار"},
-    {"5100","بهای تمام‌شده کالای فروش‌رفته","هزینه","بدهکار"},
-    {"5200","هزینه‌های عملیاتی","هزینه","بدهکار"},
-    {"5300","تعدیل موجودی","هزینه","بدهکار"},
-};
-
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -97,20 +78,12 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_exec(db, "PRAGMA foreign_keys=ON");
     hl_exec(db, "PRAGMA journal_mode=WAL");
     hl_exec(db, "PRAGMA synchronous=NORMAL");
-    if (hl_exec(db, HL_SCHEMA_SQL) != HL_OK) {
+    /* Schema and chart-of-accounts baseline are read from the SQL file at
+     * runtime; nothing is embedded in code. */
+    if (hl_load_sql(db, "migrations/001_init.sql", "HELIUM_SCHEMA_SQL") != HL_OK) {
         if (err) snprintf(err, err_cap, "%s", db->err);
         hl_close(db);
         return NULL;
-    }
-    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(1)");
-    hl_exec(db, "INSERT OR IGNORE INTO businesses(id,name) VALUES(1,'فروشگاه آریا')");
-    hl_exec(db, "INSERT OR IGNORE INTO users(username,role) VALUES('مدیر','مالک')");
-    for (size_t i = 0; i < sizeof ACCOUNTS / sizeof ACCOUNTS[0]; i++) {
-        sqlite3_stmt *st = hl_prep(db, "INSERT OR IGNORE INTO accounts(code,name,grp,nature) VALUES(?1,?2,?3,?4)");
-        if (st) {
-            for (int j = 0; j < 4; j++) sqlite3_bind_text(st, j + 1, ACCOUNTS[i][j], -1, SQLITE_TRANSIENT);
-            hl_step_done(db, st);
-        }
     }
     return db;
 }
@@ -118,6 +91,127 @@ void hl_close(hl_db *db) {
     if (!db) return;
     if (db->sq) sqlite3_close(db->sq);
     free(db);
+}
+
+/* --- SQL files are the source of schema/reference/sample data --- */
+static char *read_whole_file(const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n < 0) { fclose(f); return NULL; }
+    char *buf = malloc((size_t)n + 1);
+    if (!buf) { fclose(f); return NULL; }
+    if (n > 0 && fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf); fclose(f); return NULL;
+    }
+    buf[n] = 0;
+    fclose(f);
+    return buf;
+}
+int hl_exec_sql_file(hl_db *db, const char *path) {
+    char *sql = read_whole_file(path);
+    if (!sql) {
+        char msg[200];
+        snprintf(msg, sizeof msg, "cannot read SQL file: %s", path);
+        return hl_fail(db, HL_ERR_NOT_FOUND, msg);
+    }
+    int rc = hl_exec(db, sql);
+    free(sql);
+    if (rc != HL_OK) hl_rollback(db); /* file may have opened a transaction */
+    return rc;
+}
+int hl_load_sql(hl_db *db, const char *rel, const char *env_var) {
+    char path[1024];
+    const char *env = env_var ? getenv(env_var) : NULL;
+    if (env && *env) return hl_exec_sql_file(db, env);
+    const char *data_dir = getenv("HELIUM_DATA_DIR");
+    const char *dirs[6];
+    char dot[8] = ".", dotdot[8] = "..";
+    dirs[0] = data_dir;
+    dirs[1] = dot;
+    dirs[2] = dotdot;
+#ifdef HELIUM_SOURCE_DIR
+    dirs[3] = HELIUM_SOURCE_DIR;
+#else
+    dirs[3] = NULL;
+#endif
+#ifdef HELIUM_INSTALL_DATA_DIR
+    dirs[4] = HELIUM_INSTALL_DATA_DIR;
+#else
+    dirs[4] = NULL;
+#endif
+    dirs[5] = NULL;
+    for (int i = 0; i < 5; i++) {
+        if (!dirs[i] || !*dirs[i]) continue;
+        snprintf(path, sizeof path, "%s/%s", dirs[i], rel);
+        FILE *probe = fopen(path, "rb");
+        if (probe) {
+            fclose(probe);
+            return hl_exec_sql_file(db, path);
+        }
+    }
+    char msg[200];
+    snprintf(msg, sizeof msg,
+             "SQL file not found: %s (set HELIUM_DATA_DIR or %s)",
+             rel, env_var ? env_var : "HELIUM_DATA_DIR");
+    return hl_fail(db, HL_ERR_NOT_FOUND, msg);
+}
+
+int hl_is_configured(hl_db *db) {
+    return hl_scalar_i64(db, "SELECT COUNT(*) FROM businesses", 0, NULL) > 0;
+}
+static int non_empty(const char *s) { return s && *s; }
+int hl_setup_business(hl_db *db, const hl_setup *st) {
+    if (!st || !non_empty(st->business_name) || !non_empty(st->currency) ||
+        !non_empty(st->fiscal_name) || !non_empty(st->fiscal_start) ||
+        !non_empty(st->fiscal_end) || !non_empty(st->warehouse_name) ||
+        !non_empty(st->cash_account_name) || !non_empty(st->owner_username))
+        return hl_fail(db, HL_ERR_VALIDATION, "setup fields are required");
+    if (hl_begin(db) != HL_OK) return HL_ERR;
+    int rc = HL_OK;
+    sqlite3_stmt *q = hl_prep(db,
+        "INSERT INTO businesses(id,name,currency,sample) VALUES(1,?1,?2,0) "
+        "ON CONFLICT(id) DO UPDATE SET name=excluded.name, currency=excluded.currency");
+    if (!q) rc = HL_ERR;
+    else {
+        sqlite3_bind_text(q, 1, st->business_name, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(q, 2, st->currency, -1, SQLITE_TRANSIENT);
+        rc = hl_step_done(db, q);
+    }
+    int64_t id = 0;
+    if (rc == HL_OK) rc = hl_set_setting(db, "business_name", st->business_name);
+    if (rc == HL_OK) rc = hl_set_setting(db, "currency", st->currency);
+    if (rc == HL_OK) rc = hl_set_setting(db, "fiscal_year", st->fiscal_name);
+    if (rc == HL_OK) rc = hl_set_setting(db, "owner_username", st->owner_username);
+    if (rc == HL_OK) {
+        q = hl_prep(db, "INSERT INTO fiscal_periods(name,start_date,end_date,closed) VALUES(?1,?2,?3,0)");
+        if (!q) rc = HL_ERR;
+        else {
+            sqlite3_bind_text(q, 1, st->fiscal_name, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(q, 2, st->fiscal_start, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(q, 3, st->fiscal_end, -1, SQLITE_TRANSIENT);
+            rc = hl_step_done(db, q);
+        }
+    }
+    if (rc == HL_OK && hl_first_id(db, "warehouses", &id) != HL_OK)
+        rc = hl_create_warehouse(db, "W01", st->warehouse_name, &id);
+    if (rc == HL_OK && hl_first_id(db, "cash_accounts", &id) != HL_OK) {
+        rc = hl_create_cash_account(db, st->cash_account_name, "cash", &id);
+        if (rc == HL_OK && non_empty(st->bank_account_name))
+            rc = hl_create_cash_account(db, st->bank_account_name, "bank", &id);
+    }
+    if (rc == HL_OK) {
+        q = hl_prep(db, "INSERT OR IGNORE INTO users(username,role) VALUES(?1,'owner')");
+        if (!q) rc = HL_ERR;
+        else {
+            sqlite3_bind_text(q, 1, st->owner_username, -1, SQLITE_TRANSIENT);
+            rc = hl_step_done(db, q);
+        }
+    }
+    if (rc != HL_OK) { hl_rollback(db); return rc; }
+    return hl_commit(db);
 }
 int hl_backup(hl_db *db, const char *dest_path) {
     sqlite3 *dest = NULL;

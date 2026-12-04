@@ -42,7 +42,29 @@ void hl_close(hl_db *db);
 const char *hl_last_error(hl_db *db);
 int hl_backup(hl_db *db, const char *dest_path);
 int hl_restore(hl_db *db, const char *src_path);
-int hl_seed_sample(hl_db *db); /* idempotent sample data, marked sample=1 */
+/* Sample data lives ONLY in data/sample.sql, read at runtime when
+ * explicitly requested. hl_seed_sample resolves the file (env
+ * HELIUM_SAMPLE_SQL / HELIUM_DATA_DIR, ./data/sample.sql, installed
+ * share/helium/data/sample.sql); hl_load_sample_sql takes an explicit path.
+ * Both are idempotent. */
+int hl_seed_sample(hl_db *db);
+int hl_load_sample_sql(hl_db *db, const char *path);
+
+/* First-run setup: a fresh database has no business row and is not
+ * configured; the UI must show setup instead of the main page. */
+int hl_is_configured(hl_db *db);
+typedef struct {
+    const char *business_name;
+    const char *currency;       /* display currency, e.g. تومان or ریال */
+    const char *fiscal_name;
+    const char *fiscal_start;   /* canonical Gregorian YYYY-MM-DD */
+    const char *fiscal_end;     /* canonical Gregorian YYYY-MM-DD */
+    const char *warehouse_name;
+    const char *cash_account_name;
+    const char *bank_account_name; /* may be NULL/empty */
+    const char *owner_username;
+} hl_setup;
+int hl_setup_business(hl_db *db, const hl_setup *setup);
 
 int hl_create_contact(hl_db *db, const char *code, const char *name,
                       const char *kind, const char *phone, hl_money credit_limit,
@@ -131,6 +153,13 @@ typedef struct {
     int low_stock_count, overdue_count;
 } hl_dashboard;
 int hl_dashboard_data(hl_db *db, hl_dashboard *out);
+/* Last six months of posted sales/purchases (net of returns), oldest first,
+ * computed from documents in the database. Labels are Jalali month names. */
+typedef struct {
+    hl_money sales[6], purchases[6];
+    char labels[6][32];
+} hl_chart;
+int hl_chart_data(hl_db *db, hl_chart *out);
 
 /* Generic string grid for UI tables/reports. Caller frees with hl_table_free. */
 typedef struct {

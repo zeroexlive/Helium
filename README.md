@@ -41,9 +41,25 @@ cmake -S . -B build-asan -DHELIUM_CORE_ONLY=ON -DHELIUM_SANITIZERS=ON
 cmake --build build-asan -j4 && ./build-asan/helium-core-test
 ```
 
-On first run with an empty database, clearly-marked sample data
-(فروشگاه آریا, علی رضایی, …) is seeded through the same posting services as
-real data so the screens match the design references.
+On first opening with a fresh database the app shows the business setup
+screen (business name, currency, fiscal period, warehouse, cash/bank
+accounts, owner) — it never jumps into the main page with predefined data.
+No sample/business data is hard-coded in code: the schema and chart of
+accounts are read at runtime from `migrations/001_init.sql`, and sample
+data lives only in `data/sample.sql`, loaded explicitly with `--seed`
+(e.g. `./build/helium --seed --db /tmp/helium.db --route dashboard`).
+SQL files are found via `HELIUM_DATA_DIR` / `HELIUM_SCHEMA_SQL` /
+`HELIUM_SAMPLE_SQL`, `./migrations` + `./data`, the source tree, or the
+installed `share/helium/` directory.
+
+The primary UI font is **Vazirmatn** v33.003 (Regular/Medium/Bold) from the
+official [rastikerdar/vazirmatn](https://github.com/rastikerdar/vazirmatn)
+release, licensed under the SIL Open Font License 1.1. The TTFs are fetched
+at build time with pinned SHA256 hashes and installed to
+`share/helium/fonts/` together with the OFL text; they are not committed to
+this repository. At runtime fonts are searched in `$HELIUM_FONT_DIR`,
+`./assets/fonts`, the installed share dir, and system font dirs; Noto
+Sans/Kufi Arabic is only a fallback if Vazirmatn is missing.
 
 ## What works
 
@@ -75,7 +91,9 @@ real data so the screens match the design references.
 
 ```
 include/helium.h        core API
-src/core/               db, posting services, queries/reports, seed
+src/core/               db, posting services, queries/reports, SQL loader
+src/ui/text_edit.h      UTF-8 cluster editing for the custom RTL text field
+data/sample.sql         sample data (explicit --seed only)
 src/ui/main.c           CUI shell (routes generated in src/ui/routes.h)
 migrations/001_init.sql schema v1
 tests/test_core.c       acceptance + integration tests

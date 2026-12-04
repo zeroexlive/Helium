@@ -48,6 +48,12 @@ endif()
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c src/core/seed.c)
 target_include_directories(helium-core PUBLIC include)
+include(GNUInstallDirs)
+# SQL files (schema/sample) are read at runtime, never embedded. These are
+# only search paths: source tree for dev builds, installed share dir.
+target_compile_definitions(helium-core PRIVATE
+  HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+  HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium")
 target_link_libraries(helium-core PUBLIC helium_sqlite)
 helium_defaults(helium-core)
 
@@ -59,6 +65,12 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(helium-core-test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME core COMMAND helium-core-test)
+add_executable(helium-text-test tests/test_text.c)
+helium_defaults(helium-text-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-text-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME text COMMAND helium-text-test)
 
 if(NOT HELIUM_CORE_ONLY)
   set(CUI_TEXT_SHAPING ON CACHE BOOL "Shape static Arabic/Persian text" FORCE)
@@ -77,12 +89,66 @@ if(NOT HELIUM_CORE_ONLY)
       GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(cui)
   endif()
+  # Vazirmatn (primary UI font), pinned v33.003 from the official
+  # rastikerdar/vazirmatn repository, OFL-1.1. Individual files are fetched
+  # (the release zip contains non-ASCII paths that break extraction under
+  # some locales); each SHA256 matches the official release zip members
+  # (zip SHA256 0a9afd41967e6f57096a56a181a23f81a2b999b62f1f2a4e4b26736580854fdb).
+  # Binary fonts are fetched at build time and installed with the app;
+  # they are not committed to the repository.
+  if(HELIUM_OFFLINE)
+    set(HELIUM_FONT_DIR "" CACHE PATH "Directory with Vazirmatn-*.ttf")
+  else()
+    include(FetchContent)
+    set(_vaz_base https://raw.githubusercontent.com/rastikerdar/vazirmatn/v33.003)
+    FetchContent_Declare(vazirmatn_regular
+      URL ${_vaz_base}/fonts/ttf/Vazirmatn-Regular.ttf
+      URL_HASH SHA256=b69fd4c680b8f3f225feabcc655a2c585d97627b8f5f5c0f9985e894069f3a56
+      DOWNLOAD_NO_EXTRACT TRUE)
+    FetchContent_Declare(vazirmatn_medium
+      URL ${_vaz_base}/fonts/ttf/Vazirmatn-Medium.ttf
+      URL_HASH SHA256=b986623e4ddef10755e04be39f8ea7bcb1dc08bfe8dd0aa6af395736f256ad4a
+      DOWNLOAD_NO_EXTRACT TRUE)
+    FetchContent_Declare(vazirmatn_bold
+      URL ${_vaz_base}/fonts/ttf/Vazirmatn-Bold.ttf
+      URL_HASH SHA256=f635fdbea28f265de395ba83b4b1570dcf2f58d13c65469e61903b1c2d2ae723
+      DOWNLOAD_NO_EXTRACT TRUE)
+    FetchContent_Declare(vazirmatn_ofl
+      URL ${_vaz_base}/OFL.txt
+      URL_HASH SHA256=17e355067c8284f47743a1ee3b1ef7ff684ff0601eda357f9353b10b3016ab31
+      DOWNLOAD_NO_EXTRACT TRUE)
+    FetchContent_MakeAvailable(vazirmatn_regular vazirmatn_medium
+                               vazirmatn_bold vazirmatn_ofl)
+    set(HELIUM_FONT_DIR "${CMAKE_BINARY_DIR}/fonts")
+    file(MAKE_DIRECTORY ${HELIUM_FONT_DIR})
+    file(COPY ${vazirmatn_regular_SOURCE_DIR}/Vazirmatn-Regular.ttf
+              ${vazirmatn_medium_SOURCE_DIR}/Vazirmatn-Medium.ttf
+              ${vazirmatn_bold_SOURCE_DIR}/Vazirmatn-Bold.ttf
+         DESTINATION ${HELIUM_FONT_DIR})
+    set(HELIUM_FONT_OFL "${vazirmatn_ofl_SOURCE_DIR}/OFL.txt")
+  endif()
   add_executable(helium src/ui/main.c)
   target_link_libraries(helium PRIVATE helium-core cui::cui)
+  target_compile_definitions(helium PRIVATE
+    HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
+    HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium"
+    HELIUM_FONT_DIR="${HELIUM_FONT_DIR}")
   helium_defaults(helium)
   cui_app_target(helium)
-  include(GNUInstallDirs)
   install(TARGETS helium RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES assets/tokens.json assets/logo.svg
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium)
+  install(FILES migrations/001_init.sql
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/migrations)
+  install(FILES data/sample.sql
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/data)
+  if(HELIUM_FONT_DIR)
+    install(FILES ${HELIUM_FONT_DIR}/Vazirmatn-Regular.ttf
+                  ${HELIUM_FONT_DIR}/Vazirmatn-Medium.ttf
+                  ${HELIUM_FONT_DIR}/Vazirmatn-Bold.ttf
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/fonts)
+    install(FILES ${HELIUM_FONT_OFL}
+            DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/fonts
+            RENAME Vazirmatn-OFL.txt)
+  endif()
 endif()

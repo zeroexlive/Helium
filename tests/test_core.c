@@ -128,6 +128,56 @@ static int purchase_transfer_expense_cheque(void) {
     printf("purchase/transfer/expense/cheque/fiscal ok\n");
     return 0;
 }
+static int setup_and_sample_sql(void) {
+    hl_db *db = fresh();
+    /* Fresh database: no business, no sample data, not configured. */
+    CHECK(hl_is_configured(db) == 0);
+    int64_t id;
+    CHECK(hl_first_id(db, "contacts", &id) == HL_ERR_NOT_FOUND);
+    CHECK(hl_first_id(db, "businesses", &id) == HL_ERR_NOT_FOUND);
+    hl_dashboard d0;
+    CHECK(hl_dashboard_data(db, &d0) == HL_OK && d0.net_sales == 0 &&
+          d0.inventory_value == 0);
+    /* Setup validation + creation. */
+    hl_setup bad = {.business_name = ""};
+    CHECK(hl_setup_business(db, &bad) == HL_ERR_VALIDATION);
+    CHECK(hl_is_configured(db) == 0);
+    hl_setup st = {.business_name = "فروشگاه تست", .currency = "تومان",
+        .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
+        .fiscal_end = "2027-03-20", .warehouse_name = "انبار تست",
+        .cash_account_name = "صندوق تست", .bank_account_name = "بانک تست",
+        .owner_username = "مدیر تست"};
+    CHECK(hl_setup_business(db, &st) == HL_OK);
+    CHECK(hl_is_configured(db) == 1);
+    CHECK(hl_first_id(db, "warehouses", &id) == HL_OK);
+    CHECK(hl_first_id(db, "cash_accounts", &id) == HL_OK);
+    char name[128] = "";
+    CHECK(hl_get_setting(db, "business_name", name, sizeof name) == HL_OK);
+    CHECK(strcmp(name, "فروشگاه تست") == 0);
+    hl_close(db);
+
+    /* Sample data comes from data/sample.sql only, on explicit request. */
+    db = fresh();
+    CHECK(hl_is_configured(db) == 0);
+    CHECK(hl_seed_sample(db) == HL_OK);
+    CHECK(hl_seed_sample(db) == HL_OK); /* idempotent */
+    CHECK(hl_is_configured(db) == 1);
+    hl_dashboard d;
+    CHECK(hl_dashboard_data(db, &d) == HL_OK);
+    CHECK(d.net_sales == 2000000);
+    CHECK(d.inventory_value == 17820000);
+    CHECK(d.receivable == 500000);
+    CHECK(d.payable == 1700000);
+    int balanced; CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
+    hl_chart ch;
+    CHECK(hl_chart_data(db, &ch) == HL_OK);
+    hl_money chart_sales = 0;
+    for (int i = 0; i < 6; i++) chart_sales += ch.sales[i];
+    CHECK(chart_sales == d.net_sales);
+    hl_close(db);
+    printf("setup/sample-sql/chart ok\n");
+    return 0;
+}
 static int backup_restore_and_format(void) {
     char err[256] = "";
     remove("helium-test.db"); remove("helium-test-backup.db");
@@ -170,6 +220,7 @@ int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
     if (purchase_transfer_expense_cheque()) return 1;
+    if (setup_and_sample_sql()) return 1;
     if (backup_restore_and_format()) return 1;
     printf("all core tests passed\n");
     return 0;

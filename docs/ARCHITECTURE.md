@@ -18,7 +18,9 @@ Layers (UI never issues ad-hoc financial mutations):
   audit log.
 - `src/core/query.c` — balances, dashboard metrics, per-route tables and
   reports derived only from posted ledgers, CSV export, Jalali display dates.
-- `src/core/seed.c` — sample data generator using the same posting services.
+- `src/core/seed.c` — SQL-file loader only; sample data lives in
+  `data/sample.sql` and loads on explicit `--seed`. Schema and chart of
+  accounts are read from `migrations/001_init.sql` at runtime.
 
 Accounting rules implemented:
 
@@ -43,5 +45,7 @@ Dependencies are pinned: CUI v1.5.0 commit
 `f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3` (FetchContent or
 `-DHELIUM_CUI_DIR`), SQLite system package or pinned 3.46.1 amalgamation
 (SHA256-verified) from sqlite.org. `CUI_TEXT_SHAPING=ON` for static
-Arabic-script shaping; a system Persian-capable font (Noto Sans Arabic /
-Noto Kufi Arabic) is loaded as fallback when present.
+Arabic-script shaping; Vazirmatn is the primary font (fetched pinned at
+build time, OFL-1.1), Noto Arabic only as fallback. Text fields are a
+custom RTL widget (`src/ui/text_edit.h` helpers) because built-in inputs
+draw Persian unshaped.
