@@ -63,7 +63,7 @@ This specification is normative. The existing Ledger-CUI-Design-Kit is the visua
 
 
 
-### 2.3 `contact` — پرونده علی رضایی
+### 2.3 `contact` — پرونده شخص
 
 **Purpose:** Complete account dossier.
 

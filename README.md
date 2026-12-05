@@ -31,10 +31,9 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j4
 ctest --test-dir build --output-on-failure
 ./build/helium                 # GUI; database in ~/.local/share/helium/
-./build/helium --seed --db /tmp/helium.db
 ./build/helium --route sale-edit --dark
 ./build/helium --route appearance   # theme/accent/font/layout preferences
-./build/helium --seed --db /tmp/helium.db --export-pdf latest /tmp/invoice.pdf --page a4
+./build/helium --db /tmp/helium.db --export-pdf latest /tmp/invoice.pdf --page a4
 ```
 
 Core-only (no GUI, used by tests/CI):
@@ -55,21 +54,19 @@ cmake --build build-asan -j4 && ./build-asan/helium-core-test
 On first use with a fresh database the app shows the initial setup
 screen (business name, currency, fiscal period, warehouse, cash/bank
 accounts, owner) — it never jumps into the main page with predefined
-data. Completing setup (and every later login) saves a local session in
-the database (`session.*` settings: state, username, user id, business,
-timestamps — never a password or token), so subsequent launches go
-straight to the dashboard with no setup or login prompt. Explicit lock
-persists across restarts until a successful login; logout clears the
-session so the next launch shows login (config kept, business/username
-prefilled). Databases configured before sessions existed are migrated
-to an active owner session on first launch.
-No sample/business data is hard-coded in code: the schema and chart of
-accounts are read at runtime from `migrations/001_init.sql`, and sample
-data lives only in `data/sample.sql`, loaded explicitly with `--seed`
-(e.g. `./build/helium --seed --db /tmp/helium.db --route dashboard`).
-SQL files are found via `HELIUM_DATA_DIR` / `HELIUM_SCHEMA_SQL` /
-`HELIUM_SAMPLE_SQL`, `./migrations` + `./data`, the source tree, or the
-installed `share/helium/` directory.
+data. Protected accounts log in at every startup (only business/
+username are remembered, never credentials or automatic login);
+unprotected accounts go straight to the dashboard. Explicit lock and
+logout clear the session.
+There is no sample or predefined business data anywhere in the
+application or repository: a fresh install contains zero contacts,
+products, documents, and balances. Setup creates only the business,
+fiscal period, warehouse, and cash account the user names (all zero
+balance) plus the chart-of-accounts baseline — accounting structure,
+not business data — read at runtime from `migrations/001_init.sql`.
+That file is found via `HELIUM_DATA_DIR` / `HELIUM_SCHEMA_SQL`,
+`./migrations`, the source tree, or the installed `share/helium/`
+directory.
 
 The primary UI font is **Vazirmatn** v33.003 (Regular/Medium/Bold) from the
 official [rastikerdar/vazirmatn](https://github.com/rastikerdar/vazirmatn)
@@ -133,7 +130,6 @@ error and the rest of the app builds unchanged.
 include/helium.h        core API
 src/core/               db, posting services, queries/reports, SQL loader
 src/ui/text_edit.h      UTF-8 cluster editing for the custom RTL text field
-data/sample.sql         sample data (explicit --seed only)
 src/ui/main.c           CUI shell (routes generated in src/ui/routes.h)
 migrations/001_init.sql schema v1
 tests/test_core.c       acceptance + integration tests

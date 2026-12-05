@@ -135,7 +135,7 @@ void hl_close(hl_db *db) {
     free(db);
 }
 
-/* --- SQL files are the source of schema/reference/sample data --- */
+/* --- SQL file is the source of schema + chart-of-accounts baseline --- */
 static char *read_whole_file(const char *path) {
     FILE *f = fopen(path, "rb");
     if (!f) return NULL;
@@ -332,7 +332,7 @@ int hl_setup_business(hl_db *db, const hl_setup *st) {
     if (hl_begin(db) != HL_OK) return HL_ERR;
     int rc = HL_OK;
     sqlite3_stmt *q = hl_prep(db,
-        "INSERT INTO businesses(id,name,currency,sample) VALUES(1,?1,?2,0)");
+        "INSERT INTO businesses(id,name,currency) VALUES(1,?1,?2)");
     if (!q) rc = HL_ERR;
     else {
         sqlite3_bind_text(q, 1, st->business_name, -1, SQLITE_TRANSIENT);

@@ -134,7 +134,7 @@ Original layout columns: کد | نام شخص | شماره تماس | نوع | �
 
 Additional domain acceptance: One contact can be both customer and supplier; never delete a referenced contact; show debit/credit clearly.
 
-### 2.4 `contact` — پرونده علی رضایی
+### 2.4 `contact` — پرونده شخص
 Original mockup primary caption: **فاکتور جدید**.
 | Action ID (local) | Visible label / control | Required handler behavior and acceptance oracle |
 |---|---|---|
@@ -1455,7 +1455,7 @@ The following original specification is included to preserve field-level details
 
 
 
-### 2.3 `contact` — پرونده علی رضایی
+### 2.3 `contact` — پرونده شخص
 
 **Purpose:** Complete account dossier.
 

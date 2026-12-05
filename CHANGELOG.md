@@ -1,6 +1,13 @@
 # Changelog
 
 ## Unreleased
+- All sample/predefined data cleared: `data/sample.sql`, `src/core/seed.c`,
+  `hl_seed_sample`/`hl_load_sample_sql`, `--seed`, `--demo-merge`, the
+  demo recovery-key path, `sample` columns and sample banners removed.
+  Invoice editor no longer preselects first contact/warehouse/cash or
+  auto-adds products; pickers are explicit. Fresh install = zero
+  business data (chart-of-accounts baseline only). Tests create their
+  own temp-DB fixtures.
 - Onboarding visuals redone to match the provided design-kit reference
   exactly (`style.css`/`pages.json` dimensions: 1160/990 card, 340px
   brand panel, eyebrow/heading chip/steps/notice/bottom actions/

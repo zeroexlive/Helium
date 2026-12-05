@@ -1,7 +1,7 @@
 /* Functional-spec services: normalized global search, picker lists,
  * document actions, notifications, visual-preference theme JSON and
  * local password auth. All business data comes from SQLite; the only
- * literals here are labels/keys, never sample/business rows. */
+ * literals here are labels/keys, never business rows. */
 #include "internal.h"
 #include <ctype.h>
 

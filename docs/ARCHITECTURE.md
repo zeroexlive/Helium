@@ -9,7 +9,7 @@ Layers (UI never issues ad-hoc financial mutations):
 - `include/helium.h` — core API. Money is int64 minor units, quantities are
   int64 milli-units; checked arithmetic, no floating point for money.
 - `src/core/db.c` — connection (FK on, WAL, busy timeout), migrations,
-  chart-of-accounts seed, backup/restore (SQLite online backup API),
+  chart-of-accounts baseline, backup/restore (SQLite online backup API),
   Persian normalization/formatting/parsing.
 - `src/core/posting.c` — posting services, each in one transaction:
   invoices (sale/purchase/returns/quotation/draft), payments+allocations,
@@ -18,9 +18,10 @@ Layers (UI never issues ad-hoc financial mutations):
   audit log.
 - `src/core/query.c` — balances, dashboard metrics, per-route tables and
   reports derived only from posted ledgers, CSV export, Jalali display dates.
-- `src/core/seed.c` — SQL-file loader only; sample data lives in
-  `data/sample.sql` and loads on explicit `--seed`. Schema and chart of
-  accounts are read from `migrations/001_init.sql` at runtime.
+- No sample/predefined business data exists in code or repository.
+  Schema and the chart-of-accounts baseline (accounting structure only)
+  are read from `migrations/001_init.sql` at runtime; every business
+  row is created by the user after setup.
 
 Accounting rules implemented:
 

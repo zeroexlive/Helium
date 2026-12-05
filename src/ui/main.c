@@ -35,7 +35,6 @@ typedef struct {
     char inv_due[32], inv_paid[32], inv_note[256];
     HlEditorLine lines[8];
     int line_count;
-    int demo_merge; /* screenshot hook: add first product twice (merged) */
     char discount[32], tax_pct[32];
     /* generic form */
     char form[12][128];
@@ -91,7 +90,7 @@ typedef struct {
         int protected_mode;
         char pw[160], pw2[160];
         char recovery_key[64];
-        int recovery_ack, demo_recovery;
+        int recovery_ack;
         hl_credential staged;
         int staged_context; /* 0 setup 1 set-password 2 rotate */
         char backup_path[512];
@@ -889,9 +888,7 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
         }
         cui_separator(ui);
         if (!collapsed) {
-            char sample[8] = "";
-            hl_get_setting(A.db, "sample_data", sample, sizeof sample);
-            text_r(ui, sample[0] == '1' ? "● آفلاین · داده نمونه" : "● آفلاین", 11, C_MUTED, 0);
+            text_r(ui, "● آفلاین", 11, C_MUTED, 0);
         }
 }
 static void sidebar(cui_ctx *ui) {
@@ -1580,7 +1577,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
 /* --- generic forms (fields from design kit app.js) --- */
 typedef struct { const char *route; int n; const char *label[12]; const char *def[12]; } FormDef;
 /* Labels only: field values come from the database or start empty.
- * No sample/business data is hard-coded here. */
+ * No business data is hard-coded here; fields start empty. */
 static const FormDef FORMS[] = {
  {"contact-edit",10,{"نام و نام خانوادگی","نوع شخص","موبایل","کد ملی","نام شرکت","تلفن","مانده اولیه","نوع مانده","سقف اعتبار","آدرس"},
   {"","مشتری","","","","","","بدون مانده","",""}},
@@ -1658,11 +1655,6 @@ static void today_iso(char *buf, size_t cap) {
     struct tm tmv;
     localtime_r(&t, &tmv);
     strftime(buf, cap, "%Y-%m-%d", &tmv);
-}
-static int64_t first_or(const char *table) {
-    int64_t id = 0;
-    hl_first_id(A.db, table, &id);
-    return id;
 }
 static void set_status_ok(const char *msg) { snprintf(A.status, sizeof A.status, "%s", msg); }
 static void set_status_err(void) {
@@ -1803,14 +1795,14 @@ static void form_save(const char *route) {
     } else if (!strcmp(route, "payment-edit")) {
         hl_parse_money(A.form[2], &amount);
         rc = hl_post_payment(A.db, strstr(A.form[0], "دریافت") != NULL,
-                             A.pick_contact_id ? A.pick_contact_id : first_or("contacts"),
-                             A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts"),
+                             A.pick_contact_id,
+                             A.pick_cash_id,
                              amount, strlen(A.form[4]) == 10 ? A.form[4] : today,
                              0, NULL, &doc);
         if (!rc) { set_status_ok("سند دریافت/پرداخت ثبت شد."); go("payments"); }
     } else if (!strcmp(route, "cash-transfer")) {
         hl_parse_money(A.form[2], &amount);
-        int64_t cash = A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts");
+        int64_t cash = A.pick_cash_id;
         int64_t other = A.pick_cash2_id;
         if (!other) {
             hl_named accts[16]; int na = 0;
@@ -1825,14 +1817,14 @@ static void form_save(const char *route) {
     } else if (!strcmp(route, "expense-edit")) {
         hl_parse_money(A.form[2], &amount);
         rc = hl_post_expense(A.db, strstr(A.form[0], "درآمد") != NULL, A.form[1],
-                             A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts"),
+                             A.pick_cash_id,
                              amount, strlen(A.form[4]) == 10 ? A.form[4] : today,
                              A.pick_contact_id, &doc);
         if (!rc) { set_status_ok("سند هزینه/درآمد ثبت شد."); go("expenses"); }
     } else if (!strcmp(route, "cheque-edit")) {
         hl_parse_money(A.form[4], &amount);
         rc = hl_create_cheque(A.db, strstr(A.form[0], "دریافتی") != NULL,
-                              A.pick_contact_id ? A.pick_contact_id : first_or("contacts"),
+                              A.pick_contact_id,
                               A.form[2], A.form[3], amount,
                               strlen(A.form[5]) == 10 ? A.form[5] : today, &id);
         if (!rc) { set_status_ok("چک ذخیره شد."); go("cheques"); }
@@ -1895,13 +1887,13 @@ static void form_save(const char *route) {
         hl_parse_money(A.form[2], &qty);
         if (!strcmp(route, "stock-adjust")) {
             hl_parse_money(A.form[3], &cost);
-            rc = hl_stock_adjust(A.db, A.pick_product_id ? A.pick_product_id : first_or("products"),
-                                 A.pick_warehouse_id ? A.pick_warehouse_id : first_or("warehouses"),
+            rc = hl_stock_adjust(A.db, A.pick_product_id,
+                                 A.pick_warehouse_id,
                                  qty * 1000, cost, today, A.form[4], &doc);
         } else {
             hl_qty cur; hl_money val;
-            int64_t pid = A.pick_product_id ? A.pick_product_id : first_or("products");
-            int64_t wid = A.pick_warehouse_id ? A.pick_warehouse_id : first_or("warehouses");
+            int64_t pid = A.pick_product_id;
+            int64_t wid = A.pick_warehouse_id;
             hl_stock(A.db, pid, wid, &cur, &val);
             hl_qty delta = qty * 1000 - cur;
             hl_money unit = cur > 0 ? val * 1000 / cur : 0;
@@ -1912,7 +1904,7 @@ static void form_save(const char *route) {
         if (!rc) { set_status_ok("تعدیل موجودی ثبت شد."); go("inventory"); }
     } else if (!strcmp(route, "stock-transfer")) {
         hl_money qty = 0; hl_parse_money(A.form[3], &qty);
-        int64_t wh1 = A.pick_warehouse_id ? A.pick_warehouse_id : first_or("warehouses");
+        int64_t wh1 = A.pick_warehouse_id;
         int64_t wh2 = A.pick_warehouse2_id;
         if (!wh2) {
             hl_named whs[16]; int nw = 0;
@@ -1922,7 +1914,7 @@ static void form_save(const char *route) {
         }
         rc = wh2 && wh2 != wh1
                  ? hl_stock_transfer(A.db,
-                       A.pick_product_id ? A.pick_product_id : first_or("products"),
+                       A.pick_product_id,
                        wh1, wh2, qty * 1000, today, &doc)
                  : HL_ERR_VALIDATION;
         if (!rc) { set_status_ok("انتقال انبار ثبت شد."); go("inventory"); }
@@ -2160,27 +2152,19 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
 }
 
 /* --- invoice editor --- */
-static void first_cell(const char *route, int col, char *out, size_t cap) {
-    out[0] = 0;
-    hl_table t;
-    if (hl_route_table(A.db, route, &t) == HL_OK) {
-        if (t.rows > 0 && col < t.cols)
-            snprintf(out, cap, "%s", t.cells[col]);
-        hl_table_free(&t);
-    }
-}
 static void invoice_init(const char *route) {
     static char last[48] = "";
     if (!strcmp(last, route)) return;
     snprintf(last, sizeof last, "%s", route);
-    /* Defaults come from the database (first contact/warehouse/cash account
-     * and product prices), never from hard-coded sample data. */
-    first_cell("contacts", 1, A.inv_contact, sizeof A.inv_contact);
-    first_cell("warehouses", 1, A.inv_warehouse, sizeof A.inv_warehouse);
-    first_cell("cash", 0, A.inv_cash, sizeof A.inv_cash);
-    A.pick_contact_id = first_or("contacts");
-    A.pick_warehouse_id = first_or("warehouses");
-    A.pick_cash_id = first_or("cash_accounts");
+    /* No predefined or first-record values: contact/warehouse/cash start
+     * empty and are chosen explicitly with the pickers (or carried from a
+     * record the user opened). */
+    A.inv_contact[0] = 0;
+    A.inv_warehouse[0] = 0;
+    A.inv_cash[0] = 0;
+    A.pick_contact_id = 0;
+    A.pick_warehouse_id = 0;
+    A.pick_cash_id = 0;
     if (A.sel_contact_id > 0) {
         hl_named cs[64]; int nc = 0;
         hl_list_contacts(A.db, cs, 64, &nc);
@@ -2204,24 +2188,7 @@ static void invoice_init(const char *route) {
     snprintf(A.inv_paid, sizeof A.inv_paid, "0");
     snprintf(A.discount, sizeof A.discount, "0");
     snprintf(A.tax_pct, sizeof A.tax_pct, "0");
-    hl_product_info prods[16]; int nprods = 0;
-    hl_list_products(A.db, prods, 16, &nprods);
-    A.line_count = 0;
-    if (A.demo_merge && nprods) {
-        /* Screenshot hook: add the first product twice; must show one
-         * merged row with quantity 2. */
-        char price[32];
-        snprintf(price, sizeof price, "%lld", (long long)prods[0].sale_price);
-        hl_editor_line_add(A.lines, &A.line_count, 8, prods[0].id, 0, 1, price);
-        hl_editor_line_add(A.lines, &A.line_count, 8, prods[0].id, 0, 1, price);
-        return;
-    }
-    int initial = nprods < 3 ? nprods : 3;
-    for (int i = 0; i < initial; i++) {
-        char price[32];
-        snprintf(price, sizeof price, "%lld", (long long)prods[i].sale_price);
-        hl_editor_line_add(A.lines, &A.line_count, 8, prods[i].id, i, 1, price);
-    }
+    A.line_count = 0; /* lines are added explicitly via the picker */
     if (A.line_count == 0) {
         A.line_count = 1;
         memset(&A.lines[0], 0, sizeof A.lines[0]);
@@ -2282,13 +2249,13 @@ static void invoice_post(const HlRoute *route, int draft) {
         }
     }
     hl_invoice inv = {.kind = kind,
-        .contact_id = A.pick_contact_id ? A.pick_contact_id : first_or("contacts"),
-        .warehouse_id = A.pick_warehouse_id ? A.pick_warehouse_id : first_or("warehouses"),
+        .contact_id = A.pick_contact_id,
+        .warehouse_id = A.pick_warehouse_id,
         .date = strlen(A.inv_date) == 10 ? A.inv_date : today,
         .due_date = strlen(A.inv_due) == 10 ? A.inv_due : NULL,
         .discount = discount, .tax_bps = (int)(tax_pct * 100),
         .paid_amount = draft ? 0 : paid,
-        .cash_account_id = A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts"),
+        .cash_account_id = A.pick_cash_id,
         .original_document_id = original, .note = A.inv_note,
         .lines = lines, .line_count = A.line_count};
     int64_t doc = 0;
@@ -2567,7 +2534,7 @@ static void render_grid(cui_ctx *ui, hl_table *t, const char *const *heads,
     if (!t->rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
 }
 static void contact_view(cui_ctx *ui) {
-    int64_t cid = A.sel_contact_id ? A.sel_contact_id : first_or("contacts");
+    int64_t cid = A.sel_contact_id; /* explicit selection only */
     A.sel_contact_id = cid;
     hl_named cs[64]; int nc = 0;
     hl_list_contacts(A.db, cs, 64, &nc);
@@ -2952,12 +2919,12 @@ choice_control(ui, "ap-accent", accents, 6, &A.prefs_draft.accent);
     if (A.prefs_draft.digits == 1)
         text_r(ui, "توجه: قالب اعداد هسته فارسی است؛ گزینه لاتین در این نسخه فقط ذخیره می‌شود.",
                11, C_WARN, 0);
-    /* Live preview sample */
+    /* Live preview */
     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 16, .gap = 8,
             .bg = C_SOFT, .radius = P_.radius, .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "پیش‌نمایش: هلیوم — مدیریت کسب‌وکار", P_.font_size + 2, C_TEXT, 1);
-        text_r(ui, "متن نمونه با فونت وزیرمتن و حروف چسبیده فارسی.", P_.font_size, C_MUTED, 0);
-        if (cui_button(ui, "دکمه نمونه", .variant = CUI_BUTTON_PRIMARY)) {}
+        text_r(ui, "پیش‌نمایش متن با فونت وزیرمتن و حروف چسبیده فارسی.", P_.font_size, C_MUTED, 0);
+        if (cui_button(ui, "دکمه پیش‌نمایش", .variant = CUI_BUTTON_PRIMARY)) {}
     }
     cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "اعمال", .variant = CUI_BUTTON_PRIMARY))
@@ -3414,7 +3381,7 @@ static void dispatch_action(const char *action_id, int entity_kind,
             } else set_status_err();
         } else if (kind == 3) {
             char today[32]; today_iso(today, sizeof today);
-            int64_t cash = A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts");
+            int64_t cash = A.pick_cash_id;
             if (hl_settle_cheque(A.db, eid, cash, today) == HL_OK)
                 set_status_ok("چک وصول و سند آن ثبت شد.");
             else set_status_err();
@@ -3582,7 +3549,6 @@ static void ob_action(const char *id) {
             else {
                 A.ob.staged_context = 0;
                 A.ob.recovery_ack = 0;
-                A.ob.demo_recovery = 0;
                 ob_go("recovery-key");
             }
         } else {
@@ -3598,16 +3564,16 @@ static void ob_action(const char *id) {
             ob_wipe_buf(A.ob.pw2, sizeof A.ob.pw2);
         }
     } else if (!strcmp(id, "recovery-key.copy")) {
-        if (A.ob.demo_recovery || !A.ob.recovery_key[0])
-            ob_error("کلید نمایشی قابل کپی نیست.");
+        if (!A.ob.recovery_key[0])
+            ob_error("کلیدی برای کپی وجود ندارد.");
         else
             set_status_ok("کلید کپی شد؛ مراقب دسترسی دیگران به حافظه موقت باشید.");
         /* actual clipboard write happens in the view (needs cui_ctx) */
         extern int ob_clipboard_pending;
-        ob_clipboard_pending = !A.ob.demo_recovery && A.ob.recovery_key[0];
+        ob_clipboard_pending = A.ob.recovery_key[0] != 0;
     } else if (!strcmp(id, "recovery-key.save")) {
-        if (A.ob.demo_recovery || !A.ob.recovery_key[0]) {
-            ob_error("کلید نمایشی قابل ذخیره نیست.");
+        if (!A.ob.recovery_key[0]) {
+            ob_error("کلیدی برای ذخیره وجود ندارد.");
         } else {
             char path[512] = "helium-recovery-key.txt";
             cui_file_dialog_opts opts = {.kind = CUI_FILE_SAVE,
@@ -3626,7 +3592,7 @@ static void ob_action(const char *id) {
             }
         }
     } else if (!strcmp(id, "recovery-key.next")) {
-        if (A.ob.demo_recovery) ob_error("این کلید نمایشی است و معتبر نیست.");
+        if (!A.ob.recovery_key[0]) ob_error("کلید اضطراری تولید نشده است.");
         else if (!A.ob.recovery_ack)
             ob_error("ابتدا تأیید کنید کلید را در جای امن ذخیره کرده‌اید.");
         else if (A.ob.staged_context == 0) ob_go("setup-backup");
@@ -4384,9 +4350,8 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
                      sizeof A.ob.pw2, "", 0, 1, 1);
         }
     } else if (!strcmp(id, "recovery-key")) {
-        ob_readonly(ui, "نمونه نمایشی کلید",
-                    A.ob.recovery_key[0] ? A.ob.recovery_key
-                                         : "DEMO – NOT A REAL KEY");
+        ob_readonly(ui, "کلید اضطراری",
+                    A.ob.recovery_key[0] ? A.ob.recovery_key : "—");
         bool ack = A.ob.recovery_ack;
         if (cui_checkbox(ui, "کلید را در جای امن ذخیره کرده‌ام", &ack))
             A.ob.recovery_ack = ack;
@@ -4546,10 +4511,10 @@ static void ob_actions(cui_ctx *ui, const char *id) {
             cui_spacer(ui);
             ob_btn(ui, "لغو راه‌اندازی", "admin.cancel", 0, 0);
         } else if (!strcmp(id, "recovery-key")) {
-            ob_btn(ui, "کپی کلید", "recovery-key.copy", 1, A.ob.demo_recovery);
-            ob_btn(ui, "ذخیره کلید", "recovery-key.save", 0, A.ob.demo_recovery);
+            ob_btn(ui, "کپی کلید", "recovery-key.copy", 1, !A.ob.recovery_key[0]);
+            ob_btn(ui, "ذخیره کلید", "recovery-key.save", 0, !A.ob.recovery_key[0]);
             ob_btn(ui, "ادامه", "recovery-key.next", 0,
-                   !A.ob.recovery_ack || A.ob.demo_recovery);
+                   !A.ob.recovery_ack || !A.ob.recovery_key[0]);
             cui_spacer(ui);
             ob_btn(ui, "بازگشت", "recovery-key.back", 0, 0);
         } else if (!strcmp(id, "setup-backup")) {
@@ -4640,7 +4605,7 @@ static void ob_actions(cui_ctx *ui, const char *id) {
 static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
     if (ob_clipboard_pending) {
         ob_clipboard_pending = 0;
-        if (!A.ob.demo_recovery && A.ob.recovery_key[0])
+        if (A.ob.recovery_key[0])
             cui_set_clipboard_text(ui, A.ob.recovery_key);
     }
     if (A.enter_pressed) {
@@ -5000,11 +4965,7 @@ static void frame(cui_ctx *ui) {
                     }
                     cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
                             .direction = CUI_DIRECTION_RTL) {
-                        char sample[8] = "";
-                        hl_get_setting(A.db, "sample_data", sample, sizeof sample);
-                        text_r(ui, sample[0] == '1' ? "داده نمونه — از فایل SQL بارگذاری شده"
-                                                    : "داده‌های محلی کسب‌وکار",
-                               11, C_MUTED, 0);
+                        text_r(ui, "داده‌های محلی کسب‌وکار", 11, C_MUTED, 0);
                         cui_spacer(ui);
                         cui_text(ui, "HELIUM", .size = 11, .color = C_MUTED);
                     }
@@ -5034,7 +4995,7 @@ static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) 
 int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
-    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0, dark_arg = 0;
+    int pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0, dark_arg = 0;
     int win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
@@ -5065,8 +5026,6 @@ int main(int argc, char **argv) {
                             !strcmp(pk, "warehouse") ? 3 : 4;
             A.picker_target = -1;
         }
-        else if (!strcmp(argv[i], "--seed")) seed = 1;
-        else if (!strcmp(argv[i], "--demo-merge")) A.demo_merge = 1;
         else if (!strcmp(argv[i], "--export-pdf") && i + 2 < argc) {
             pdf_doc = argv[++i]; pdf_path = argv[++i];
         }
@@ -5076,11 +5035,11 @@ int main(int argc, char **argv) {
                        !strcmp(pg, "thermal") ? HL_PAGE_THERMAL80 : HL_PAGE_A4;
         }
         else if (!strcmp(argv[i], "--help")) {
-            printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
+            printf("helium [--db PATH] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
                    "       [--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]]\n"
                    "  First use opens offline onboarding; protected accounts\n"
                    "  always log in at startup, unprotected go to dashboard.\n"
-                   "  --seed explicitly loads sample data from data/sample.sql.\n");
+                   "  A fresh install contains no business data.\n");
             return 0;
         }
     }
@@ -5115,15 +5074,9 @@ int main(int argc, char **argv) {
     hl_workspace_info ws;
     hl_workspace_inspect(db_path, &ws);
     char err[256] = "";
-    if (seed || pdf_path || ws.configured) {
+    if (pdf_path || ws.configured) {
         A.db = hl_open(db_path, err, sizeof err);
         if (!A.db) { fprintf(stderr, "helium: %s\n", err); return 1; }
-    }
-    if (seed) {
-        if (hl_seed_sample(A.db) != HL_OK) {
-            fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
-            return 1;
-        }
     }
     if (pdf_path) {
         int64_t doc = 0;
@@ -5140,26 +5093,13 @@ int main(int argc, char **argv) {
         hl_close(A.db);
         return 0;
     }
-    if (seed) {
-        /* Explicit sample data: unprotected owner, straight in. */
-        hl_workspace_info st;
-        hl_startup_state(A.db, &st);
-        snprintf(A.auth_user, sizeof A.auth_user, "%s", st.username);
-        A.authenticated = 1;
-        if (!route_explicit) route = "dashboard";
-    } else if (ws.state == HL_START_ERROR) {
+    if (ws.state == HL_START_ERROR) {
         if (A.db) { hl_close(A.db); A.db = NULL; }
         route = "startup-error";
     } else if (ws.state == HL_START_WELCOME) {
         if (A.db) { hl_close(A.db); A.db = NULL; }
         if (!route_explicit || !is_onboarding_route(route))
             route = "welcome";
-        if (!strcmp(route, "recovery-key")) {
-            /* Dev screenshot only: clearly fake demo key. */
-            A.ob.demo_recovery = 1;
-            snprintf(A.ob.recovery_key, sizeof A.ob.recovery_key,
-                     "DEMO — NOT A REAL KEY");
-        }
     } else {
         hl_workspace_info st;
         hl_startup_state(A.db, &st);

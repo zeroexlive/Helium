@@ -40,7 +40,7 @@ static int file_contains(const char *path, const char *needle) {
 static hl_setup2 base_setup(const hl_credential *cred, int protected_) {
     hl_setup2 s = {
         .business_name = "کسب‌وکار آزمون", .owner_name = "مالک",
-        .tax_id = "00123", .phone = "0912", .address = "تهران",
+        .tax_id = "00123", .phone = "000", .address = "تهران",
         .currency = "IRR", .currency_display = "تومان", .calendar = "jalali",
         .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
         .fiscal_end = "2027-03-20", .warehouse_name = "انبار اصلی",

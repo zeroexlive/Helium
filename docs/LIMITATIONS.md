@@ -46,8 +46,9 @@
   low-priority columns (noted in UI; details/CSV carry all data)
   instead of horizontal scrolling.
 - Windows/MSVC build is untested; verified on Linux with GCC in this VM.
-- First opening shows business setup; sample data is never auto-loaded.
-  It exists only in `data/sample.sql` and loads on explicit `--seed`.
+- First opening shows onboarding/setup. No sample or predefined
+  business data is shipped; a fresh install is empty until the user
+  creates their business (chart-of-accounts baseline excepted).
 
 ## UI Action Contract v2 status
 821 named actions inventoried in `UI_ACTION_MATRIX.md` / `ui_actions.json`:

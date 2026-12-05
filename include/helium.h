@@ -42,13 +42,8 @@ void hl_close(hl_db *db);
 const char *hl_last_error(hl_db *db);
 int hl_backup(hl_db *db, const char *dest_path);
 int hl_restore(hl_db *db, const char *src_path);
-/* Sample data lives ONLY in data/sample.sql, read at runtime when
- * explicitly requested. hl_seed_sample resolves the file (env
- * HELIUM_SAMPLE_SQL / HELIUM_DATA_DIR, ./data/sample.sql, installed
- * share/helium/data/sample.sql); hl_load_sample_sql takes an explicit path.
- * Both are idempotent. */
-int hl_seed_sample(hl_db *db);
-int hl_load_sample_sql(hl_db *db, const char *path);
+/* No sample or predefined business data exists in this application.
+ * A fresh database is empty until the user completes setup. */
 
 /* First-run setup: a fresh database has no business row and is not
  * configured; the UI must show setup instead of the main page. */

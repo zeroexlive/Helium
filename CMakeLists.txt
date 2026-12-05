@@ -96,11 +96,11 @@ if(HELIUM_PDF)
 endif()
 
 add_library(helium-core STATIC
-  src/core/db.c src/core/posting.c src/core/query.c src/core/seed.c
+  src/core/db.c src/core/posting.c src/core/query.c
   src/core/pdf.c src/core/spec.c src/core/auth.c)
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
-# SQL files (schema/sample) are read at runtime, never embedded. These are
+# The schema SQL file is read at runtime, never embedded. These are
 # only search paths: source tree for dev builds, installed share dir.
 target_compile_definitions(helium-core PRIVATE
   HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
@@ -246,8 +246,6 @@ if(NOT HELIUM_CORE_ONLY)
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/assets/onboarding)
   install(FILES migrations/001_init.sql
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/migrations)
-  install(FILES data/sample.sql
-          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/data)
 endif()
 if(HELIUM_FONT_DIR)
   install(FILES ${HELIUM_FONT_DIR}/Vazirmatn-Regular.ttf

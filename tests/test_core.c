@@ -15,10 +15,10 @@ static hl_db *fresh(void) {
 static int acceptance(void) {
     hl_db *db = fresh();
     int64_t contact, product, wh, cash, doc;
-    CHECK(hl_create_contact(db, "1001", "علی رضایی", "customer", "0912", 0, &contact) == HL_OK);
+    CHECK(hl_create_contact(db, "1001", "مشتری تست", "customer", "000", 0, &contact) == HL_OK);
     CHECK(hl_create_product(db, "SKU-01", "کالا", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
     CHECK(hl_create_warehouse(db, "W01", "انبار اصلی", &wh) == HL_OK);
-    CHECK(hl_create_cash_account(db, "بانک ملت", "bank", &cash) == HL_OK);
+    CHECK(hl_create_cash_account(db, "بانک تست", "bank", &cash) == HL_OK);
     /* Opening 100 @ 60,000 */
     CHECK(hl_opening_stock(db, product, wh, 100000, 60000, "2026-01-01", &doc) == HL_OK);
     /* Sale 5 @ 100,000 */
@@ -117,7 +117,7 @@ static int purchase_transfer_expense_cheque(void) {
     CHECK(hl_post_expense(db, 0, "اجاره", bank, 1000, "2026-01-04", 0, &doc) == HL_OK);
     CHECK(hl_cash_transfer(db, bank, cash, 500, "2026-01-04", &doc) == HL_OK);
     int64_t cheque;
-    CHECK(hl_create_cheque(db, 0, supplier, "123", "ملت", 2000, "2026-02-01", &cheque) == HL_OK);
+    CHECK(hl_create_cheque(db, 0, supplier, "123", "بانک تست", 2000, "2026-02-01", &cheque) == HL_OK);
     CHECK(hl_settle_cheque(db, cheque, bank, "2026-02-01") == HL_OK);
     CHECK(hl_settle_cheque(db, cheque, bank, "2026-02-01") == HL_ERR_VALIDATION);
     /* Closed fiscal period rejects posting. */
@@ -128,17 +128,19 @@ static int purchase_transfer_expense_cheque(void) {
     printf("purchase/transfer/expense/cheque/fiscal ok\n");
     return 0;
 }
-static int setup_and_sample_sql(void) {
+static int setup_empty(void) {
     hl_db *db = fresh();
-    /* Fresh database: no business, no sample data, not configured. */
+    /* Fresh database: no business, no predefined data, not configured. */
     CHECK(hl_is_configured(db) == 0);
     int64_t id;
     CHECK(hl_first_id(db, "contacts", &id) == HL_ERR_NOT_FOUND);
+    CHECK(hl_first_id(db, "products", &id) == HL_ERR_NOT_FOUND);
+    CHECK(hl_first_id(db, "documents", &id) == HL_ERR_NOT_FOUND);
     CHECK(hl_first_id(db, "businesses", &id) == HL_ERR_NOT_FOUND);
     hl_dashboard d0;
     CHECK(hl_dashboard_data(db, &d0) == HL_OK && d0.net_sales == 0 &&
-          d0.inventory_value == 0);
-    /* Setup validation + creation. */
+          d0.inventory_value == 0 && d0.receivable == 0 && d0.payable == 0);
+    /* Setup validation + creation with only user-entered values. */
     hl_setup bad = {.business_name = ""};
     CHECK(hl_setup_business(db, &bad) == HL_ERR_VALIDATION);
     CHECK(hl_is_configured(db) == 0);
@@ -151,31 +153,24 @@ static int setup_and_sample_sql(void) {
     CHECK(hl_is_configured(db) == 1);
     CHECK(hl_first_id(db, "warehouses", &id) == HL_OK);
     CHECK(hl_first_id(db, "cash_accounts", &id) == HL_OK);
-    char name[128] = "";
-    CHECK(hl_get_setting(db, "business_name", name, sizeof name) == HL_OK);
-    CHECK(strcmp(name, "فروشگاه تست") == 0);
-    hl_close(db);
-
-    /* Sample data comes from data/sample.sql only, on explicit request. */
-    db = fresh();
-    CHECK(hl_is_configured(db) == 0);
-    CHECK(hl_seed_sample(db) == HL_OK);
-    CHECK(hl_seed_sample(db) == HL_OK); /* idempotent */
-    CHECK(hl_is_configured(db) == 1);
+    /* Still zero business data after setup: no contacts/products/docs. */
+    CHECK(hl_first_id(db, "contacts", &id) == HL_ERR_NOT_FOUND);
+    CHECK(hl_first_id(db, "products", &id) == HL_ERR_NOT_FOUND);
+    CHECK(hl_first_id(db, "documents", &id) == HL_ERR_NOT_FOUND);
     hl_dashboard d;
-    CHECK(hl_dashboard_data(db, &d) == HL_OK);
-    CHECK(d.net_sales == 2000000);
-    CHECK(d.inventory_value == 17820000);
-    CHECK(d.receivable == 500000);
-    CHECK(d.payable == 1700000);
-    int balanced; CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
+    CHECK(hl_dashboard_data(db, &d) == HL_OK && d.net_sales == 0 &&
+          d.inventory_value == 0 && d.receivable == 0 && d.payable == 0);
     hl_chart ch;
     CHECK(hl_chart_data(db, &ch) == HL_OK);
     hl_money chart_sales = 0;
     for (int i = 0; i < 6; i++) chart_sales += ch.sales[i];
-    CHECK(chart_sales == d.net_sales);
+    CHECK(chart_sales == 0);
+    char name[128] = "";
+    CHECK(hl_get_setting(db, "business_name", name, sizeof name) == HL_OK);
+    CHECK(strcmp(name, "فروشگاه تست") == 0);
+    int balanced; CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
     hl_close(db);
-    printf("setup/sample-sql/chart ok\n");
+    printf("setup/empty/chart ok\n");
     return 0;
 }
 static int backup_restore_and_format(void) {
@@ -183,8 +178,16 @@ static int backup_restore_and_format(void) {
     remove("helium-test.db"); remove("helium-test-backup.db");
     hl_db *db = hl_open("helium-test.db", err, sizeof err);
     CHECK(db != NULL);
-    CHECK(hl_seed_sample(db) == HL_OK);
-    CHECK(hl_seed_sample(db) == HL_OK); /* idempotent */
+    /* Test-only fixture created in this temp DB; nothing shipped. */
+    int64_t contact, product, wh, doc;
+    CHECK(hl_create_contact(db, "T1", "مشتری تست", "customer", "", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "T-1", "کالای تست", "عدد", 0, 1000, 2000, 0, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "TW", "انبار تست", &wh) == HL_OK);
+    CHECK(hl_opening_stock(db, product, wh, 10000, 1000, "2026-01-01", &doc) == HL_OK);
+    hl_line bl = {product, 1000, 2000};
+    hl_invoice bsale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-02", .lines = &bl, .line_count = 1};
+    CHECK(hl_post_invoice(db, &bsale, &doc) == HL_OK);
     hl_dashboard d;
     CHECK(hl_dashboard_data(db, &d) == HL_OK);
     CHECK(d.inventory_value > 0 && d.net_sales > 0);
@@ -218,11 +221,17 @@ static int backup_restore_and_format(void) {
 }
 static int pdf_export(void) {
     hl_db *db = fresh();
-    CHECK(hl_seed_sample(db) == HL_OK);
-    char idbuf[32] = "";
-    CHECK(hl_get_setting(db, "latest_sale_id", idbuf, sizeof idbuf) == HL_OK);
-    int64_t sale_id = atoll(idbuf);
-    CHECK(sale_id > 0);
+    int64_t contact, product, wh;
+    CHECK(hl_create_contact(db, "T2", "مشتری تست", "customer", "", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "T-2", "کالای تست", "عدد", 0, 1000, 2000, 0, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "TW2", "انبار تست", &wh) == HL_OK);
+    int64_t odoc;
+    CHECK(hl_opening_stock(db, product, wh, 10000, 1000, "2026-01-01", &odoc) == HL_OK);
+    hl_line pl2 = {product, 1000, 2000};
+    hl_invoice psale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-02", .lines = &pl2, .line_count = 1};
+    int64_t sale_id;
+    CHECK(hl_post_invoice(db, &psale, &sale_id) == HL_OK && sale_id > 0);
     int64_t latest = 0;
     CHECK(hl_latest_invoice_id(db, &latest) == HL_OK && latest > 0);
     const char *paths[3] = {"helium-test-invoice-a4.pdf",
@@ -269,9 +278,9 @@ static int pdf_export(void) {
 static int spec_acceptance_62(void) {
     hl_db *db = fresh();
     int64_t supplier, customer, product, wh, cash, doc;
-    CHECK(hl_create_contact(db, "2001", "تأمین‌کننده", "supplier", "0912", 0, &supplier) == HL_OK);
-    CHECK(hl_create_contact(db, "2002", "علی رضایی", "customer", "0913", 0, &customer) == HL_OK);
-    CHECK(hl_create_product(db, "SKU-62", "کالای نمونه", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
+    CHECK(hl_create_contact(db, "2001", "تأمین‌کننده", "supplier", "000", 0, &supplier) == HL_OK);
+    CHECK(hl_create_contact(db, "2002", "مشتری تست", "customer", "000", 0, &customer) == HL_OK);
+    CHECK(hl_create_product(db, "SKU-62", "کالای تست", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
     CHECK(hl_create_warehouse(db, "W01", "انبار اصلی", &wh) == HL_OK);
     CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
     hl_line pl = {product, 100000, 60000};
@@ -381,16 +390,21 @@ static int session_persistence(void) {
     hl_close(db);
     remove_db_files("helium-session-test.db");
 
-    /* Legacy configured DB without a session record (sample.sql has no
-     * session.* keys): migrated to an active owner session, persisted. */
+    /* Legacy configured DB without a session record: migrated to an
+     * active owner session, persisted. Simulated by clearing the
+     * session.state setting after setup. */
     remove_db_files("helium-session-legacy.db");
     db = hl_open("helium-session-legacy.db", err, sizeof err);
     CHECK(db != NULL);
-    CHECK(hl_seed_sample(db) == HL_OK);
+    hl_setup lst = {.business_name = "کسب‌وکار قدیمی", .currency = "تومان",
+        .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
+        .fiscal_end = "2027-03-20", .warehouse_name = "انبار",
+        .cash_account_name = "صندوق", .bank_account_name = "",
+        .owner_username = "مالک قدیمی"};
+    CHECK(hl_setup_business(db, &lst) == HL_OK);
     CHECK(hl_is_configured(db) == 1);
+    CHECK(hl_set_setting(db, "session.state", "") == HL_OK);
     char v[64] = "";
-    CHECK(hl_get_setting(db, "session.state", v, sizeof v) ==
-          HL_ERR_NOT_FOUND);
     CHECK(hl_session_get(db, &s) == HL_OK && s.state == HL_SESSION_ACTIVE);
     CHECK(s.username[0] && s.user_id > 0);
     CHECK(hl_get_setting(db, "session.state", v, sizeof v) == HL_OK &&
@@ -410,8 +424,8 @@ static int session_persistence(void) {
 static int spec_services(void) {
     hl_db *db = fresh();
     int64_t contact, product, wh, cash, doc;
-    CHECK(hl_create_contact(db, "3001", "كريم يوسفي", "customer", "09120001122", 0, &contact) == HL_OK);
-    CHECK(hl_create_product(db, "SKU-9", "ماوس", "عدد", 0, 1000, 2000, 5000, &product) == HL_OK);
+    CHECK(hl_create_contact(db, "3001", "كريم يوسفي", "customer", "000111222", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "SKU-9", "کالای تست", "عدد", 0, 1000, 2000, 5000, &product) == HL_OK);
     CHECK(hl_create_warehouse(db, "W01", "انبار", &wh) == HL_OK);
     CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
     CHECK(hl_opening_stock(db, product, wh, 3000, 1000, "2026-01-01", &doc) == HL_OK);
@@ -420,7 +434,7 @@ static int spec_services(void) {
     hl_search_result res[16]; int n = 0;
     CHECK(hl_search_global(db, "کریم", res, 16, &n) == HL_OK && n >= 1);
     CHECK(res[0].kind == HL_SEARCH_CONTACT && res[0].id == contact);
-    CHECK(hl_search_global(db, "۰۹۱۲", res, 16, &n) == HL_OK && n >= 1);
+    CHECK(hl_search_global(db, "۰۰۰", res, 16, &n) == HL_OK && n >= 1);
     CHECK(hl_search_global(db, "sku-9", res, 16, &n) == HL_OK && n >= 1);
     CHECK(res[0].kind == HL_SEARCH_PRODUCT);
     /* Picker lists carry IDs. */
@@ -432,7 +446,7 @@ static int spec_services(void) {
     CHECK(hl_set_contact_archived(db, contact, 1) == HL_OK);
     CHECK(hl_list_contacts(db, named, 8, &cnt) == HL_OK && named[0].archived == 1);
     CHECK(hl_set_contact_archived(db, contact, 0) == HL_OK);
-    CHECK(hl_update_contact(db, contact, "کریم یوسفی", "both", "0912", 5000) == HL_OK);
+    CHECK(hl_update_contact(db, contact, "کریم یوسفی", "both", "000", 5000) == HL_OK);
     CHECK(hl_set_product_active(db, product, 0) == HL_OK);
     CHECK(hl_set_product_active(db, product, 1) == HL_OK);
     /* Sale -> duplicate to draft (no links) -> delete draft; posted delete
@@ -492,7 +506,7 @@ int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
     if (purchase_transfer_expense_cheque()) return 1;
-    if (setup_and_sample_sql()) return 1;
+    if (setup_empty()) return 1;
     if (backup_restore_and_format()) return 1;
     if (pdf_export()) return 1;
     if (spec_acceptance_62()) return 1;
