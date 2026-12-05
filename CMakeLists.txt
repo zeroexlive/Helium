@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21)
 project(helium VERSION 0.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
@@ -10,10 +10,15 @@ set(HELIUM_CUI_DIR "" CACHE PATH "Local checkout of CUI v1.5.0")
 set(CUI_PLATFORM "auto" CACHE STRING "CUI window backend")
 
 function(helium_defaults target)
-  if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  if(MSVC)
+    # /utf-8: Persian string literals are UTF-8 in source and at runtime.
+    target_compile_options(${target} PRIVATE /W3 /utf-8)
+    target_compile_definitions(${target} PRIVATE
+      _CRT_SECURE_NO_WARNINGS WIN32_LEAN_AND_MEAN NOMINMAX)
+  elseif(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(${target} PRIVATE -Wall -Wextra)
   endif()
-  if(HELIUM_SANITIZERS)
+  if(HELIUM_SANITIZERS AND NOT MSVC)
     target_compile_options(${target} PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(${target} PRIVATE -fsanitize=address,undefined)
   endif()
@@ -21,9 +26,15 @@ endfunction()
 
 # --- SQLite: system package first, pinned amalgamation fallback -------------
 find_package(SQLite3 QUIET)
+if(NOT SQLite3_FOUND)
+  find_package(unofficial-sqlite3 CONFIG QUIET) # vcpkg
+endif()
 if(SQLite3_FOUND)
   add_library(helium_sqlite INTERFACE)
   target_link_libraries(helium_sqlite INTERFACE SQLite::SQLite3)
+elseif(TARGET unofficial::sqlite3::sqlite3)
+  add_library(helium_sqlite INTERFACE)
+  target_link_libraries(helium_sqlite INTERFACE unofficial::sqlite3::sqlite3)
 else()
   if(HELIUM_OFFLINE)
     message(FATAL_ERROR "SQLite3 dev package not found and HELIUM_OFFLINE=ON")
@@ -88,11 +99,19 @@ endif()
 # font embedding). Optional: without them hl_export_invoice_pdf returns
 # a clear error and everything else builds as before.
 option(HELIUM_PDF "Invoice PDF export via Cairo/Pango when available" ON)
+option(HELIUM_REQUIRE_PDF "Fail configure if PDF deps are missing (CI)" OFF)
+option(HELIUM_REQUIRE_SODIUM "Fail configure if libsodium is missing (CI)" OFF)
+option(HELIUM_REQUIRE_OPENSSL "Fail configure if OpenSSL is missing (CI)" OFF)
 if(HELIUM_PDF)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
-    pkg_check_modules(HELIUM_PDF_DEPS pangocairo cairo fontconfig)
+    pkg_check_modules(HELIUM_PDF_DEPS IMPORTED_TARGET
+      pangocairo cairo fontconfig)
   endif()
+endif()
+if(HELIUM_REQUIRE_PDF AND NOT HELIUM_PDF_DEPS_FOUND)
+  message(FATAL_ERROR
+    "HELIUM_REQUIRE_PDF=ON but pangocairo/cairo/fontconfig not found")
 endif()
 
 add_library(helium-core STATIC
@@ -112,30 +131,40 @@ target_link_libraries(helium-core PUBLIC helium_sqlite)
 option(HELIUM_USE_SODIUM "Use libsodium Argon2id when available" ON)
 find_package(PkgConfig QUIET)
 if(HELIUM_USE_SODIUM AND PkgConfig_FOUND)
-  pkg_check_modules(HELIUM_SODIUM libsodium)
+  pkg_check_modules(HELIUM_SODIUM IMPORTED_TARGET libsodium)
+endif()
+if(HELIUM_USE_SODIUM AND NOT HELIUM_SODIUM_FOUND)
+  find_package(unofficial-sodium CONFIG QUIET) # vcpkg
 endif()
 if(HELIUM_SODIUM_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_SODIUM)
-  target_include_directories(helium-core PRIVATE ${HELIUM_SODIUM_INCLUDE_DIRS})
-  target_link_libraries(helium-core PUBLIC ${HELIUM_SODIUM_LIBRARIES})
-  target_link_directories(helium-core PUBLIC ${HELIUM_SODIUM_LIBRARY_DIRS})
+  target_link_libraries(helium-core PUBLIC PkgConfig::HELIUM_SODIUM)
   message(STATUS "Helium: Argon2id password hashing via libsodium ${HELIUM_SODIUM_VERSION}")
+elseif(TARGET unofficial-sodium::sodium)
+  target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_SODIUM)
+  target_link_libraries(helium-core PUBLIC unofficial-sodium::sodium)
+  message(STATUS "Helium: Argon2id password hashing via libsodium (vcpkg)")
+elseif(HELIUM_REQUIRE_SODIUM)
+  message(FATAL_ERROR "HELIUM_REQUIRE_SODIUM=ON but libsodium not found")
 else()
   message(WARNING "libsodium unavailable or disabled: password hashing falls back to OpenSSL PBKDF2")
+endif()
+if(WIN32)
+  target_link_libraries(helium-core PUBLIC bcrypt) # BCryptGenRandom CSPRNG
 endif()
 find_package(OpenSSL QUIET)
 if(OPENSSL_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_OPENSSL)
   target_link_libraries(helium-core PUBLIC OpenSSL::Crypto)
   message(STATUS "Helium: password hashing via OpenSSL ${OPENSSL_VERSION}")
+elseif(HELIUM_REQUIRE_OPENSSL)
+  message(FATAL_ERROR "HELIUM_REQUIRE_OPENSSL=ON but OpenSSL not found")
 else()
   message(WARNING "Helium: OpenSSL not found; password hashing disabled")
 endif()
 if(HELIUM_PDF_DEPS_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_PDF=1)
-  target_include_directories(helium-core PRIVATE ${HELIUM_PDF_DEPS_INCLUDE_DIRS})
-  target_link_libraries(helium-core PRIVATE ${HELIUM_PDF_DEPS_LIBRARIES})
-  target_link_directories(helium-core PRIVATE ${HELIUM_PDF_DEPS_LIBRARY_DIRS})
+  target_link_libraries(helium-core PRIVATE PkgConfig::HELIUM_PDF_DEPS)
 else()
   message(WARNING "pangocairo/cairo/fontconfig not found: invoice PDF export disabled")
 endif()
@@ -236,7 +265,21 @@ if(NOT HELIUM_CORE_ONLY)
     HELIUM_FONT_DIR="${HELIUM_FONT_DIR}")
   helium_defaults(helium)
   cui_app_target(helium)
-  install(TARGETS helium RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  if(WIN32)
+    # Bundle dependency DLLs (vcpkg) beside the exe so the artifact
+    # runs extracted; system DLLs are excluded.
+    install(TARGETS helium
+      RUNTIME_DEPENDENCIES
+        DIRECTORIES ${VCPKG_INSTALLED_DIR}/${VCPKG_TARGET_TRIPLET}/bin
+                    ${CMAKE_BINARY_DIR}
+        PRE_EXCLUDE_REGEXES "api-ms-.*" "ext-ms-.*"
+        POST_EXCLUDE_REGEXES ".*[Ss]ystem32/.*"
+      RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  else()
+    install(TARGETS helium RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+  install(FILES README.md CHANGELOG.md docs/LIMITATIONS.md
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium)
   install(FILES assets/tokens.json assets/logo.svg
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium)
   # Provided onboarding kit assets (SVG icons/illustration/background

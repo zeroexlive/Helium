@@ -14,7 +14,7 @@
   Cairo/Pango when those libraries are found at build time
   (`HELIUM_PDF`, default on; without them the export returns a clear
   error). There is still no direct-to-printer pipeline; print the PDF
-  with the OS viewer. Windows PDF build is untested.
+  with the OS viewer. Windows PDF build is covered by the prepared CI workflow (landing pending) but its first hosted run is still pending.
 - Login/onboarding: protected accounts always log in at startup (never
   auto-login; only business/username remembered), unprotected go to the
   dashboard. Passwords are Argon2id via libsodium when available
@@ -45,7 +45,7 @@
   720x520 the window cannot shrink further, and narrow tables hide
   low-priority columns (noted in UI; details/CSV carry all data)
   instead of horizontal scrolling.
-- Windows/MSVC build is untested; verified on Linux with GCC in this VM.
+- Windows/MSVC: portability layer + GitHub Actions workflow (Linux GCC + Windows MSVC/vcpkg, ctest, artifacts) prepared locally, landing pending GitHub App workflow-file permission; verified on Linux with GCC in this VM, first hosted Windows run still pending — not yet claimed working.
 - First opening shows onboarding/setup. No sample or predefined
   business data is shipped; a fresh install is empty until the user
   creates their business (chart-of-accounts baseline excepted).
@@ -56,5 +56,5 @@
 718 partial (real handler exists; full per-action oracle — disabled/stale/
 permission/rollback/actual UI event — not yet run per action). Posted
 document correction/revision and backdated recosting remain blocked;
-Windows/MSVC untested; XLSX and direct-to-printer pipeline not implemented
+Windows/MSVC CI first run pending; XLSX and direct-to-printer pipeline not implemented
 (CSV + PDF only); full English LTR/Latin digits partial.

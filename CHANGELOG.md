@@ -1,6 +1,16 @@
 # Changelog
 
 ## Unreleased
+- GitHub Actions CI (`.github/workflows/build.yml`, prepared locally;
+  landing pending GitHub App workflow-file permission): Linux GCC +
+  Windows MSVC Release build/test/artifact matrix (push to main, v*
+  tags, PRs, manual dispatch; fail-fast off). Windows deps via vcpkg
+  manifest (`vcpkg.json`, pinned baseline) with Argon2id + PDF
+  required, DLLs bundled in the artifact. Portability layer
+  (`src/core/platform.h`: mkdir/stat/rename/publish/localtime/temp/
+  user-data/exe-dir, BCrypt CSPRNG fallback), relocatable
+  schema/font lookup next to the executable, MSVC /utf-8. First
+  hosted Windows run pending verification.
 - All sample/predefined data cleared: `data/sample.sql`, `src/core/seed.c`,
   `hl_seed_sample`/`hl_load_sample_sql`, `--seed`, `--demo-merge`, the
   demo recovery-key path, `sample` columns and sample banners removed.

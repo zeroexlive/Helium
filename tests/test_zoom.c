@@ -7,7 +7,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <unistd.h>
 
 static int failures;
 #define CHECK(x) do { if (!(x)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #x); failures++; } } while (0)
@@ -54,9 +53,9 @@ int main(void) {
     CHECK(hl_action_resolve("appearance.zoom-minus", &h));
     CHECK(hl_action_resolve("appearance.zoom-preset", &h));
 
-    const char *db_path = "/tmp/helium-zoom-test.db";
-    const char *theme_path = "/tmp/helium-zoom-theme.json";
-    unlink(db_path);
+    const char *db_path = "helium-zoom-test.db";
+    const char *theme_path = "helium-zoom-theme.json";
+    remove(db_path);
     char err[256] = "";
     hl_db *db = hl_open(db_path, err, sizeof err);
     CHECK(db != NULL);
@@ -108,8 +107,8 @@ int main(void) {
         CHECK(setting_int(db, "ui.scale") == 150);
         hl_close(db);
     }
-    unlink(db_path);
-    unlink(theme_path);
+    remove(db_path);
+    remove(theme_path);
     printf(failures ? "zoom: %d failures\n" : "zoom: all passed\n", failures);
     return failures ? 1 : 0;
 }

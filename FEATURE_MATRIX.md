@@ -99,7 +99,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Role checks | partial | viewer blocked from posting in UI; no service-layer matrix |
 | Backdated recosting | blocked | not replayed |
 | Single-instance, clean shutdown | partial | not enforced |
-| Windows/MSVC | blocked | untested |
+| Windows/MSVC | partial | platform layer + CI workflow (MSVC/vcpkg, ctest, artifact) prepared locally, landing pending workflow permission; first hosted run pending |
 | IME composition | partial | committed text only, joined/shaped display |
 
 

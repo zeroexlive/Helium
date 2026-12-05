@@ -15,9 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <time.h>
+#include "../core/platform.h"
 #include <math.h>
 
 typedef struct {
@@ -79,7 +78,7 @@ typedef struct {
     char accent_hex_input[16];
     /* offline onboarding / local security */
     int authenticated;
-    char db_path[512];
+    char db_path[640];
     char auth_user[128];
     struct {
         char biz_name[128], owner[128], tax[64], phone[64], address[256];
@@ -415,25 +414,33 @@ static void load_fonts(cui_ctx *ui) {
      * build time, installed under share/helium/fonts). Search order:
      * $HELIUM_FONT_DIR, ./assets/fonts, installed share dir, build font dir,
      * system font dirs. Noto Arabic is only a fallback. */
-    const char *dirs[8];
-    char installed[1024] = "";
+    const char *dirs[10];
+    char installed[1024] = "", exe_dir[1024] = "", exe_fonts[1200] = "",
+         exe_share_fonts[1200] = "";
 #ifdef HELIUM_INSTALL_DATA_DIR
     snprintf(installed, sizeof installed, "%s/fonts", HELIUM_INSTALL_DATA_DIR);
 #endif
+    if (hl_plat_exe_dir(exe_dir, sizeof exe_dir) == 0) {
+        snprintf(exe_share_fonts, sizeof exe_share_fonts,
+                 "%s/../share/helium/fonts", exe_dir);
+        snprintf(exe_fonts, sizeof exe_fonts, "%s/fonts", exe_dir);
+    }
     dirs[0] = getenv("HELIUM_FONT_DIR");
-    dirs[1] = "assets/fonts";
-    dirs[2] = installed;
+    dirs[1] = exe_share_fonts[0] ? exe_share_fonts : NULL;
+    dirs[2] = exe_fonts[0] ? exe_fonts : NULL;
+    dirs[3] = "assets/fonts";
+    dirs[4] = installed;
 #ifdef HELIUM_FONT_DIR
-    dirs[3] = HELIUM_FONT_DIR;
+    dirs[5] = HELIUM_FONT_DIR;
 #else
-    dirs[3] = NULL;
+    dirs[5] = NULL;
 #endif
-    dirs[4] = "/usr/share/fonts/truetype/vazirmatn";
-    dirs[5] = "/usr/local/share/fonts";
-    dirs[6] = "/usr/share/fonts";
-    dirs[7] = NULL;
+    dirs[6] = "/usr/share/fonts/truetype/vazirmatn";
+    dirs[7] = "/usr/local/share/fonts";
+    dirs[8] = "/usr/share/fonts";
+    dirs[9] = NULL;
     cui_font regular = -1, medium = -1, bold = -1;
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 9; i++) {
         if (!dirs[i] || !dirs[i][0]) continue;
         if (regular < 0) try_font(ui, dirs[i], "Vazirmatn-Regular.ttf", &regular);
         if (medium < 0) try_font(ui, dirs[i], "Vazirmatn-Medium.ttf", &medium);
@@ -1653,7 +1660,7 @@ static void form_init(const char *route) {
 static void today_iso(char *buf, size_t cap) {
     time_t t = time(NULL);
     struct tm tmv;
-    localtime_r(&t, &tmv);
+    hl_plat_localtime(&t, &tmv);
     strftime(buf, cap, "%Y-%m-%d", &tmv);
 }
 static void set_status_ok(const char *msg) { snprintf(A.status, sizeof A.status, "%s", msg); }
@@ -1720,6 +1727,9 @@ static void set_status_err(void) {
 
 /* --- invoice PDF export (core service; Cairo/Pango + Vazirmatn) --- */
 static int have_file_dialog(void) {
+#if defined(_WIN32)
+    return 1; /* CUI uses the native Win32 common dialogs. */
+#else
     const char *path = getenv("PATH");
     if (!path) return 0;
     static const char *tools[] = {"zenity", "kdialog", NULL};
@@ -1733,6 +1743,7 @@ static int have_file_dialog(void) {
         }
     }
     return 0;
+#endif
 }
 static void export_invoice_pdf_ui(void) {
     int64_t doc = A.sel_document_id;
@@ -3446,15 +3457,10 @@ static void ob_go(const char *id) {
     go(id);
 }
 static void manifest_write(const char *path) {
-    const char *home = getenv("HOME");
-    if (!home) return;
     char dir[512], file[640];
-    snprintf(dir, sizeof dir, "%s/.local/share/helium", home);
-    char buf[512];
-    snprintf(buf, sizeof buf, "%s", dir);
-    for (char *p = buf + 1; *p; p++)
-        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
-    mkdir(dir, 0755);
+    hl_plat_user_data_dir(dir, sizeof dir);
+    hl_plat_ensure_parents(dir);
+    hl_plat_mkdir(dir);
     snprintf(file, sizeof file, "%s/workspace.txt", dir);
     FILE *f = fopen(file, "w");
     if (f) { fprintf(f, "%s\n", path); fclose(f); }
@@ -3586,7 +3592,7 @@ static void ob_action(const char *id) {
                                "Keep this file outside the device.\n",
                             A.ob.recovery_key);
                     fclose(f);
-                    chmod(path, 0600);
+                    hl_plat_chmod_private(path);
                     set_status_ok("کلید در فایل انتخابی ذخیره شد.");
                 } else ob_error("نوشتن فایل کلید انجام نشد.");
             }
@@ -3629,8 +3635,7 @@ static void ob_action(const char *id) {
             snprintf(A.ob.backup_path, sizeof A.ob.backup_path, "%s", path);
     } else if (!strcmp(id, "backup.next")) {
         if (A.ob.backup_path[0]) {
-            struct stat sb;
-            if (stat(A.ob.backup_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+            if (!hl_plat_is_dir(A.ob.backup_path)) {
                 ob_error("مسیر پشتیبان یک پوشه موجود نیست.");
                 return;
             }
@@ -3831,14 +3836,16 @@ static void ob_action(const char *id) {
                  info.business_name[0] ? info.business_name : "—",
                  info.user_count, info.protected_count);
         /* Destination: a brand-new workspace beside the current one. */
-        char dir[512];
+        char dir[640];
         snprintf(dir, sizeof dir, "%s", A.db_path);
         char *slash = strrchr(dir, '/');
+        char *bslash = strrchr(dir, '\\');
+        if (bslash && (!slash || bslash > slash)) slash = bslash;
         if (slash) *slash = 0; else snprintf(dir, sizeof dir, ".");
         char stamp[32];
         time_t t = time(NULL);
         struct tm tmv;
-        localtime_r(&t, &tmv);
+        hl_plat_localtime(&t, &tmv);
         strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
         if (snprintf(A.ob.restore_dest, sizeof A.ob.restore_dest,
                      "%s/helium-restored-%s.db", dir, stamp) >=
@@ -3972,16 +3979,13 @@ static cui_texture ob_mark_texture(cui_ctx *ui) {
         val = (val << 6) | d; bits += 6;
         if (bits >= 0) { png[out++] = (unsigned char)(val >> bits); val &= (1 << bits) - 1; bits -= 8; }
     }
-    char path[] = "/tmp/helium-mark-XXXXXX";
-    int fd = mkstemp(path);
-    if (fd >= 0) {
-        FILE *f = fdopen(fd, "wb");
-        if (f) {
-            fwrite(png, 1, out, f); fclose(f);
-            int w = 0, h = 0;
-            tex = cui_image_load(ui, path, &w, &h);
-        }
-        unlink(path);
+    char path[1024];
+    FILE *f = hl_plat_temp_file("helium-mark", path, sizeof path);
+    if (f) {
+        fwrite(png, 1, out, f); fclose(f);
+        int w = 0, h = 0;
+        tex = cui_image_load(ui, path, &w, &h);
+        hl_plat_remove(path);
     }
     free(png);
     return tex;
@@ -4981,13 +4985,6 @@ static void frame(cui_ctx *ui) {
     if (!unauthenticated) nav_drawer(ui);
 }
 
-static void ensure_parent_dirs(const char *path) {
-    char buf[512];
-    snprintf(buf, sizeof buf, "%s", path);
-    for (char *p = buf + 1; *p; p++) {
-        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
-    }
-}
 static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) {
     FILE *f = fopen(path, "wb");
     if (!f) return -1;
@@ -5047,13 +5044,13 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
-    char default_path[512];
+    char default_path[640];
     if (!db_path) {
-        const char *home = getenv("HOME");
+        char data_dir[512];
+        hl_plat_user_data_dir(data_dir, sizeof data_dir);
         /* Workspace manifest: last created/restored/chosen workspace. */
         char manifest[640];
-        snprintf(manifest, sizeof manifest,
-                 "%s/.local/share/helium/workspace.txt", home ? home : ".");
+        snprintf(manifest, sizeof manifest, "%s/workspace.txt", data_dir);
         FILE *mf = fopen(manifest, "r");
         if (mf) {
             if (fgets(default_path, sizeof default_path, mf)) {
@@ -5063,11 +5060,11 @@ int main(int argc, char **argv) {
             fclose(mf);
         }
         if (!db_path) {
-            snprintf(default_path, sizeof default_path,
-                     "%s/.local/share/helium/helium.db", home ? home : ".");
+            snprintf(default_path, sizeof default_path, "%s/helium.db",
+                     data_dir);
             db_path = default_path;
         }
-        ensure_parent_dirs(db_path);
+        hl_plat_ensure_parents(db_path);
     }
     snprintf(A.db_path, sizeof A.db_path, "%s", db_path);
     A.ob.remember = 1;

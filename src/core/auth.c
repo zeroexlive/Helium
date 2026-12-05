@@ -3,10 +3,9 @@
  * available, PBKDF2-HMAC-SHA256 via OpenSSL as fallback. No hand-rolled
  * cryptography, no plaintext secrets stored or logged. */
 #include "internal.h"
+#include "platform.h"
 #include <ctype.h>
 #include <time.h>
-#include <unistd.h>
-#include <sys/stat.h>
 #ifdef HELIUM_HAVE_SODIUM
 #include <sodium.h>
 #endif
@@ -17,6 +16,9 @@
 #endif
 #if defined(__linux__)
 #include <sys/random.h>
+#endif
+#if defined(_WIN32)
+#include <bcrypt.h>
 #endif
 
 static void wipe(void *p, size_t n) {
@@ -34,6 +36,11 @@ static int random_bytes(unsigned char *out, size_t n) {
     return 0;
 #elif defined(HELIUM_HAVE_OPENSSL)
     return RAND_bytes(out, (int)n) == 1 ? 0 : -1;
+#elif defined(_WIN32)
+    return BCryptGenRandom(NULL, out, (ULONG)n,
+                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0
+               ? 0
+               : -1;
 #elif defined(__linux__)
     size_t done = 0;
     while (done < n) {
@@ -621,8 +628,9 @@ int hl_workspace_inspect(const char *path, hl_workspace_info *out) {
     if (!path || !out) return HL_ERR_VALIDATION;
     memset(out, 0, sizeof *out);
     out->state = HL_START_WELCOME;
-    struct stat sb;
-    if (stat(path, &sb) != 0 || sb.st_size == 0) return HL_OK; /* no workspace */
+    long long fsize = 0;
+    if (hl_plat_file_size(path, &fsize) != 0 || fsize == 0)
+        return HL_OK; /* no workspace */
     FILE *f = fopen(path, "rb");
     if (!f) {
         out->state = HL_START_ERROR;
@@ -723,13 +731,6 @@ int hl_startup_state(hl_db *db, hl_workspace_info *out) {
 }
 
 /* --- atomic workspace creation / restore-to-new --- */
-static void ensure_parents(const char *path) {
-    char buf[1024];
-    snprintf(buf, sizeof buf, "%s", path);
-    for (char *p = buf + 1; *p; p++) {
-        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
-    }
-}
 /* Unlink path+suffix only when the full name fits; a truncated name
  * could unlink the wrong file, so overlong paths are skipped. */
 static void unlink_suffix(const char *path, const char *suffix) {
@@ -738,10 +739,10 @@ static void unlink_suffix(const char *path, const char *suffix) {
     if (pl + sl >= sizeof buf) return;
     memcpy(buf, path, pl);
     memcpy(buf + pl, suffix, sl + 1);
-    unlink(buf);
+    hl_plat_remove(buf);
 }
 static void unlink_db_files(const char *path) {
-    unlink(path);
+    hl_plat_remove(path);
     unlink_suffix(path, "-wal");
     unlink_suffix(path, "-shm");
     unlink_suffix(path, "-journal");
@@ -769,7 +770,7 @@ int hl_create_workspace(const char *path, const hl_setup2 *setup) {
     hl_workspace_inspect(path, &info);
     if (info.state == HL_START_ERROR || info.configured)
         return HL_ERR_VALIDATION; /* never overwrite an existing workspace */
-    ensure_parents(path);
+    hl_plat_ensure_parents(path);
     char tmp[1100];
     if (temp_sibling(path, tmp, sizeof tmp) != HL_OK) return HL_ERR;
     char err[256] = "";
@@ -832,7 +833,7 @@ int hl_create_workspace(const char *path, const hl_setup2 *setup) {
     if (rc != HL_OK) { unlink_db_files(tmp); return rc; }
     /* Publish: rename over an empty/unconfigured file only; a
      * configured workspace was refused above. */
-    if (rename(tmp, path) != 0) { unlink_db_files(tmp); return HL_ERR; }
+    if (hl_plat_rename_replace(tmp, path) != 0) { unlink_db_files(tmp); return HL_ERR; }
     unlink_suffix(tmp, "-wal");
     unlink_suffix(tmp, "-shm");
     return HL_OK;
@@ -854,22 +855,22 @@ static int copy_file(const char *src, const char *dst) {
 }
 int hl_restore_inspect(const char *src_path, hl_workspace_info *out) {
     if (!src_path || !out) return HL_ERR_VALIDATION;
-    struct stat sb;
-    if (stat(src_path, &sb) != 0 || sb.st_size == 0) {
+    long long fsize = 0;
+    if (hl_plat_file_size(src_path, &fsize) != 0 || fsize == 0) {
         memset(out, 0, sizeof *out);
         out->state = HL_START_ERROR;
         snprintf(out->detail, sizeof out->detail, "backup file not found");
         return HL_OK;
     }
     /* Inspect a temporary copy; the source is never mutated. */
-    const char *tmpdir = getenv("TMPDIR");
+    const char *tmpdir = hl_plat_temp_dir();
     char tmp[1100];
     unsigned char raw[8];
     char hex[17];
     if (random_bytes(raw, sizeof raw) != 0) return HL_ERR;
     to_hex(raw, sizeof raw, hex);
     snprintf(tmp, sizeof tmp, "%s/helium-restore-inspect-%s.db",
-             tmpdir && tmpdir[0] ? tmpdir : "/tmp", hex);
+             tmpdir, hex);
     if (copy_file(src_path, tmp) != HL_OK) {
         memset(out, 0, sizeof *out);
         out->state = HL_START_ERROR;
@@ -892,10 +893,10 @@ int hl_restore_to_new(const char *src_path, const char *dest_path,
     if (hl_restore_inspect(src_path, &info) != HL_OK ||
         info.state == HL_START_ERROR || !info.configured)
         return HL_ERR_VALIDATION;
-    struct stat sb;
-    if (stat(dest_path, &sb) == 0 && sb.st_size > 0)
+    long long fsize = 0;
+    if (hl_plat_file_size(dest_path, &fsize) == 0 && fsize > 0)
         return HL_ERR_VALIDATION; /* import to a new workspace only */
-    ensure_parents(dest_path);
+    hl_plat_ensure_parents(dest_path);
     char tmp[1100];
     if (temp_sibling(dest_path, tmp, sizeof tmp) != HL_OK) return HL_ERR;
     sqlite3 *src = NULL, *dst = NULL;
@@ -910,7 +911,8 @@ int hl_restore_to_new(const char *src_path, const char *dest_path,
     if (dst) sqlite3_close(dst);
     if (src) sqlite3_close(src);
     if (rc != HL_OK) { unlink_db_files(tmp); return rc; }
-    if (link(tmp, dest_path) != 0) { /* atomic, refuses overwrite */
+    if (hl_plat_publish_no_replace(tmp, dest_path) != 0) {
+        /* atomic, refuses overwrite */
         unlink_db_files(tmp);
         return HL_ERR_VALIDATION;
     }

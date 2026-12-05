@@ -13,7 +13,8 @@ int hl_exec(hl_db *db, const char *sql);
 /* Read and execute a SQL file. rel is like "migrations/001_init.sql";
  * env_var (may be NULL) names an env var holding an
  * explicit file path override. Search: env override, $HELIUM_DATA_DIR/rel,
- * ./rel, ../rel, build-time source dir, installed share/helium dir. */
+ * <exe>/../share/helium/rel, <exe>/share/helium/rel, <exe>/rel, ./rel,
+ * ../rel, build-time source dir, installed share/helium dir. */
 int hl_load_sql(hl_db *db, const char *rel, const char *env_var);
 int hl_exec_sql_file(hl_db *db, const char *path);
 int hl_begin(hl_db *db);

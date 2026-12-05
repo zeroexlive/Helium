@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "platform.h"
 
 int hl_fail(hl_db *db, int code, const char *msg) {
     if (db) snprintf(db->err, sizeof db->err, "%s", msg ? msg : "error");
@@ -169,23 +170,33 @@ int hl_load_sql(hl_db *db, const char *rel, const char *env_var) {
     const char *env = env_var ? getenv(env_var) : NULL;
     if (env && *env) return hl_exec_sql_file(db, env);
     const char *data_dir = getenv("HELIUM_DATA_DIR");
-    const char *dirs[6];
+    /* Relocatable install layout: bin/helium + share/helium/<rel>, so
+     * an extracted artifact finds its schema wherever it lives. */
+    char exe_dir[1024] = "", exe_share[1200] = "", exe_local[1200] = "";
+    if (hl_plat_exe_dir(exe_dir, sizeof exe_dir) == 0) {
+        snprintf(exe_share, sizeof exe_share, "%s/../share/helium", exe_dir);
+        snprintf(exe_local, sizeof exe_local, "%s/share/helium", exe_dir);
+    }
+    const char *dirs[9];
     char dot[8] = ".", dotdot[8] = "..";
     dirs[0] = data_dir;
-    dirs[1] = dot;
-    dirs[2] = dotdot;
+    dirs[1] = exe_share[0] ? exe_share : NULL;
+    dirs[2] = exe_local[0] ? exe_local : NULL;
+    dirs[3] = exe_dir[0] ? exe_dir : NULL;
+    dirs[4] = dot;
+    dirs[5] = dotdot;
 #ifdef HELIUM_SOURCE_DIR
-    dirs[3] = HELIUM_SOURCE_DIR;
+    dirs[6] = HELIUM_SOURCE_DIR;
 #else
-    dirs[3] = NULL;
+    dirs[6] = NULL;
 #endif
 #ifdef HELIUM_INSTALL_DATA_DIR
-    dirs[4] = HELIUM_INSTALL_DATA_DIR;
+    dirs[7] = HELIUM_INSTALL_DATA_DIR;
 #else
-    dirs[4] = NULL;
+    dirs[7] = NULL;
 #endif
-    dirs[5] = NULL;
-    for (int i = 0; i < 5; i++) {
+    dirs[8] = NULL;
+    for (int i = 0; i < 8; i++) {
         if (!dirs[i] || !*dirs[i]) continue;
         snprintf(path, sizeof path, "%s/%s", dirs[i], rel);
         FILE *probe = fopen(path, "rb");

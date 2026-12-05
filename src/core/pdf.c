@@ -4,6 +4,7 @@
  * (subset) by Cairo. Built only when pangocairo/cairo/fontconfig are
  * found (HELIUM_HAVE_PDF); otherwise the API returns a clear error. */
 #include "internal.h"
+#include "platform.h"
 
 int hl_latest_invoice_id(hl_db *db, int64_t *out_id) {
     int found = 0;
@@ -136,28 +137,36 @@ static int register_vazirmatn(void) {
     static int done = 0, found = 0;
     if (done) return found;
     done = 1;
-    const char *dirs[8];
-    char installed[1024] = "";
+    const char *dirs[10];
+    char installed[1024] = "", exe_dir[1024] = "", exe_fonts[1200] = "",
+         exe_share_fonts[1200] = "";
 #ifdef HELIUM_INSTALL_DATA_DIR
     snprintf(installed, sizeof installed, "%s/fonts", HELIUM_INSTALL_DATA_DIR);
 #endif
+    if (hl_plat_exe_dir(exe_dir, sizeof exe_dir) == 0) {
+        snprintf(exe_share_fonts, sizeof exe_share_fonts,
+                 "%s/../share/helium/fonts", exe_dir);
+        snprintf(exe_fonts, sizeof exe_fonts, "%s/fonts", exe_dir);
+    }
     dirs[0] = getenv("HELIUM_FONT_DIR");
-    dirs[1] = "assets/fonts";
-    dirs[2] = installed;
+    dirs[1] = exe_share_fonts[0] ? exe_share_fonts : NULL;
+    dirs[2] = exe_fonts[0] ? exe_fonts : NULL;
+    dirs[3] = "assets/fonts";
+    dirs[4] = installed;
 #ifdef HELIUM_FONT_DIR
-    dirs[3] = HELIUM_FONT_DIR;
+    dirs[5] = HELIUM_FONT_DIR;
 #else
-    dirs[3] = NULL;
+    dirs[5] = NULL;
 #endif
-    dirs[4] = "/usr/share/fonts/truetype/vazirmatn";
-    dirs[5] = "/usr/local/share/fonts";
-    dirs[6] = "/usr/share/fonts";
-    dirs[7] = NULL;
+    dirs[6] = "/usr/share/fonts/truetype/vazirmatn";
+    dirs[7] = "/usr/local/share/fonts";
+    dirs[8] = "/usr/share/fonts";
+    dirs[9] = NULL;
     static const char *files[] = {"Vazirmatn-Regular.ttf",
                                   "Vazirmatn-Medium.ttf",
                                   "Vazirmatn-Bold.ttf", NULL};
     FcInit();
-    for (int i = 0; i < 7; i++) {
+    for (int i = 0; i < 9; i++) {
         if (!dirs[i] || !dirs[i][0]) continue;
         for (int f = 0; files[f]; f++) {
             char path[1200];

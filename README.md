@@ -20,7 +20,7 @@ Restore imports to a new workspace only. See
 
 ## Build
 
-Requirements: CMake ≥ 3.20, a C11 compiler, and (for the GUI on Linux) X11
+Requirements: CMake ≥ 3.21, a C11 compiler, and (for the GUI on Linux) X11
 development libraries used by CUI. SQLite is taken from the system package
 when available; otherwise a pinned SQLite 3.46.1 amalgamation is downloaded
 from sqlite.org and hash-verified. CUI is fetched at a pinned commit, or use
@@ -36,7 +36,20 @@ ctest --test-dir build --output-on-failure
 ./build/helium --db /tmp/helium.db --export-pdf latest /tmp/invoice.pdf --page a4
 ```
 
-Core-only (no GUI, used by tests/CI):
+CI: `.github/workflows/build.yml` (prepared; landing pending the
+GitHub App workflow-file permission — paste it via the GitHub web UI
+to activate) builds and tests Release on Linux
+(ubuntu-24.04, GCC, system packages) and Windows (windows-2022, MSVC,
+vcpkg manifest in `vcpkg.json`: OpenSSL, libsodium, SQLite, Pango,
+Cairo, fontconfig) on pushes to `main`, `v*` tags, pull requests, and
+manual dispatch, uploading `helium-linux-x64.tar.gz` /
+`helium-windows-x64.zip` install artifacts (Windows DLLs bundled).
+The workflow fails configure if Argon2id/PDF dependencies are missing,
+so artifacts are never silently feature-reduced. First hosted run is
+still pending verification; Windows is not claimed working until it
+passes.
+
+Core-only (no GUI, used by tests):
 
 ```sh
 cmake -S . -B build-core -DHELIUM_CORE_ONLY=ON
