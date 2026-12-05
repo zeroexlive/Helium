@@ -31,6 +31,11 @@
   implemented. See FEATURE_MATRIX.md for the full per-route audit.
 - Reports are correct derivations from posted ledgers but have no
   date-range controls yet. Balance sheet groups by account group only.
+- Responsive layout is verified on Linux/Xvfb screenshots from
+  720x520 (minimum window) to 1920x1080 and at 200% zoom; below
+  720x520 the window cannot shrink further, and narrow tables hide
+  low-priority columns (noted in UI; details/CSV carry all data)
+  instead of horizontal scrolling.
 - Windows/MSVC build is untested; verified on Linux with GCC in this VM.
 - First opening shows business setup; sample data is never auto-loaded.
   It exists only in `data/sample.sql` and loads on explicit `--seed`.

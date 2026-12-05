@@ -175,6 +175,13 @@ if(HELIUM_SANITIZERS)
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
 endif()
 
+add_executable(helium-responsive-test tests/test_responsive.c)
+helium_defaults(helium-responsive-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-responsive-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME responsive COMMAND helium-responsive-test)
+
 if(NOT HELIUM_CORE_ONLY)
   set(CUI_TEXT_SHAPING ON CACHE BOOL "Shape static Arabic/Persian text" FORCE)
   set(CUI_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)

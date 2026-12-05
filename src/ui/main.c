@@ -7,6 +7,7 @@
 #include "invoice_lines.h"
 #include "action_dispatch.h"
 #include "zoom.h"
+#include "responsive.h"
 #include <assert.h>
 #include <cui/cui.h>
 #include <cui/cui_app.h>
@@ -60,6 +61,7 @@ typedef struct {
     int prefs_loaded, appearance_editing;
     int search_open, search_sel, enter_pressed;
     int show_notifications, show_user_menu, locked;
+    int nav_open; /* small breakpoint: navigation drawer open */
     int64_t sel_contact_id, sel_document_id, sel_product_id;
     int64_t pick_contact_id, pick_warehouse_id, pick_cash_id;
     int64_t pick_contact2_id, pick_warehouse2_id, pick_cash2_id, pick_product_id;
@@ -208,11 +210,41 @@ static float zpx_min(float base, float min_px) {
 }
 /* Ctrl+Plus/Minus/0: persist immediately, even inside Appearance
  * (draft zoom follows so Cancel cannot undo a shortcut zoom). */
-/* High zoom on a narrow window: stack/wrap instead of overflowing
- * (sidebar would otherwise be pushed off-screen). */
-static int compact_layout(cui_ctx *ui) {
-    float vw = cui_viewport_size(ui).x;
-    return P_.scale >= 150 && vw > 0 && vw <= 1250;
+/* Responsive breakpoints from effective width (viewport / zoom):
+ * small <760 drawer nav + stacked, compact <1024 icons-only +
+ * stacked panels, medium <1280 narrowed sidebar, wide full.
+ * See src/ui/responsive.h. */
+static HlBreakpoint resp_bp(cui_ctx *ui) {
+    return hl_breakpoint_for(cui_viewport_size(ui).x, P_.scale);
+}
+static int bp_small(cui_ctx *ui) { return resp_bp(ui) == HL_BP_SMALL; }
+static int bp_stacked(cui_ctx *ui) { return resp_bp(ui) <= HL_BP_COMPACT; }
+static int compact_layout(cui_ctx *ui) { return bp_stacked(ui); }
+static float dialog_w(cui_ctx *ui, float preferred) {
+    return hl_dialog_width(preferred, cui_viewport_size(ui).x);
+}
+/* Segmented control on wide/medium; wrapping choice chips when
+ * stacked, where a segmented row would truncate its labels. */
+static void choice_control(cui_ctx *ui, const char *id,
+                           const char *const *labels, int n, int *idx) {
+    if (!bp_stacked(ui)) {
+        cui_segmented(ui, id, labels, n, idx);
+        return;
+    }
+    cui_push_id(ui, id);
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true,
+            .direction = CUI_DIRECTION_RTL) {
+        for (int i = 0; i < n; i++) {
+            cui_push_id_int(ui, i);
+            if (cui_button(ui, labels[i],
+                           .variant = *idx == i ? CUI_BUTTON_PRIMARY
+                                                : CUI_BUTTON_OUTLINE,
+                           .size = CUI_SIZE_SM))
+                *idx = i;
+            cui_pop_id(ui);
+        }
+    }
+    cui_pop_id(ui);
 }
 static void zoom_set_persisted(int zoom) {
     A.prefs.scale = hl_zoom_clamp(zoom);
@@ -381,12 +413,12 @@ static void load_fonts(cui_ctx *ui) {
 }
 static void text_r(cui_ctx *ui, const char *s, float size, cui_color color, int bold) {
     cui_text(ui, s, .size = size, .color = color, .align = CUI_TEXT_RIGHT,
-             .font = bold ? CUI_FONT_MEDIUM : CUI_FONT_BODY, .nowrap = true,
+             .font = bold ? CUI_FONT_MEDIUM : CUI_FONT_BODY,
              .direction = CUI_DIRECTION_RTL);
 }
 static void card_begin(cui_ctx *ui, const char *id) {
     cui_box_begin(ui, &(cui_box){._ = 0, .id = id, .dir = CUI_COLUMN,
-        .width = CUI_FILL, .pad = 20, .gap = 12, .bg = C_SURFACE,
+        .width = CUI_FILL, .pad = hl_card_pad(resp_bp(ui)), .gap = 12, .bg = C_SURFACE,
         .border = 1, .border_color = C_BORDER, .radius = P_.radius,
         .direction = CUI_DIRECTION_RTL});
 }
@@ -696,26 +728,25 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
 }
 
 static int sidebar_collapsed_effective(cui_ctx *ui) {
-    float vw = cui_viewport_size(ui).x;
-    /* At high zoom on a narrow window the expanded sidebar would
-     * starve the content: render icons-only (pref unchanged). */
-    return P_.sidebar_collapsed || P_.scale >= 175 ||
-           (P_.scale >= 150 && vw > 0 && vw <= 1100);
+    /* Compact = icons-only rail; small = drawer (no rail at all).
+     * The user's collapsed preference applies at medium/wide. */
+    return hl_nav_mode(resp_bp(ui), P_.sidebar_collapsed) != HL_NAV_EXPANDED;
 }
 static float sidebar_width_px(cui_ctx *ui) {
     float vw = cui_viewport_size(ui).x;
-    int collapsed = sidebar_collapsed_effective(ui);
-    float width = collapsed ? zpx_min(72, 56) : zpx((float)P_.sidebar_width);
-    if (!collapsed && vw > 0 && width > vw * 0.30f) width = vw * 0.30f;
-    if (collapsed && width > 110) width = 110;
+    HlBreakpoint bp = resp_bp(ui);
+    if (bp == HL_BP_SMALL) return 0; /* drawer overlays instead */
+    if (sidebar_collapsed_effective(ui)) {
+        float width = zpx_min(72, 56);
+        return width > 110 ? 110 : width;
+    }
+    float pref = (float)P_.sidebar_width;
+    if (bp == HL_BP_MEDIUM && pref > 200) pref = 200;
+    float width = zpx(pref);
+    if (vw > 0 && width > vw * 0.30f) width = vw * 0.30f;
     return width;
 }
-static void sidebar(cui_ctx *ui) {
-    int collapsed = sidebar_collapsed_effective(ui);
-    float width = sidebar_width_px(ui);
-    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(width), .height = CUI_FILL,
-            .pad = collapsed ? 10 : 16, .gap = 4, .bg = C_SURFACE, .border = 1,
-            .border_color = C_BORDER, .direction = CUI_DIRECTION_RTL) {
+static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 10,
                 .direction = CUI_DIRECTION_RTL) {
             {
@@ -725,17 +756,25 @@ static void sidebar(cui_ctx *ui) {
             }
             if (!collapsed) {
                 cui_column(ui, .gap = 0) {
-                    text_r(ui, A.prefs.language ? "Helium" : "هلیوم", 20, C_TEXT, 1);
-                    text_r(ui, "مدیریت کسب‌وکار", 11, C_MUTED, 0);
+                    cui_text(ui, A.prefs.language ? "Helium" : "هلیوم", .size = 20,
+                             .color = C_TEXT, .font = CUI_FONT_MEDIUM, .nowrap = true,
+                             .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
+                    cui_text(ui, "مدیریت کسب‌وکار", .size = 11, .color = C_MUTED,
+                             .nowrap = true, .align = CUI_TEXT_RIGHT,
+                             .direction = CUI_DIRECTION_RTL);
                 }
                 cui_spacer(ui);
             }
-            if (cui_icon_button(ui, collapsed ? CUI_ICON_CHEVRON_LEFT : CUI_ICON_CHEVRON_RIGHT,
+            if (!in_drawer && cui_icon_button(ui,
+                                collapsed ? CUI_ICON_CHEVRON_LEFT : CUI_ICON_CHEVRON_RIGHT,
                                 .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
                                 .tooltip = collapsed ? "باز کردن نوار کناری" : "جمع کردن نوار کناری")) {
-                A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
-                A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
-                prefs_save();
+                if (bp_stacked(ui)) A.nav_open = 1; /* drawer with labels */
+                else {
+                    A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
+                    A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
+                    prefs_save();
+                }
             }
         }
         if (!collapsed) {
@@ -782,6 +821,7 @@ static void sidebar(cui_ctx *ui) {
                     char id[64]; snprintf(id, sizeof id, "nav-%s", r->id);
                     if (nav_item(ui, id, collapsed ? "" : r->title, icon_for(r->icon),
                                  strcmp(ROUTES[A.route].id, r->id) == 0)) {
+                        A.nav_open = 0;
                         char act[80];
                         snprintf(act, sizeof act, "shell.nav-%s", r->id);
                         dispatch_action(act, HL_ENT_ROUTE, 0, ROUTES[A.route].id);
@@ -795,7 +835,32 @@ static void sidebar(cui_ctx *ui) {
             hl_get_setting(A.db, "sample_data", sample, sizeof sample);
             text_r(ui, sample[0] == '1' ? "● آفلاین · داده نمونه" : "● آفلاین", 11, C_MUTED, 0);
         }
+}
+static void sidebar(cui_ctx *ui) {
+    if (bp_small(ui)) return; /* navigation lives in the drawer */
+    int collapsed = sidebar_collapsed_effective(ui);
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(sidebar_width_px(ui)),
+            .height = CUI_FILL, .pad = collapsed ? 10 : 16, .gap = 4,
+            .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
+            .direction = CUI_DIRECTION_RTL) {
+        sidebar_content(ui, collapsed, 0);
     }
+}
+/* Small/compact navigation drawer: overlay sheet from the right
+ * (RTL start side), all routes reachable with labels. */
+static void nav_drawer(cui_ctx *ui) {
+    if (!bp_stacked(ui)) { A.nav_open = 0; return; }
+    bool open = A.nav_open != 0;
+    float vw = cui_viewport_size(ui).x;
+    float size = vw > 0 && vw - 48 < 300 ? vw - 48 : 300;
+    if (size < 240) size = 240;
+    cui_sheet(ui, "ناوبری", &open, .side = CUI_SIDE_RIGHT, .size = size) {
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .height = CUI_FILL,
+                .pad = 16, .gap = 4, .direction = CUI_DIRECTION_RTL) {
+            sidebar_content(ui, 0, 1);
+        }
+    }
+    A.nav_open = open ? 1 : 0;
 }
 
 static void open_search_result(int kind, int64_t id) {
@@ -804,46 +869,72 @@ static void open_search_result(int kind, int64_t id) {
     else if (kind == HL_SEARCH_PRODUCT) dispatch_action("products.detail", HL_ENT_PRODUCT, id, "shell");
     else if (kind == HL_SEARCH_DOCUMENT) { A.sel_document_id = id; go("invoice-view"); }
 }
+static void header_icons(cui_ctx *ui) {
+    if (bp_stacked(ui) &&
+        cui_icon_button(ui, CUI_ICON_MENU, .variant = CUI_BUTTON_OUTLINE,
+                        .size = CUI_SIZE_SM, .tooltip = "ناوبری"))
+        A.nav_open = 1;
+    if (cui_icon_button(ui, CUI_ICON_CIRCLE_USER, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                        .tooltip = "منوی کاربر"))
+        A.show_user_menu = !A.show_user_menu;
+    hl_notification notes[24]; int nnotes = 0;
+    hl_notifications(A.db, notes, 24, &nnotes);
+    char bell_tip[64];
+    snprintf(bell_tip, sizeof bell_tip, "اعلان‌ها (%d)", nnotes);
+    if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                        .tooltip = bell_tip))
+        A.show_notifications = !A.show_notifications;
+    if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                        .tooltip = "پشتیبان‌گیری"))
+        dispatch_action("shell.backup", HL_ENT_NONE, 0, "shell");
+    if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                        .tooltip = "قفل نشست"))
+        dispatch_action("shell.lock", HL_ENT_NONE, 0, "shell");
+    if (cui_icon_button(ui, A.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
+                        .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD, .tooltip = "تغییر تم")) {
+        A.prefs.theme_mode = A.dark ? 0 : 1;
+        A.dark = A.prefs.theme_mode == 1;
+        A.prefs_draft.theme_mode = A.prefs.theme_mode;
+        cui_set_theme(ui, A.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
+        prefs_save();
+    }
+}
 static void header(cui_ctx *ui) {
-    float hh = zpx(65);
-    if (hh < 48) hh = 48;
-    if (hh > 104) hh = 104;
-    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(hh),
-            .pad_x = 24, .gap = 12, .bg = C_SURFACE, .border = 1,
-            .border_color = C_BORDER, .align = CUI_ALIGN_CENTER) {
-        if (cui_icon_button(ui, CUI_ICON_CIRCLE_USER, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
-                            .tooltip = "منوی کاربر"))
-            A.show_user_menu = !A.show_user_menu;
-        hl_notification notes[24]; int nnotes = 0;
-        hl_notifications(A.db, notes, 24, &nnotes);
-        char bell_tip[64];
-        snprintf(bell_tip, sizeof bell_tip, "اعلان‌ها (%d)", nnotes);
-        if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
-                            .tooltip = bell_tip))
-            A.show_notifications = !A.show_notifications;
-        if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
-                            .tooltip = "پشتیبان‌گیری"))
-            dispatch_action("shell.backup", HL_ENT_NONE, 0, "shell");
-        if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
-                            .tooltip = "قفل نشست"))
-            dispatch_action("shell.lock", HL_ENT_NONE, 0, "shell");
-        if (cui_icon_button(ui, A.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
-                            .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD, .tooltip = "تغییر تم")) {
-            A.prefs.theme_mode = A.dark ? 0 : 1;
-            A.dark = A.prefs.theme_mode == 1;
-            A.prefs_draft.theme_mode = A.prefs.theme_mode;
-            cui_set_theme(ui, A.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT);
-            prefs_save();
+    HlBreakpoint bp = resp_bp(ui);
+    if (bp == HL_BP_SMALL) {
+        /* Stacked header: icon row, then full-width search. */
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                .pad_x = 12, .pad_y = 10, .gap = 8, .bg = C_SURFACE,
+                .border = 1, .border_color = C_BORDER) {
+            cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true,
+                    .align = CUI_ALIGN_CENTER) {
+                header_icons(ui);
+                cui_spacer(ui);
+                text_r(ui, "هلیوم", 15, C_TEXT, 1);
+            }
+            rtl_input(ui, "global-search", A.search, sizeof A.search,
+                      "جست‌وجوی شخص، کالا، سند یا دستور…",
+                      CUI_FILL, 40, 1, 0, 1);
         }
-        rtl_input(ui, "global-search", A.search, sizeof A.search,
-                  P_.scale >= 150 ? "جست‌وجو…"
-                                  : "جست‌وجوی شخص، کالا، سند یا دستور…",
-                  CUI_PX(300), 40, 1, 0, 1);
-        cui_spacer(ui);
-        if (!compact_layout(ui)) {
-            char crumb[256];
-            snprintf(crumb, sizeof crumb, "فضای کاری  /  %s", ROUTES[A.route].title);
-            text_r(ui, crumb, 13, C_MUTED, 0);
+    } else {
+        float hh = zpx(65);
+        if (hh < 48) hh = 48;
+        if (hh > 104) hh = 104;
+        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(hh),
+                .pad_x = bp == HL_BP_WIDE ? 24 : 16, .gap = 10, .bg = C_SURFACE,
+                .border = 1, .border_color = C_BORDER,
+                .align = CUI_ALIGN_CENTER) {
+            header_icons(ui);
+            rtl_input(ui, "global-search", A.search, sizeof A.search,
+                      bp == HL_BP_COMPACT ? "جست‌وجو…"
+                                          : "جست‌وجوی شخص، کالا، سند یا دستور…",
+                      bp == HL_BP_COMPACT ? CUI_FILL : CUI_PX(300), 40, 1, 0, 1);
+            if (bp == HL_BP_WIDE) {
+                cui_spacer(ui);
+                char crumb[256];
+                snprintf(crumb, sizeof crumb, "فضای کاری  /  %s", ROUTES[A.route].title);
+                text_r(ui, crumb, 13, C_MUTED, 0);
+            }
         }
     }
     /* Global search results panel */
@@ -959,8 +1050,11 @@ static void chart_paint(cui_ctx *ui, cui_rect r, void *user) {
         /* RTL: first month at right */
         float cx = r.x + slot * (i + 0.5f);
         float hs = (base - top) * c->sales[i], hb = (base - top) * c->buys[i];
-        cui_draw_rect(ui, (cui_rect){cx - 26, base - hs, 22, hs}, CUI_CORNERS(4), C_ACCENT);
-        cui_draw_rect(ui, (cui_rect){cx + 2, base - hb, 22, hb}, CUI_CORNERS(4),
+        float bw = slot * 0.32f;
+        if (bw > 22) bw = 22;
+        if (bw < 6) bw = 6;
+        cui_draw_rect(ui, (cui_rect){cx - bw - 2, base - hs, bw, hs}, CUI_CORNERS(4), C_ACCENT);
+        cui_draw_rect(ui, (cui_rect){cx + 2, base - hb, bw, hb}, CUI_CORNERS(4),
                       A.dark ? CUI_RGB(0x3d6b62) : CUI_RGB(0xa9cec4));
         cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 11, months[i], -1);
         cui_draw_text(ui, CUI_FONT_BODY, 11, (cui_vec2){cx - m.width / 2, base + 6},
@@ -988,14 +1082,17 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar);
 static void dashboard(cui_ctx *ui) {
     hl_dashboard d; hl_dashboard_data(A.db, &d);
     int compact = compact_layout(ui);
-    cui_box(ui, .dir = compact ? CUI_GRID : CUI_ROW, .columns = 2,
+    /* Metric cards: 4 across wide, auto-fit down to 1 column small. */
+    cui_box(ui, .dir = CUI_GRID, .columns = 4,
+            .min_column_width = zpx(260),
             .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         metric_card(ui, "فروش خالص", d.net_sales, "تومان · ماه جاری", CUI_ICON_FILE_TEXT);
         metric_card(ui, "طلب از مشتریان", d.receivable, "تومان · مانده باز", CUI_ICON_USERS);
         metric_card(ui, "بدهی تأمین‌کنندگان", d.payable, "تومان · مانده باز", CUI_ICON_WALLET);
         metric_card(ui, "ارزش موجودی", d.inventory_value, "تومان · تمام انبارها", CUI_ICON_BOX);
     }
-    cui_box(ui, .dir = compact ? CUI_GRID : CUI_ROW, .columns = 2,
+    cui_box(ui, .dir = CUI_GRID, .columns = 4,
+            .min_column_width = zpx(260),
             .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "جزئیات فروش", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.net-sales", HL_ENT_NONE, 0, "dashboard");
         if (cui_button(ui, "جزئیات طلب‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.receivables", HL_ENT_NONE, 0, "dashboard");
@@ -1003,7 +1100,7 @@ static void dashboard(cui_ctx *ui) {
         if (cui_button(ui, "جزئیات موجودی", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.stock-value", HL_ENT_NONE, 0, "dashboard");
     }
     cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 20, .gap = 8,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = hl_card_pad(resp_bp(ui)), .gap = 8,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "روند خرید و فروش", 15, C_TEXT, 1);
@@ -1022,9 +1119,9 @@ static void dashboard(cui_ctx *ui) {
                 cp.buys[i] = ch.purchases[i] > 0 ? (float)ch.purchases[i] / (float)mx * 0.92f : 0;
                 snprintf(cp.labels[i], sizeof cp.labels[i], "%s", ch.labels[i]);
             }
-            cui_canvas(ui, "chart", CUI_FILL, CUI_PX(190), chart_paint, &cp, sizeof cp);
+            cui_canvas(ui, "chart", CUI_FILL, CUI_PX(bp_small(ui) ? 150 : 190), chart_paint, &cp, sizeof cp);
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 20, .gap = 12,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = hl_card_pad(resp_bp(ui)), .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "عملیات سریع", 15, C_TEXT, 1);
@@ -1035,13 +1132,13 @@ static void dashboard(cui_ctx *ui) {
         }
     }
     cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 20, .gap = 8,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = hl_card_pad(resp_bp(ui)), .gap = 8,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "آخرین اسناد", 15, C_TEXT, 1);
             table_view(ui, route_by_id("sales"), 0);
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 20, .gap = 14,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = hl_card_pad(resp_bp(ui)), .gap = 14,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "نیازمند توجه", 15, C_TEXT, 1);
@@ -1086,16 +1183,18 @@ static void cell_text(cui_ctx *ui, const char *s, int header) {
         cui_color bg = C_SOFT, fg = C_ACCENT;
         if (!strcmp(s, "کمبود") || !strcmp(s, "پیش‌نویس")) { bg = CUI_RGB(0xf7ecd4); fg = C_WARN; }
         if (!strcmp(s, "ناموجود") || !strcmp(s, "باطل")) { bg = CUI_RGB(0xf6e3e3); fg = C_DANGER; }
-        cui_box(ui, .pad_x = 10, .pad_y = 3, .bg = bg, .radius = 8) {
-            cui_text(ui, s, .size = 12, .color = fg, .font = CUI_FONT_MEDIUM,
-                     .nowrap = true, .direction = CUI_DIRECTION_RTL);
+        cui_row(ui, .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .pad_x = 10, .pad_y = 3, .bg = bg, .radius = 8) {
+                cui_text(ui, s, .size = 12, .color = fg, .font = CUI_FONT_MEDIUM,
+                         .nowrap = true, .direction = CUI_DIRECTION_RTL);
+            }
         }
         return;
     }
     cui_text(ui, s, .size = header ? 12 : P_.table_font_size,
              .color = header ? C_MUTED : C_TEXT,
              .font = header ? CUI_FONT_BODY : CUI_FONT_BODY,
-             .align = CUI_TEXT_RIGHT, .nowrap = P_.scale < 150,
+             .align = CUI_TEXT_RIGHT,
              .direction = CUI_DIRECTION_RTL);
 }
 static int cell_cmp(const char *a, const char *b) {
@@ -1191,15 +1290,25 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         }
     }
     if (with_toolbar) {
-        cui_box(ui, .dir = compact_layout(ui) ? CUI_COLUMN : CUI_ROW,
-                .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+        cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW, .wrap = true,
+                .width = CUI_FILL, .gap = 12,
+                .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             rtl_input(ui, "table-filter", A.filter, sizeof A.filter,
-                      "جست‌وجو در فهرست…", CUI_PX(300), 40, 1, 0, 1);
-            cui_spacer(ui);
-            if (statuses)
+                      "جست‌وجو در فهرست…",
+                      bp_small(ui) ? CUI_FILL : CUI_PX(280), 40, 1, 0, 1);
+            if (!bp_stacked(ui)) cui_spacer(ui);
+            if (bp_small(ui))
+                cui_box_begin(ui, &(cui_box){._ = 0, .dir = CUI_ROW,
+                    .wrap = true, .width = CUI_FILL, .gap = 10,
+                    .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL});
+            if (statuses) {
+                float sel_w = zpx_min(170, 150);
+                float vw2 = cui_viewport_size(ui).x;
+                if (vw2 > 0 && sel_w > vw2 * 0.45f) sel_w = vw2 * 0.45f;
                 cui_select(ui, "table-status", statuses, nstatuses, &A.status_idx,
-                           .width = CUI_PX(160));
+                           .width = CUI_PX(sel_w));
+            }
             if (!strcmp(route->id, "cash") &&
                 cui_button(ui, "انتقال وجه", .variant = CUI_BUTTON_OUTLINE))
                 dispatch_action("cash.transfer", HL_ENT_NONE, 0, "cash");
@@ -1227,13 +1336,21 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 } else set_status_ok("خطا در ساخت خروجی CSV.");
                 free(out.cells);
             }
+            if (bp_small(ui)) cui_box_end(ui);
         }
     }
     int is_doc_list = !strcmp(route->id, "sales") || !strcmp(route->id, "purchases") ||
                       !strcmp(route->id, "returns") || !strcmp(route->id, "payments");
     int is_master = !strcmp(route->id, "contacts") || !strcmp(route->id, "products");
-    float action_w = zpx_min(is_doc_list ? 300 : is_master ? 300 : 170,
-                             is_doc_list || is_master ? 230 : 150);
+    HlBreakpoint bp = resp_bp(ui);
+    int hidden_cols = cols - hl_visible_col_count(route->id, cols, bp);
+    if (with_toolbar && hidden_cols > 0)
+        text_r(ui, "در این اندازه برخی ستون‌ها پنهان‌اند؛ «جزئیات» و خروجی CSV همه ستون‌ها را دارند.",
+               11, C_MUTED, 0);
+    float action_eff = is_doc_list || is_master ? 300 : 170;
+    if (bp == HL_BP_MEDIUM) action_eff *= 0.85f;
+    if (bp == HL_BP_COMPACT) action_eff *= 0.75f;
+    float action_w = zpx_min(action_eff, 150);
     {
         float vw = cui_viewport_size(ui).x;
         if (vw > 0 && action_w > vw * 0.42f) action_w = vw * 0.42f;
@@ -1243,6 +1360,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
             .direction = CUI_DIRECTION_RTL) {
         for (int c = 0; c < cols; c++) {
+            if (!hl_col_visible(route->id, c, cols, bp)) continue;
             cui_push_id_int(ui, c);
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 if (with_toolbar) {
@@ -1258,7 +1376,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             }
             cui_pop_id(ui);
         }
-        cui_box(ui, .width = CUI_PX(action_w)) { cell_text(ui, "عملیات", 1); }
+        if (bp != HL_BP_SMALL)
+            cui_box(ui, .width = CUI_PX(action_w)) { cell_text(ui, "عملیات", 1); }
     }
     int shown = 0;
     int per_page = P_.density == 1 ? 16 : P_.density == 2 ? 9 : 12;
@@ -1278,17 +1397,25 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         cui_color row_bg = C_SURFACE;
         if (P_.zebra && shown % 2 == 1)
             row_bg = A.dark ? CUI_RGB(0x1f2f36) : CUI_RGB(0xf7faf9);
-        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL,
-                .height = CUI_PX(zpx_min(P_.density == 1 ? 40 : P_.density == 2 ? 56 : 48, 36)),
-                .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER, .bg = row_bg,
+        cui_box(ui, .dir = bp == HL_BP_SMALL ? CUI_COLUMN : CUI_ROW,
+                .width = CUI_FILL,
+                .min_height = zpx_min(P_.density == 1 ? 40 : P_.density == 2 ? 56 : 48, 36),
+                .pad_x = 12, .pad_y = 8, .gap = 8,
+                .align = bp == HL_BP_SMALL ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
+                .bg = row_bg,
                 .border = P_.grid ? 1 : 0, .border_color = C_BORDER,
                 .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .gap = 8,
+                    .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
             for (int c = 0; c < cols; c++) {
+                if (!hl_col_visible(route->id, c, cols, bp)) continue;
                 cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                     cell_text(ui, t.cells[r * t.cols + c], 0);
                 }
             }
-            cui_box(ui, .width = CUI_PX(action_w), .dir = CUI_ROW, .gap = 4,
+            }
+            cui_box(ui, .width = bp == HL_BP_SMALL ? CUI_FILL : CUI_PX(action_w),
+                    .dir = CUI_ROW, .wrap = true, .gap = 4,
                     .direction = CUI_DIRECTION_RTL) {
                 /* Typed payload: resolve this row's stable entity id;
                  * dispatch by route.action, never caption/index. */
@@ -1367,8 +1494,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     }
     if (nf == 0) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
     if (with_toolbar) {
-        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                .direction = CUI_DIRECTION_RTL) {
+        cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
             char buf[160];
             char n1[32], n2[32], n3[32], n4[32];
             hl_format_money(n1, sizeof n1, shown);
@@ -1572,11 +1699,11 @@ static void export_invoice_pdf_ui(void) {
     } else set_status_err();
 }
 static void pdf_controls(cui_ctx *ui) {
-    cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
-            .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "اندازه صفحه", 12, C_MUTED, 0);
         static const char *sizes[] = {"A4", "A5", "حرارتی ۸۰"};
-        cui_segmented(ui, "pdf-page-size", sizes, 3, &A.pdf_page);
+        choice_control(ui, "pdf-page-size", sizes, 3, &A.pdf_page);
         cui_spacer(ui);
         if (cui_button(ui, "خروجی PDF", .variant = CUI_BUTTON_PRIMARY,
                        .icon = CUI_ICON_DOWNLOAD))
@@ -1829,11 +1956,14 @@ static void picker_view(cui_ctx *ui) {
     const char *title = A.picker_kind == 1 ? "انتخاب شخص" :
                         A.picker_kind == 2 ? "انتخاب کالا" :
                         A.picker_kind == 3 ? "انتخاب انبار" : "انتخاب حساب نقدی";
-    cui_dialog(ui, title, &open, .width = 520) {
+    cui_dialog(ui, title, &open, .width = dialog_w(ui, 520)) {
         rtl_input(ui, "picker-search", A.picker_search, sizeof A.picker_search,
                   "جست‌وجو…", CUI_FILL, 40, 1, 0, 1);
         char q[160]; hl_normalize_fa(A.picker_search, q, sizeof q);
-        cui_scroll(ui, .id = "picker-list", .width = CUI_FILL, .height = CUI_PX(320), .gap = 4) {
+        float vh = cui_viewport_size(ui).y;
+        float list_h = vh > 0 && vh * 0.45f < 320 ? vh * 0.45f : 320;
+        if (list_h < 150) list_h = 150;
+        cui_scroll(ui, .id = "picker-list", .width = CUI_FILL, .height = CUI_PX(list_h), .gap = 4) {
             if (A.picker_kind == 2) {
                 hl_product_info prods[64]; int n = 0;
                 hl_list_products(A.db, prods, 64, &n);
@@ -1905,11 +2035,14 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
     form_init(route->id);
     const FormDef *f = form_def(route->id);
     if (!f) { text_r(ui, "فرمی برای این صفحه تعریف نشده است.", 13, C_MUTED, 0); return; }
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+    cui_box(ui, .dir = bp_stacked(ui) ? CUI_COLUMN : CUI_ROW,
+            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         card_begin(ui, "form-main");
         text_r(ui, "اطلاعات اصلی", 15, C_TEXT, 1);
-        cui_box(ui, .dir = CUI_GRID, .columns = 2, .width = CUI_FILL, .gap = 14,
-                .direction = CUI_DIRECTION_RTL) {
+        /* Fields: 2 columns, single column on small. */
+        cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                .min_column_width = zpx(bp_small(ui) ? 600 : 260),
+                .width = CUI_FILL, .gap = 14, .direction = CUI_DIRECTION_RTL) {
             for (int i = 0; i < f->n; i++) {
                 cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
                     text_r(ui, f->label[i], 12, C_MUTED, 0);
@@ -1939,7 +2072,9 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
             cui_button(ui, "ظاهر برنامه (تم، رنگ، فونت…)", .variant = CUI_BUTTON_OUTLINE))
             go("appearance");
         card_end(ui);
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(320), .pad = 20, .gap = 12,
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = bp_stacked(ui) ? CUI_FILL : CUI_PX(320),
+                .pad = hl_card_pad(resp_bp(ui)), .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "راهنما", 15, C_TEXT, 1);
@@ -2122,8 +2257,9 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                13, C_ACCENT, 0);
     }
     card_begin(ui, "inv-head");
-    cui_box(ui, .dir = CUI_GRID, .columns = 2, .width = CUI_FILL, .gap = 14,
-            .direction = CUI_DIRECTION_RTL) {
+    cui_box(ui, .dir = CUI_GRID, .columns = 2,
+            .min_column_width = zpx(bp_small(ui) ? 600 : 260),
+            .width = CUI_FILL, .gap = 14, .direction = CUI_DIRECTION_RTL) {
         cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
             field_box(ui, is_purchase ? "تأمین‌کننده" : "مشتری", "inv-contact", A.inv_contact, sizeof A.inv_contact);
             if (cui_button(ui, "انتخاب شخص…", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
@@ -2159,6 +2295,7 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             }
         }
     }
+    if (!bp_stacked(ui))
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10, .gap = 8,
             .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
             .direction = CUI_DIRECTION_RTL) {
@@ -2170,8 +2307,59 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
         int idx = nprods ? A.lines[i].product_index % nprods : 0;
         /* Per-line scope: product-name and حذف ردیف labels repeat per row. */
         cui_push_id_int(ui, i);
-        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(56),
-                .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+        if (bp_stacked(ui)) {
+            /* Stacked line: product/remove, qty+price, stock+total. */
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                    .pad_x = 12, .pad_y = 10, .gap = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                        .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+                    if (cui_button(ui, nprods ? prods[idx].name : "انتخاب کالا…",
+                                   .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
+                        A.picker_kind = 2; A.picker_target = 100 + i;
+                        A.picker_search[0] = 0;
+                    }
+                    cui_spacer(ui);
+                    if (A.line_count > 1 &&
+                        cui_button(ui, "حذف ردیف", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        hl_editor_line_remove(A.lines, &A.line_count, i);
+                }
+                cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                        .min_column_width = zpx(150),
+                        .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
+                    cui_column(ui, .gap = 4, .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, "تعداد", 11, C_MUTED, 0);
+                        char id[32]; snprintf(id, sizeof id, "qty-%d", i);
+                        rtl_input(ui, id, A.lines[i].qty, sizeof A.lines[i].qty, "", CUI_FILL, 40, 0, 0, 0);
+                    }
+                    cui_column(ui, .gap = 4, .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, "قیمت واحد (تومان)", 11, C_MUTED, 0);
+                        char id[32]; snprintf(id, sizeof id, "price-%d", i);
+                        rtl_input(ui, id, A.lines[i].price, sizeof A.lines[i].price, "", CUI_FILL, 40, 0, 0, 0);
+                    }
+                }
+                cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                        .direction = CUI_DIRECTION_RTL) {
+                    char buf[128], line[220];
+                    hl_format_qty(buf, sizeof buf, nprods ? prods[idx].stock_milli : 0);
+                    snprintf(line, sizeof line, "موجودی: %s", buf);
+                    text_r(ui, line, 12, C_MUTED, 0);
+                    cui_spacer(ui);
+                    hl_money q = 0, p = 0, lt = 0;
+                    hl_parse_money(A.lines[i].qty, &q);
+                    hl_parse_money(A.lines[i].price, &p);
+                    hl_mul_qty_price(q * 1000, p, &lt);
+                    hl_format_money(buf, sizeof buf, lt);
+                    snprintf(line, sizeof line, "جمع: %s تومان", buf);
+                    text_r(ui, line, 13, C_TEXT, 1);
+                }
+            }
+            cui_separator(ui);
+            cui_pop_id(ui);
+            continue;
+        }
+        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .min_height = 56,
+                .pad_x = 12, .pad_y = 8, .gap = 8, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 if (cui_button(ui, nprods ? prods[idx].name : "انتخاب کالا…",
@@ -2215,16 +2403,20 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
     hl_parse_money(A.tax_pct, &tax_pct);
     hl_money net = sub - discount;
     hl_money tax = net * tax_pct / 100;
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(2), .pad = 20, .gap = 12,
+    cui_box(ui, .dir = bp_stacked(ui) ? CUI_COLUMN : CUI_ROW,
+            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = bp_stacked(ui) ? CUI_FILL : CUI_GROW(2),
+                .pad = hl_card_pad(resp_bp(ui)), .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             int is_quote = !strcmp(route->id, "quotation");
             text_r(ui, is_quote ? "اعتبار و توضیحات" : "تسویه و توضیحات", 15, C_TEXT, 1);
             if (is_quote)
                 text_r(ui, "پیش‌فاکتور اثر مالی یا انبار ندارد و قابل تسویه نیست.", 12, C_MUTED, 0);
-            cui_box(ui, .dir = CUI_GRID, .columns = 2, .width = CUI_FILL, .gap = 14,
-                    .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                    .min_column_width = zpx(bp_small(ui) ? 600 : 240),
+                    .width = CUI_FILL, .gap = 14, .direction = CUI_DIRECTION_RTL) {
               if (is_quote) {
                 field_box(ui, "اعتبار تا", "inv-due", A.inv_due, sizeof A.inv_due);
               } else {
@@ -2245,7 +2437,9 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                           "", CUI_FILL, 64, 1, 0, 0);
             }
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 20, .gap = 12,
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = bp_stacked(ui) ? CUI_FILL : CUI_GROW(1),
+                .pad = hl_card_pad(resp_bp(ui)), .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "خلاصه مبلغ", 15, C_TEXT, 1);
@@ -2277,25 +2471,34 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
 
 
 /* --- scoped contact dossier + document detail --- */
-static void render_grid(cui_ctx *ui, hl_table *t, const char *const *heads, int nheads) {
+static void render_grid(cui_ctx *ui, hl_table *t, const char *const *heads,
+                        int nheads, const char *key) {
+    HlBreakpoint bp = resp_bp(ui);
+    if (nheads - hl_visible_col_count(key, nheads, bp) > 0)
+        text_r(ui, "در این اندازه برخی ستون‌ها پنهان‌اند.", 11, C_MUTED, 0);
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
             .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
             .direction = CUI_DIRECTION_RTL) {
-        for (int c = 0; c < nheads; c++)
+        for (int c = 0; c < nheads; c++) {
+            if (!hl_col_visible(key, c, nheads, bp)) continue;
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 cell_text(ui, heads[c], 1);
             }
+        }
     }
     for (int r = 0; r < t->rows; r++) {
-        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(44),
-                .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL,
+                .min_height = 44, .pad_x = 12, .pad_y = 8, .gap = 8,
+                .align = CUI_ALIGN_CENTER,
                 .bg = P_.zebra && r % 2 ? (A.dark ? CUI_RGB(0x1f2f36) : CUI_RGB(0xf7faf9))
                                         : C_SURFACE,
                 .direction = CUI_DIRECTION_RTL) {
-            for (int c = 0; c < t->cols && c < nheads; c++)
+            for (int c = 0; c < t->cols && c < nheads; c++) {
+                if (!hl_col_visible(key, c, nheads, bp)) continue;
                 cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                     cell_text(ui, t->cells[r * t->cols + c], 0);
                 }
+            }
         }
         cui_separator(ui);
     }
@@ -2315,7 +2518,7 @@ static void contact_view(cui_ctx *ui) {
     hl_format_money(bal_s, sizeof bal_s, bal);
     snprintf(line, sizeof line, "%s — مانده حساب: %s تومان", name, bal_s);
     text_r(ui, line, 16, C_TEXT, 1);
-    cui_row(ui, .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE))
             dispatch_action("contact.new-sale", HL_ENT_CONTACT, cid, "contact");
         if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE))
@@ -2336,7 +2539,7 @@ static void contact_view(cui_ctx *ui) {
         {"گردش حساب","contact.ledger-tab"},{"فاکتورها","contact.invoices-tab"},
         {"دریافت/پرداخت","contact.payments-tab"},{"مرجوعی‌ها","contact.returns-tab"},
         {"اطلاعات","contact.info-tab"}};
-    cui_row(ui, .width = CUI_FILL, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         for (int i = 0; i < 5; i++) {
             cui_push_id_int(ui, i);
             if (cui_button(ui, TABS[i].label,
@@ -2358,20 +2561,30 @@ static void contact_view(cui_ctx *ui) {
             cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
                     .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
                     .direction = CUI_DIRECTION_RTL) {
-                for (int c = 0; c < 6; c++)
+                for (int c = 0; c < 6; c++) {
+                    if (!hl_col_visible("contact", c, 6, resp_bp(ui))) continue;
                     cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
                         cell_text(ui, heads[c], 1);
-                cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
+                }
+                if (!bp_small(ui))
+                    cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
             }
             for (int r = 0; r < t.rows; r++) {
                 cui_push_id_int(ui, r);
-                cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(44),
-                        .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+                cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
+                        .width = CUI_FILL, .min_height = 44,
+                        .pad_x = 12, .pad_y = 8, .gap = 8,
+                        .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
                         .direction = CUI_DIRECTION_RTL) {
-                    for (int c = 0; c < 6 && c < t.cols; c++)
+                    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .gap = 8,
+                            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+                    for (int c = 0; c < 6 && c < t.cols; c++) {
+                        if (!hl_col_visible("contact", c, 6, resp_bp(ui))) continue;
                         cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
                             cell_text(ui, t.cells[r * t.cols + c], 0);
-                    cui_box(ui, .width = CUI_PX(90)) {
+                    }
+                    }
+                    cui_box(ui, .width = bp_small(ui) ? CUI_FILL : CUI_PX(90)) {
                         int64_t did = 0;
                         hl_find_document_by_number(A.db, t.cells[r * t.cols + 1], &did, NULL);
                         cui_push_disabled(ui, did == 0);
@@ -2393,20 +2606,30 @@ static void contact_view(cui_ctx *ui) {
             cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
                     .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
                     .direction = CUI_DIRECTION_RTL) {
-                for (int c = 0; c < 5; c++)
+                for (int c = 0; c < 5; c++) {
+                    if (!hl_col_visible("contact-docs", c, 5, resp_bp(ui))) continue;
                     cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
                         cell_text(ui, heads[c], 1);
-                cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
+                }
+                if (!bp_small(ui))
+                    cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
             }
             for (int r = 0; r < t.rows; r++) {
                 cui_push_id_int(ui, r);
-                cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(44),
-                        .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+                cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
+                        .width = CUI_FILL, .min_height = 44,
+                        .pad_x = 12, .pad_y = 8, .gap = 8,
+                        .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
                         .direction = CUI_DIRECTION_RTL) {
-                    for (int c = 0; c < 5 && c < t.cols; c++)
+                    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .gap = 8,
+                            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+                    for (int c = 0; c < 5 && c < t.cols; c++) {
+                        if (!hl_col_visible("contact-docs", c, 5, resp_bp(ui))) continue;
                         cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
                             cell_text(ui, t.cells[r * t.cols + c], 0);
-                    cui_box(ui, .width = CUI_PX(90)) {
+                    }
+                    }
+                    cui_box(ui, .width = bp_small(ui) ? CUI_FILL : CUI_PX(90)) {
                         int64_t did = 0;
                         hl_find_document_by_number(A.db, t.cells[r * t.cols], &did, NULL);
                         if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
@@ -2430,7 +2653,7 @@ static void journal_detail_view(cui_ctx *ui) {
     hl_table t;
     if (A.sel_journal_id && hl_journal_lines_table(A.db, A.sel_journal_id, &t) == HL_OK) {
         static const char *heads[6] = {"کد حساب","حساب","بدهکار","بستانکار","شخص","حساب نقدی"};
-        render_grid(ui, &t, heads, 6);
+        render_grid(ui, &t, heads, 6, "journal-detail");
         hl_table_free(&t);
     } else text_r(ui, "سندی انتخاب نشده است.", 13, C_MUTED, 0);
     if (cui_button(ui, "بازگشت به اسناد حسابداری", .variant = CUI_BUTTON_OUTLINE))
@@ -2463,7 +2686,7 @@ static void detail_view(cui_ctx *ui) {
              total, paid, rem);
     text_r(ui, line, 13, C_MUTED, 0);
     if (info.note[0]) text_r(ui, info.note, 13, C_MUTED, 0);
-    cui_row(ui, .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "اصلاح سند", .variant = CUI_BUTTON_OUTLINE))
             dispatch_action("invoice-view.correct", HL_ENT_DOCUMENT, doc_id, "invoice-view");
         if (cui_button(ui, "تکثیر به پیش‌نویس", .variant = CUI_BUTTON_OUTLINE))
@@ -2494,7 +2717,7 @@ static void detail_view(cui_ctx *ui) {
     hl_table t;
     if (hl_document_lines_table(A.db, doc_id, &t) == HL_OK) {
         static const char *heads[4] = {"کالا","تعداد","قیمت واحد","جمع"};
-        render_grid(ui, &t, heads, 4);
+        render_grid(ui, &t, heads, 4, "doc-lines");
         hl_table_free(&t);
     }
     card_end(ui);
@@ -2553,25 +2776,23 @@ static void appearance_view(cui_ctx *ui) {
     text_r(ui, "پیش‌نمایش زنده: تغییرات بلافاصله روی رابط اعمال می‌شوند؛ «اعمال» آن‌ها را ذخیره می‌کند.",
            13, C_MUTED, 0);
     static const char *themes[3] = {"روشن", "تیره", "سیستم"};
-    cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+    cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true, .align = CUI_ALIGN_CENTER,
             .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "تم", 13, C_TEXT, 1);
-        cui_segmented(ui, "ap-theme", themes, 3, &A.prefs_draft.theme_mode);
-        cui_spacer(ui);
+        choice_control(ui, "ap-theme", themes, 3, &A.prefs_draft.theme_mode);
         static const char *accents[6] = {"فیروزه‌ای", "آبی", "بنفش",
                                          "صورتی", "نارنجی", "سبز تیره"};
         text_r(ui, "رنگ تأکیدی", 13, C_TEXT, 1);
-        cui_segmented(ui, "ap-accent", accents, 6, &A.prefs_draft.accent);
+choice_control(ui, "ap-accent", accents, 6, &A.prefs_draft.accent);
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+    cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true, .align = CUI_ALIGN_CENTER,
             .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "رنگ سفارشی #RRGGBB (خالی = پیش‌فرض)", 12, C_MUTED, 0);
         rtl_input(ui, "ap-hex", A.accent_hex_input, sizeof A.accent_hex_input,
                   "#087f70", CUI_PX(160), 40, 0, 0, 0);
-        cui_spacer(ui);
         static const char *densities[3] = {"معمولی", "فشرده", "راحت"};
         text_r(ui, "تراکم", 13, C_TEXT, 1);
-        cui_segmented(ui, "ap-density", densities, 3, &A.prefs_draft.density);
+        choice_control(ui, "ap-density", densities, 3, &A.prefs_draft.density);
     }
     /* Zoom (بزرگ‌نمایی): explicit 50-200% control. Draft value drives
      * the live preview; Apply persists, Cancel discards, Reset
@@ -2581,17 +2802,16 @@ static void appearance_view(cui_ctx *ui) {
             .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
             .border = 1, .border_color = C_BORDER, .radius = P_.radius,
             .direction = CUI_DIRECTION_RTL) {
-        cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+        cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "بزرگ‌نمایی (Zoom)", 14, C_TEXT, 1);
             char pct[32], pct_label[64];
             hl_format_money(pct, sizeof pct, A.prefs_draft.scale);
             snprintf(pct_label, sizeof pct_label, "%s٪", pct);
             text_r(ui, pct_label, 14, C_ACCENT, 1);
-            cui_spacer(ui);
-            text_r(ui, "میان‌بر: Ctrl+Plus / Ctrl+Minus / Ctrl+0", 11, C_MUTED, 0);
+                text_r(ui, "میان‌بر: Ctrl+Plus / Ctrl+Minus / Ctrl+0", 11, C_MUTED, 0);
         }
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .align = CUI_ALIGN_CENTER,
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             cui_push_id(ui, "appearance-zoom-plus");
             if (cui_button(ui, "+", .variant = CUI_BUTTON_OUTLINE))
@@ -2608,7 +2828,7 @@ static void appearance_view(cui_ctx *ui) {
                 A.prefs_draft.scale = hl_zoom_step(A.prefs_draft.scale, -1);
             cui_pop_id(ui);
         }
-        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER,
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             for (int i = 0; i < HL_ZOOM_PRESET_COUNT; i++) {
                 int preset = HL_ZOOM_PRESETS[i];
@@ -2634,8 +2854,9 @@ static void appearance_view(cui_ctx *ui) {
         {"عرض نوار کناری", &A.prefs_draft.sidebar_width, 180, 320},
         {"حرکت ٪ (۰ = کاهش‌یافته)", &A.prefs_draft.motion, 0, 150},
     };
-    cui_box(ui, .dir = CUI_GRID, .columns = 2, .width = CUI_FILL, .gap = 14,
-            .direction = CUI_DIRECTION_RTL) {
+    cui_box(ui, .dir = CUI_GRID, .columns = 2,
+            .min_column_width = zpx(300),
+            .width = CUI_FILL, .gap = 14, .direction = CUI_DIRECTION_RTL) {
         for (size_t i = 0; i < sizeof sliders / sizeof sliders[0]; i++) {
             float v = (float)*sliders[i].v;
             cui_push_id_int(ui, (int)i);
@@ -2650,22 +2871,21 @@ static void appearance_view(cui_ctx *ui) {
     }
     bool zebra = A.prefs_draft.zebra, grid = A.prefs_draft.grid;
     bool contrast = A.prefs_draft.contrast, collapsed = A.prefs_draft.sidebar_collapsed;
-    cui_row(ui, .width = CUI_FILL, .gap = 20, .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 20, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_switch(ui, "ردیف‌های راه‌راه", &zebra)) A.prefs_draft.zebra = zebra;
         if (cui_switch(ui, "خطوط جدول", &grid)) A.prefs_draft.grid = grid;
         if (cui_switch(ui, "کنتراست بالا", &contrast)) A.prefs_draft.contrast = contrast;
         if (cui_switch(ui, "نوار کناری جمع‌شده", &collapsed))
             A.prefs_draft.sidebar_collapsed = collapsed;
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+    cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true, .align = CUI_ALIGN_CENTER,
             .direction = CUI_DIRECTION_RTL) {
         static const char *digits[2] = {"اعداد فارسی", "اعداد لاتین"};
         text_r(ui, "نمایش اعداد", 13, C_TEXT, 1);
-        cui_segmented(ui, "ap-digits", digits, 2, &A.prefs_draft.digits);
-        cui_spacer(ui);
+        choice_control(ui, "ap-digits", digits, 2, &A.prefs_draft.digits);
         static const char *langs[2] = {"فارسی (راست‌چین)", "English (نام برند/جهت)"};
         text_r(ui, "زبان", 13, C_TEXT, 1);
-        cui_segmented(ui, "ap-lang", langs, 2, &A.prefs_draft.language);
+        choice_control(ui, "ap-lang", langs, 2, &A.prefs_draft.language);
     }
     if (A.prefs_draft.digits == 1)
         text_r(ui, "توجه: قالب اعداد هسته فارسی است؛ گزینه لاتین در این نسخه فقط ذخیره می‌شود.",
@@ -2677,7 +2897,7 @@ static void appearance_view(cui_ctx *ui) {
         text_r(ui, "متن نمونه با فونت وزیرمتن و حروف چسبیده فارسی.", P_.font_size, C_MUTED, 0);
         if (cui_button(ui, "دکمه نمونه", .variant = CUI_BUTTON_PRIMARY)) {}
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "اعمال", .variant = CUI_BUTTON_PRIMARY))
             appearance_apply(ui);
         if (cui_button(ui, "ذخیره و بستن", .variant = CUI_BUTTON_OUTLINE)) {
@@ -2703,11 +2923,11 @@ static void appearance_view(cui_ctx *ui) {
         }
     }
     cui_separator(ui);
-    cui_row(ui, .width = CUI_FILL, .gap = 10, .align = CUI_ALIGN_CENTER,
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .align = CUI_ALIGN_CENTER,
             .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "فایل تم (JSON)", 12, C_MUTED, 0);
         rtl_input(ui, "ap-theme-path", A.theme_path, sizeof A.theme_path,
-                  "helium-theme.json", CUI_PX(280), 40, 0, 0, 0);
+                  "helium-theme.json", bp_small(ui) ? CUI_FILL : CUI_PX(280), 40, 0, 0, 0);
         if (cui_button(ui, "خروجی تم", .variant = CUI_BUTTON_OUTLINE)) {
             if (appearance_apply(ui)) {
                 if (hl_theme_export(A.db, A.theme_path) == HL_OK)
@@ -2733,11 +2953,12 @@ static void reports_view(cui_ctx *ui) {
     static const char *ids[] = {"report-contacts","report-sales","report-stock",
         "report-profit","report-balance","report-trial","report-ledger",
         "report-cash","report-returns",NULL};
-    cui_box(ui, .dir = CUI_GRID, .columns = 3, .width = CUI_FILL, .gap = 16,
-            .direction = CUI_DIRECTION_RTL) {
+    cui_box(ui, .dir = CUI_GRID, .columns = 3,
+            .min_column_width = zpx(240),
+            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         for (int i = 0; ids[i]; i++) {
             const HlRoute *r = route_by_id(ids[i]);
-            cui_box(ui, .dir = CUI_COLUMN, .pad = 20, .gap = 10, .bg = C_SURFACE,
+            cui_box(ui, .dir = CUI_COLUMN, .pad = hl_card_pad(resp_bp(ui)), .gap = 10, .bg = C_SURFACE,
                     .border = 1, .border_color = C_BORDER, .radius = 12,
                     .direction = CUI_DIRECTION_RTL) {
                 cui_icon(ui, CUI_ICON_CHART_BAR, 22, C_ACCENT);
@@ -2773,7 +2994,7 @@ static void print_view(cui_ctx *ui) {
     hl_table lt;
     if (doc_id && hl_document_lines_table(A.db, doc_id, &lt) == HL_OK) {
         static const char *heads[4] = {"کالا","تعداد","قیمت واحد","جمع"};
-        render_grid(ui, &lt, heads, 4);
+        render_grid(ui, &lt, heads, 4, "doc-lines");
         hl_table_free(&lt);
     }
     cui_separator(ui);
@@ -3210,18 +3431,27 @@ static void frame(cui_ctx *ui) {
             if (!unauthenticated) header(ui);
             cui_scroll(ui, .id = "content", .width = CUI_FILL, .height = CUI_FILL) {
                 cui_column(ui, .width = CUI_FILL,
-                           .pad = compact_layout(ui) ? 16 : 32, .gap = 16,
+                           .pad = hl_page_pad(resp_bp(ui)), .gap = 16,
                            .direction = CUI_DIRECTION_RTL) {
                     /* title row: title right, actions left (RTL row) */
-                    cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                    cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
+                            .wrap = true, .gap = 10, .width = CUI_FILL,
+                            .align = bp_small(ui) ? CUI_ALIGN_STRETCH
+                                                  : CUI_ALIGN_CENTER,
                             .direction = CUI_DIRECTION_RTL) {
                         cui_column(ui, .gap = 2, .direction = CUI_DIRECTION_RTL) {
-                            cui_text(ui, route->title, .size = 26, .color = C_TEXT,
+                            cui_text(ui, route->title,
+                                     .size = bp_small(ui) ? 22 : 26, .color = C_TEXT,
                                      .font = CUI_FONT_DISPLAY, .align = CUI_TEXT_RIGHT,
                                      .nowrap = true, .direction = CUI_DIRECTION_RTL);
                             text_r(ui, route->sub, 13, C_MUTED, 0);
                         }
-                        cui_spacer(ui);
+                        if (!bp_small(ui)) cui_spacer(ui);
+                        else
+                            cui_box_begin(ui, &(cui_box){._ = 0, .dir = CUI_ROW,
+                                .wrap = true, .width = CUI_FILL, .gap = 10,
+                                .align = CUI_ALIGN_CENTER,
+                                .direction = CUI_DIRECTION_RTL});
                         if (!strcmp(route->kind, "invoice")) {
                             if (cui_button(ui, "ذخیره پیش‌نویس", .variant = CUI_BUTTON_OUTLINE,
                                            .icon = CUI_ICON_SAVE)) {
@@ -3263,6 +3493,7 @@ static void frame(cui_ctx *ui) {
                                 else page_action(route);
                             }
                         }
+                        if (bp_small(ui)) cui_box_end(ui);
                     }
                     if (A.status[0]) {
                         cui_box(ui, .width = CUI_FILL, .pad = 12, .bg = C_SOFT,
@@ -3277,7 +3508,7 @@ static void frame(cui_ctx *ui) {
                         bool open = true;
                         const char *title = A.confirm_kind == 1 ? "ابطال سند" :
                             A.confirm_kind == 2 ? "حذف پیش‌نویس" : "وصول چک";
-                        cui_dialog(ui, title, &open, .width = 440) {
+                        cui_dialog(ui, title, &open, .width = dialog_w(ui, 440)) {
                             text_r(ui, A.confirm_kind == 1
                                 ? "سند قطعی با سند برگشتی باطل می‌شود و حذف فیزیکی نمی‌شود."
                                 : A.confirm_kind == 2
@@ -3299,7 +3530,7 @@ static void frame(cui_ctx *ui) {
                     /* Dirty navigation guard: Stay / Discard / Save draft. */
                     if (A.pending_nav[0]) {
                         bool open = true;
-                        cui_dialog(ui, "تغییرات ذخیره‌نشده", &open, .width = 460) {
+                        cui_dialog(ui, "تغییرات ذخیره‌نشده", &open, .width = dialog_w(ui, 460)) {
                             text_r(ui, "تغییرات این صفحه ذخیره نشده است.", 13, C_TEXT, 0);
                             cui_dialog_footer(ui) {
                                 if (cui_button(ui, "ماندن", .variant = CUI_BUTTON_PRIMARY))
@@ -3340,7 +3571,8 @@ static void frame(cui_ctx *ui) {
                         table_view(ui, route, 1);
                         card_end(ui);
                     }
-                    cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
+                    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                            .direction = CUI_DIRECTION_RTL) {
                         char sample[8] = "";
                         hl_get_setting(A.db, "sample_data", sample, sizeof sample);
                         text_r(ui, sample[0] == '1' ? "داده نمونه — از فایل SQL بارگذاری شده"
@@ -3354,6 +3586,7 @@ static void frame(cui_ctx *ui) {
         }
         if (!unauthenticated) sidebar(ui);
     }
+    if (!unauthenticated) nav_drawer(ui);
 }
 
 static void ensure_parent_dirs(const char *path) {
@@ -3374,7 +3607,7 @@ static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) 
 int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
-    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0;
+    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0;
     int win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
@@ -3385,11 +3618,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             int w = 0, h = 0;
             if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 &&
-                w >= 800 && w <= 3840 && h >= 600 && h <= 2160) {
+                w >= HL_MIN_WINDOW_W && w <= 3840 && h >= HL_MIN_WINDOW_H && h <= 2160) {
                 win_w = w; win_h = h;
             }
         }
         else if (!strcmp(argv[i], "--dark")) A.dark = 1;
+        else if (!strcmp(argv[i], "--nav-open")) A.nav_open = 1;
+        else if (!strcmp(argv[i], "--zoom") && i + 1 < argc)
+            zoom_arg = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--search") && i + 1 < argc) {
             snprintf(A.search, sizeof A.search, "%s", argv[++i]);
             snprintf(A.focus_id, sizeof A.focus_id, "global-search");
@@ -3473,9 +3709,13 @@ int main(int argc, char **argv) {
         }
     }
     prefs_load();
+    if (zoom_arg) { /* dev/screenshot override, not persisted */
+        A.prefs.scale = hl_zoom_clamp(zoom_arg);
+        A.prefs_draft.scale = A.prefs.scale;
+    }
     go(route);
     cui_app_desc desc = {.title = "Helium — هلیوم", .width = win_w, .height = win_h,
-        .min_width = 1024, .min_height = 768,
+        .min_width = HL_MIN_WINDOW_W, .min_height = HL_MIN_WINDOW_H,
         .theme = A.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
         .follow_system_theme = A.prefs.theme_mode == 2,
         .accent = CUI_ACCENT_GREEN, .continuous = shot != NULL, .app_id = "org.helium.Helium"};

@@ -18,6 +18,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 |---|---|---|
 | Sidebar modules, active highlight | implemented | `sidebar()` groups; gallery nav removed |
 | Sidebar collapse + persisted width/collapsed | implemented | `prefs_save()` `ui.sidebar_*`; appearance slider/switch |
+| Responsive breakpoints | implemented, tested | effective width (viewport/zoom): wide >=1280, medium >=1024, compact >=760 icons-only, small <760 drawer nav + stacked header/forms/invoice lines; min window 720x520; table column priority (3/4/5/all) with hidden-column note, details/CSV complete; `src/ui/responsive.h`, `tests/test_responsive.c`, screenshot matrix `screenshots/resp-*.png` (local) |
 | Breadcrumbs | partial | text only, not clickable parents |
 | route.action dispatch | implemented, tested | registry `src/ui/action_dispatch.h`, typed payload, unknown = assertion; `tests/test_actions.c` two-record oracles |
 | Dirty guard / destructive confirm | implemented | Stay/Discard/Save-draft dialog; confirm Cancel default, Esc cancels |

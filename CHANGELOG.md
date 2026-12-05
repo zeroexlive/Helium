@@ -1,6 +1,24 @@
 # Changelog
 
 ## Unreleased
+- Fully responsive layout (`src/ui/responsive.h`, tested by
+  `tests/test_responsive.c`): breakpoints from effective width
+  (viewport/zoom) — wide >=1280, medium >=1024, compact >=760,
+  small <760; minimum window lowered 1024x768 -> 720x520. Small:
+  hamburger navigation drawer (all routes, labels), stacked header
+  with full-width search, stacked title/actions, single-column
+  forms, stacked invoice lines, tables show 3 priority columns with
+  an explicit hidden-columns note (details/CSV keep all columns)
+  and row actions wrap under each row. Compact: icons-only sidebar,
+  stacked panels, 4 columns. Medium: narrowed sidebar, 5 columns.
+  Auto-fit metric/detail/report/appearance grids, wrapping
+  toolbars/pagination/action rows, choice chips instead of
+  truncating segmented controls when stacked, dialogs/pickers fit
+  the viewport. Screenshot matrix local only: dashboard/sales/
+  sale-edit/contacts/appearance/setup/login at 1920x1080, 1440x900,
+  1024x768, 800x600, 720x520, 1024x768 at 200% zoom, drawer and
+  picker at 720x520, all 54 routes at 720x520. ctest 6/6 GUI,
+  core-only and ASan/UBSan.
 - Zoom (بزرگ‌نمایی) in Appearance: explicit 50-200% control replacing
   the old 80-140% "مقیاس رابط" slider — slider (step 5), +/- steppers
   (step 10), preset chips 75/100/125/150/175/200%, Persian % label,

@@ -72,6 +72,20 @@ this repository. At runtime fonts are searched in `$HELIUM_FONT_DIR`,
 `./assets/fonts`, the installed share dir, and system font dirs; Noto
 Sans/Kufi Arabic is only a fallback if Vazirmatn is missing.
 
+Responsive layout: breakpoints derive from effective width
+(viewport / zoom) — wide >=1280, medium >=1024, compact >=760,
+small <760 (so 1024px at 200% zoom uses the small layout). Minimum
+window is 720x520. Small: navigation becomes a hamburger drawer,
+header stacks with full-width search, forms/invoice lines stack,
+tables show the 3 highest-priority columns (explicitly noted;
+details and CSV export carry all columns) with row actions under
+each row. Compact: icons-only sidebar, stacked panels, 4 table
+columns. Medium: narrowed sidebar, 5 columns. Metric/report/
+appearance grids auto-fit; toolbars, action rows and dialogs wrap
+or fit the viewport. Verified by screenshots at 1920x1080,
+1440x900, 1024x768, 800x600, 720x520 and 1024x768 at 200% zoom,
+plus every route at 720x520 (`screenshots/resp-*.png`, local only).
+
 Invoice PDF export (print-preview / invoice-detail screens, or
 `--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]`) renders
 A4/A5/80mm-thermal invoices with embedded subset Vazirmatn via
