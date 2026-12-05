@@ -10,6 +10,14 @@
 #include <stdint.h>
 #include <string.h>
 
+/* Helpers below are used by main.c and some tests, but not every
+ * translation unit that includes this header. */
+#if defined(__GNUC__) || defined(__clang__)
+#define HL_MAYBE_UNUSED __attribute__((unused))
+#else
+#define HL_MAYBE_UNUSED
+#endif
+
 enum HlEntityKind {
     HL_ENT_NONE = 0, HL_ENT_CONTACT, HL_ENT_PRODUCT, HL_ENT_DOCUMENT,
     HL_ENT_JOURNAL, HL_ENT_CHEQUE, HL_ENT_CASH, HL_ENT_WAREHOUSE,
@@ -290,7 +298,7 @@ static int hl_action_resolve(const char *id, int *handler_out) {
 /* Editor route for correcting/editing a document by its actual kind
  * (HL_DOC_* values from helium.h). NULL = no editor (payment, expense,
  * manual journal, ...): correction must not hardwire sale-edit. */
-static const char *hl_editor_route_for_doc_kind(int kind) {
+static HL_MAYBE_UNUSED const char *hl_editor_route_for_doc_kind(int kind) {
     switch (kind) {
     case 1: return "sale-edit";       /* HL_DOC_SALE */
     case 2: return "purchase-edit";   /* HL_DOC_PURCHASE */
@@ -300,7 +308,7 @@ static const char *hl_editor_route_for_doc_kind(int kind) {
     }
 }
 /* Read-only detail route by actual document kind. */
-static const char *hl_detail_route_for_doc_kind(int kind) {
+static HL_MAYBE_UNUSED const char *hl_detail_route_for_doc_kind(int kind) {
     switch (kind) {
     case 1: case 2: case 3: case 4: case 5: case 6: case 7:
         return "invoice-view";

@@ -26,7 +26,7 @@ typedef struct {
     int dark;
     char search[128];
     char filter[128];
-    char status[256];
+    char status[384];
     int page;
     int pdf_page;       /* HL_PAGE_A4 / HL_PAGE_A5 / HL_PAGE_THERMAL80 */
     /* invoice editor */
@@ -105,7 +105,7 @@ typedef struct {
         char change_cur[160], change_new[160], change_confirm[160];
         char rotate_pw[160];
         int rotate_auth_open;
-        char restore_path[512], restore_dest[512], restore_secret[160];
+        char restore_path[512], restore_dest[640], restore_secret[160];
         char restore_summary[512];
         int restore_ack, restore_inspected;
         char cancel_from[48], restore_origin[48];
@@ -3840,8 +3840,12 @@ static void ob_action(const char *id) {
         struct tm tmv;
         localtime_r(&t, &tmv);
         strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
-        snprintf(A.ob.restore_dest, sizeof A.ob.restore_dest,
-                 "%s/helium-restored-%s.db", dir, stamp);
+        if (snprintf(A.ob.restore_dest, sizeof A.ob.restore_dest,
+                     "%s/helium-restored-%s.db", dir, stamp) >=
+            (int)sizeof A.ob.restore_dest) {
+            ob_error("مسیر مقصد بازیابی بیش از حد طولانی است.");
+            return;
+        }
         A.ob.restore_inspected = 1;
         A.ob.restore_ack = 0;
         ob_go("restore-review");
@@ -4469,7 +4473,7 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
         ob_field(ui, "رمز فایل (اگر رمزگذاری شده)", "restore.secret",
                  A.ob.restore_secret, sizeof A.ob.restore_secret, "", 0, 1, 7);
     } else if (!strcmp(id, "restore-review")) {
-        char summary[900];
+        char summary[1280];
         snprintf(summary, sizeof summary, "%s — محل جدید: %s",
                  A.ob.restore_summary, A.ob.restore_dest);
         ob_readonly(ui, "خلاصه نمونه", summary);

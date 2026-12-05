@@ -730,12 +730,21 @@ static void ensure_parents(const char *path) {
         if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
     }
 }
+/* Unlink path+suffix only when the full name fits; a truncated name
+ * could unlink the wrong file, so overlong paths are skipped. */
+static void unlink_suffix(const char *path, const char *suffix) {
+    char buf[1200];
+    size_t pl = strlen(path), sl = strlen(suffix);
+    if (pl + sl >= sizeof buf) return;
+    memcpy(buf, path, pl);
+    memcpy(buf + pl, suffix, sl + 1);
+    unlink(buf);
+}
 static void unlink_db_files(const char *path) {
-    char buf[1100];
     unlink(path);
-    snprintf(buf, sizeof buf, "%s-wal", path); unlink(buf);
-    snprintf(buf, sizeof buf, "%s-shm", path); unlink(buf);
-    snprintf(buf, sizeof buf, "%s-journal", path); unlink(buf);
+    unlink_suffix(path, "-wal");
+    unlink_suffix(path, "-shm");
+    unlink_suffix(path, "-journal");
 }
 static int temp_sibling(const char *path, char *out, size_t cap) {
     unsigned char raw[8];
@@ -824,9 +833,8 @@ int hl_create_workspace(const char *path, const hl_setup2 *setup) {
     /* Publish: rename over an empty/unconfigured file only; a
      * configured workspace was refused above. */
     if (rename(tmp, path) != 0) { unlink_db_files(tmp); return HL_ERR; }
-    char side[1100];
-    snprintf(side, sizeof side, "%s-wal", tmp); unlink(side);
-    snprintf(side, sizeof side, "%s-shm", tmp); unlink(side);
+    unlink_suffix(tmp, "-wal");
+    unlink_suffix(tmp, "-shm");
     return HL_OK;
 }
 static int copy_file(const char *src, const char *dst) {

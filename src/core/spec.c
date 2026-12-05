@@ -549,15 +549,17 @@ int hl_theme_import(hl_db *db, const char *path) {
             if (!strcmp(keys[i], "ui.scale")) scale_i = i;
             if (!strcmp(keys[i], "ui.zoom")) zoom_i = i;
         }
+        /* memmove: source and destination are rows of the same array,
+         * so snprintf's restrict contract does not hold here. */
         if (zoom_i >= 0 && scale_i >= 0)
-            snprintf(vals[scale_i], sizeof vals[scale_i], "%s", vals[zoom_i]);
+            memmove(vals[scale_i], vals[zoom_i], sizeof vals[0]);
         else if (zoom_i >= 0 && pairs < 32) {
             snprintf(keys[pairs], sizeof keys[pairs], "ui.scale");
-            snprintf(vals[pairs], sizeof vals[pairs], "%s", vals[zoom_i]);
+            memmove(vals[pairs], vals[zoom_i], sizeof vals[0]);
             pairs++;
         } else if (scale_i >= 0 && pairs < 32) {
             snprintf(keys[pairs], sizeof keys[pairs], "ui.zoom");
-            snprintf(vals[pairs], sizeof vals[pairs], "%s", vals[scale_i]);
+            memmove(vals[pairs], vals[scale_i], sizeof vals[0]);
             pairs++;
         }
     }

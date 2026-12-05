@@ -107,9 +107,11 @@ target_compile_definitions(helium-core PRIVATE
   HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium")
 target_link_libraries(helium-core PUBLIC helium_sqlite)
 # Argon2id password/recovery verifiers via libsodium (preferred);
-# OpenSSL PBKDF2 remains the fallback in auth.c.
+# OpenSSL PBKDF2 remains the fallback in auth.c. HELIUM_USE_SODIUM=OFF
+# forces the fallback (e.g. to test it on machines with libsodium).
+option(HELIUM_USE_SODIUM "Use libsodium Argon2id when available" ON)
 find_package(PkgConfig QUIET)
-if(PkgConfig_FOUND)
+if(HELIUM_USE_SODIUM AND PkgConfig_FOUND)
   pkg_check_modules(HELIUM_SODIUM libsodium)
 endif()
 if(HELIUM_SODIUM_FOUND)
@@ -119,7 +121,7 @@ if(HELIUM_SODIUM_FOUND)
   target_link_directories(helium-core PUBLIC ${HELIUM_SODIUM_LIBRARY_DIRS})
   message(STATUS "Helium: Argon2id password hashing via libsodium ${HELIUM_SODIUM_VERSION}")
 else()
-  message(WARNING "libsodium not found: password hashing falls back to OpenSSL PBKDF2")
+  message(WARNING "libsodium unavailable or disabled: password hashing falls back to OpenSSL PBKDF2")
 endif()
 find_package(OpenSSL QUIET)
 if(OPENSSL_FOUND)

@@ -214,7 +214,7 @@ int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count);
 
 /* --- Functional-spec services (search, pickers, document actions,
  * notifications, preferences/theme, local auth) --- */
-typedef struct { int64_t id; char name[160]; char sub[160]; hl_money balance; int archived; } hl_named;
+typedef struct { int64_t id; char name[160]; char sub[176]; hl_money balance; int archived; } hl_named;
 int hl_list_contacts(hl_db *db, hl_named *out, int cap, int *count);
 int hl_list_warehouses(hl_db *db, hl_named *out, int cap, int *count);
 int hl_list_cash_accounts(hl_db *db, hl_named *out, int cap, int *count);

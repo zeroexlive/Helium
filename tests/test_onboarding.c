@@ -127,7 +127,22 @@ int main(void) {
           HL_ERR_VALIDATION);
     CHECK(hl_authenticate(db, "admin", "wrong-password-3", 1, &wait) ==
           HL_ERR_VALIDATION);
-    CHECK(wait > 0 && wait <= 300);
+    CHECK(wait >= 0 && wait <= 1); /* 3rd failure: 2^(3-3) = 1s delay */
+    /* That 1s window (second-resolution clock) can legitimately expire
+     * before a close/reopen on a slow machine, so it cannot prove
+     * persistence. Escalate with real failures to a longer documented
+     * delay instead: clearing only the next-allowed timestamp (the
+     * failure count stays) lets each further wrong password record a
+     * genuine failure, doubling the delay 2s -> 4s -> 8s -> 16s.
+     * Throttled attempts themselves must not extend the delay. */
+    for (int i = 4; i <= 7; i++) {
+        char wrong[32];
+        snprintf(wrong, sizeof wrong, "wrong-password-%d", i);
+        hl_set_setting(db, "auth.next.admin", "0");
+        CHECK(hl_authenticate(db, "admin", wrong, 1, &wait) ==
+              HL_ERR_VALIDATION);
+    }
+    CHECK(wait > 4 && wait <= 16); /* 7th failure: 2^(7-3) = 16s delay */
     /* Even the correct password is throttled now. */
     CHECK(hl_authenticate(db, "admin", "correct horse battery", 1, &wait) ==
           HL_ERR_VALIDATION);
