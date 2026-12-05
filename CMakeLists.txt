@@ -237,6 +237,13 @@ if(NOT HELIUM_CORE_ONLY)
   install(TARGETS helium RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
   install(FILES assets/tokens.json assets/logo.svg
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium)
+  # Provided onboarding kit assets (SVG icons/illustration/background
+  # + tokens); the logo PNG is embedded as text in
+  # src/ui/helium_mark_asset.h so it ships in text snapshots.
+  file(GLOB HELIUM_ONBOARDING_ASSETS assets/onboarding/*.svg
+       assets/onboarding/tokens.json)
+  install(FILES ${HELIUM_ONBOARDING_ASSETS}
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/assets/onboarding)
   install(FILES migrations/001_init.sql
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/migrations)
   install(FILES data/sample.sql

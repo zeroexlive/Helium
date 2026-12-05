@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Onboarding visuals redone to match the provided design-kit reference
+  exactly (`style.css`/`pages.json` dimensions: 1160/990 card, 340px
+  brand panel, eyebrow/heading chip/steps/notice/bottom actions/
+  footer, kit light+dark palette) using the provided assets:
+  `helium-mark.png` embedded as base64 text
+  (`src/ui/helium_mark_asset.h`, 192x200 palette PNG) and decoded at
+  runtime, `illustration.svg`/`background.svg` drawn shape-for-shape,
+  kit SVG icons + tokens copied to `assets/onboarding/` with install
+  rules. Screenshots local: `screenshots/ref-*.png`.
 - Offline onboarding + local security (`docs/OFFLINE-ONBOARDING-SPEC.md`,
   `src/core/auth.c`, `tests/test_onboarding.c`): split-card welcome/
   setup wizard (business -> fiscal -> warehouse/cash -> admin ->

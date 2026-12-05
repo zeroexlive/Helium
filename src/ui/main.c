@@ -3970,455 +3970,671 @@ static void ob_action(const char *id) {
 }
 int ob_clipboard_pending = 0;
 
+/* --- Onboarding visuals: exact kit reference (style.css/pages.json) ---
+ * Card: width min(1160,100%) setup / 990 login-class, min-height 680,
+ * grid content 1fr + brand 340px, radius 22, border --line, shadow.
+ * Content padding 36x42 (login 44), gap 20. Brand: #075b59 +
+ * background.svg (gradient/waves/bars drawn from the provided SVG),
+ * mark tile 96px white radius22 padding10 with the provided
+ * helium-mark.png embedded (helium_mark_asset.h), Helium 43px,
+ * illustration.svg drawn from its exact shapes, offline pill. */
+#include "helium_mark_asset.h"
+static cui_texture ob_mark_texture(cui_ctx *ui) {
+    static cui_texture tex = 0;
+    static int tried = 0;
+    if (tried) return tex;
+    tried = 1;
+    /* Decode base64 PNG to a temp file for cui_image_load (stb). */
+    size_t cap = strlen(HL_HELIUM_MARK_PNG_B64) * 3 / 4 + 4;
+    unsigned char *png = malloc(cap);
+    if (!png) return 0;
+    size_t out = 0;
+    int val = 0, bits = -8;
+    for (const char *p = HL_HELIUM_MARK_PNG_B64; *p; p++) {
+        int d;
+        if (*p >= 'A' && *p <= 'Z') d = *p - 'A';
+        else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 26;
+        else if (*p >= '0' && *p <= '9') d = *p - '0' + 52;
+        else if (*p == '+') d = 62;
+        else if (*p == '/') d = 63;
+        else if (*p == '=') break;
+        else continue;
+        val = (val << 6) | d; bits += 6;
+        if (bits >= 0) { png[out++] = (unsigned char)(val >> bits); val &= (1 << bits) - 1; bits -= 8; }
+    }
+    char path[] = "/tmp/helium-mark-XXXXXX";
+    int fd = mkstemp(path);
+    if (fd >= 0) {
+        FILE *f = fdopen(fd, "wb");
+        if (f) {
+            fwrite(png, 1, out, f); fclose(f);
+            int w = 0, h = 0;
+            tex = cui_image_load(ui, path, &w, &h);
+        }
+        unlink(path);
+    }
+    free(png);
+    return tex;
+}
+/* illustration.svg (viewBox 340x220) drawn shape-for-shape. */
+static void ob_illustration(cui_ctx *ui, cui_rect r) {
+    float sx = r.w / 340.0f, sy = r.h / 220.0f;
+    #define IX(v) (r.x + (v) * sx)
+    #define IY(v) (r.y + (v) * sy)
+    #define IR(x,y,w,h,rad,col) cui_draw_rect(ui, (cui_rect){IX(x),IY(y),(w)*sx,(h)*sy}, CUI_CORNERS((rad)*sx), col)
+    IR(40,25,250,155,14, CUI_RGB(0xd9f6ec));
+    IR(52,37,226,130,7, CUI_RGB(0xf5fffc));
+    cui_draw_line(ui, (cui_vec2){IX(75),IY(60)}, (cui_vec2){IX(165),IY(60)}, 6*sx, CUI_RGB(0x94bfb7));
+    cui_draw_line(ui, (cui_vec2){IX(75),IY(77)}, (cui_vec2){IX(140),IY(77)}, 6*sx, CUI_RGB(0x94bfb7));
+    IR(90,117,28,34,4, CUI_RGB(0x149e8a));
+    IR(132,100,28,51,4, CUI_RGB(0x149e8a));
+    IR(174,83,28,68,4, CUI_RGB(0x149e8a));
+    IR(216,63,28,88,4, CUI_RGB(0x149e8a));
+    cui_vec2 base[] = {{IX(20),IY(182)},{IX(310),IY(182)},{IX(285),IY(199)},{IX(45),IY(199)}};
+    cui_draw_polygon(ui, base, 4, CUI_RGB(0xa6dcd0));
+    cui_vec2 top[] = {{IX(245),IY(140)},{IX(290),IY(118)},{IX(335),IY(140)},{IX(290),IY(162)}};
+    cui_draw_polygon(ui, top, 4, CUI_RGB(0xf1cc81));
+    cui_vec2 left[] = {{IX(245),IY(140)},{IX(290),IY(162)},{IX(290),IY(209)},{IX(245),IY(186)}};
+    cui_draw_polygon(ui, left, 4, CUI_RGB(0xc89c53));
+    cui_vec2 right[] = {{IX(335),IY(140)},{IX(290),IY(162)},{IX(290),IY(209)},{IX(335),IY(186)}};
+    cui_draw_polygon(ui, right, 4, CUI_RGB(0xe1b76b));
+    #undef IX
+    #undef IY
+    #undef IR
+}
 static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
     (void)user;
-    cui_color teal = CUI_RGB(0x087f70), deep = CUI_RGB(0x065f54);
-    cui_color white = CUI_RGB(0xffffff);
-    cui_draw_rect_gradient(ui, r, CUI_CORNERS(14), teal, deep);
-    float cx = r.x + r.w / 2;
-    /* Helium mark approximation (native drawing; PNG not committed). */
-    float s = r.w > 200 ? 64 : 44;
-    cui_rect mark = {cx - s / 2, r.y + 36, s, s};
-    cui_draw_rect(ui, mark, CUI_CORNERS(14), white);
-    float u = s / 48.0f;
-    cui_draw_rect(ui, (cui_rect){mark.x + 9*u, mark.y + 9*u, 7*u, 22*u},
-                  CUI_CORNERS(2*u), teal);
-    cui_draw_rect(ui, (cui_rect){mark.x + 21*u, mark.y + 9*u, 10*u, 9*u},
-                  CUI_CORNERS(2*u), teal);
-    cui_draw_rect(ui, (cui_rect){mark.x + 21*u, mark.y + 22*u, 10*u, 9*u},
-                  CUI_CORNERS(2*u), teal);
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_DISPLAY, 26, "Helium", -1);
-    cui_draw_text(ui, CUI_FONT_DISPLAY, 26,
-                  (cui_vec2){cx - m.width / 2, mark.y + s + 14}, white,
-                  "Helium", -1);
-    const char *sub = "حسابداری و انبارداری";
-    m = cui_measure_text(ui, CUI_FONT_BODY, 13, sub, -1);
-    cui_draw_text(ui, CUI_FONT_BODY, 13,
-                  (cui_vec2){cx - m.width / 2, mark.y + s + 52}, white, sub, -1);
-    /* Chart illustration card. */
-    if (r.h > 340) {
-        cui_rect card = {r.x + 28, r.y + r.h - 190, r.w - 56, 120};
-        cui_draw_rect(ui, card, CUI_CORNERS(12), white);
-        static const float bars[] = {34, 52, 44, 72, 62};
-        float bw = (card.w - 70) / 5;
-        for (int i = 0; i < 5; i++) {
-            cui_rect b = {card.x + 24 + i * (bw + 6),
-                          card.y + card.h - 22 - bars[i], bw, bars[i]};
-            cui_draw_rect(ui, b, CUI_CORNERS(4),
-                          i == 3 ? teal : CUI_RGB(0x9fd8cb));
+    float z = zoom_factor();
+    cui_push_clip(ui, r);
+    /* background.svg: linearGradient #073e45 -> #0f9c85 (diagonal),
+     * approximated vertical; waves + translucent bars from the SVG,
+     * cover-scaled (1200x800 into the brand rect). */
+    cui_draw_rect_gradient(ui, r,
+                           (cui_corners){22 * z, 0, 0, 22 * z},
+                           CUI_RGB(0x073e45), CUI_RGB(0x0d7a6b));
+    float sc = r.w / 1200.0f > r.h / 800.0f ? r.w / 1200.0f : r.h / 800.0f;
+    float ox = r.x + (r.w - 1200 * sc) / 2, oy = r.y + (r.h - 800 * sc) / 2;
+    /* translucent bars x760/850/940 w65 */
+    static const float bars_bg[3][2] = {{760,430},{850,350},{940,260}};
+    for (int i = 0; i < 3; i++)
+        cui_draw_rect(ui, (cui_rect){ox + bars_bg[i][0]*sc, oy + bars_bg[i][1]*sc,
+                                     65*sc, (800-bars_bg[i][1])*sc},
+                      CUI_CORNERS(12*sc), CUI_RGBA(0xa1ead82b));
+    /* waves: M0 650 Q450 240 1200 510 V800 H0 (opacity .15) and
+     * M0 750 Q500 450 1200 650 V800 H0 (opacity .18), filled strips */
+    static const float waves[2][6] = {
+        {650, 450, 240, 510, 0x8ae1c926, 0},
+        {750, 500, 450, 650, 0xb9f3e22e, 0}};
+    for (int wv = 0; wv < 2; wv++) {
+        cui_color col; unsigned hex = (unsigned)waves[wv][4];
+        col = CUI_RGBA(hex);
+        for (float px = r.x; px < r.x + r.w; px += 4) {
+            float t = ((px - ox) / sc) / 1200.0f;
+            if (t < 0) t = 0;
+            if (t > 1) t = 1;
+            float y0 = waves[wv][0], cy = waves[wv][2], y1 = waves[wv][3];
+            /* quadratic bezier y at parameter approx t (x monotonic) */
+            float yy = (1-t)*(1-t)*y0 + 2*(1-t)*t*cy + t*t*y1;
+            float top = oy + yy * sc;
+            float bottom = r.y + r.h;
+            if (px < r.x + 22 * z) {
+                float dx = (r.x + 22 * z) - px;
+                float dy = sqrtf((22*z)*(22*z) - dx*dx);
+                bottom = r.y + r.h - 22 * z + dy;
+            }
+            if (top < bottom)
+                cui_draw_rect(ui, (cui_rect){px, top, 4.5f, bottom - top},
+                              CUI_CORNERS(0), col);
         }
-        cui_draw_rect(ui, (cui_rect){card.x + card.w - 52, card.y + 52, 30, 30},
-                      CUI_CORNERS(6), CUI_RGB(0xf2b544));
-        const char *note = "داده‌ها فقط روی همین دستگاه می‌مانند";
-        m = cui_measure_text(ui, CUI_FONT_BODY, 11, note, -1);
-        cui_draw_text(ui, CUI_FONT_BODY, 11,
-                      (cui_vec2){cx - m.width / 2, r.y + r.h - 48}, white,
-                      note, -1);
     }
+    cui_color white = CUI_RGB(0xffffff);
+    float cx = r.x + r.w / 2;
+    int compact = r.h < 300 * z;
+    float mark_s = (compact ? 56 : 96) * z;
+    float art_w = r.w - 68 * z; if (art_w > 272 * z) art_w = 272 * z;
+    float art_h = art_w * 220.0f / 340.0f;
+    /* flex column, gap15, justify center; art margin 24/12 */
+    float total = mark_s + 15*z + 52*z + 15*z + 23*z +
+                  (compact ? 0 : 24*z + art_h + 12*z + 15*z + 23*z + 15*z + 34*z);
+    float y = r.y + (r.h - total) / 2;
+    if (y < r.y + 12 * z) y = r.y + 12 * z;
+    cui_rect tile = {cx - mark_s/2, y, mark_s, mark_s};
+    cui_draw_rect(ui, tile, CUI_CORNERS(22 * z * (compact ? 0.6f : 1)), white);
+    cui_texture tex = ob_mark_texture(ui);
+    if (tex) {
+        float pad = 10 * z * (compact ? 0.6f : 1);
+        float box = mark_s - 2 * pad;
+        float iw = box * 350.0f / 365.0f, ih = box;
+        cui_draw_image(ui, tex,
+                       (cui_rect){cx - iw/2, tile.y + pad, iw, ih},
+                       (cui_rect){0,0,1,1}, CUI_CORNERS(0), white);
+    }
+    y += mark_s + 15 * z;
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_DISPLAY, 43 * z, "Helium", -1);
+    cui_draw_text(ui, CUI_FONT_DISPLAY, 43 * z,
+                  (cui_vec2){cx - m.width/2, y}, white, "Helium", -1);
+    y += 52 * z + 15 * z;
+    const char *sub = "حسابداری و انبارداری";
+    m = cui_measure_text(ui, CUI_FONT_BODY, 15 * z, sub, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, 15 * z,
+                  (cui_vec2){cx - m.width/2, y}, CUI_RGB(0xd5f3ed), sub, -1);
+    y += 23 * z;
+    if (!compact) {
+        y += 24 * z;
+        ob_illustration(ui, (cui_rect){cx - art_w/2, y, art_w, art_h});
+        y += art_h + 12 * z + 15 * z;
+        const char *note = "مدیریت ساده، اطلاعات در اختیار شما";
+        m = cui_measure_text(ui, CUI_FONT_BODY, 15 * z, note, -1);
+        cui_draw_text(ui, CUI_FONT_BODY, 15 * z,
+                      (cui_vec2){cx - m.width/2, y}, white, note, -1);
+        y += 23 * z + 15 * z;
+        const char *pill = "● بدون نیاز به اینترنت";
+        m = cui_measure_text(ui, CUI_FONT_BODY, 12 * z, pill, -1);
+        float pw = m.width + 28 * z, ph = 34 * z;
+        cui_draw_rect_border(ui, (cui_rect){cx - pw/2, y, pw, ph},
+                             CUI_CORNERS(30 * z), CUI_RGBA(0x00000000),
+                             CUI_RGBA(0xffffff45), 1);
+        cui_draw_text(ui, CUI_FONT_BODY, 12 * z,
+                      (cui_vec2){cx - m.width/2, y + (ph - 17*z)/2},
+                      white, pill, -1);
+    }
+    cui_pop_clip(ui);
+}
+static int ob_step_for(const char *id) {
+    if (!strcmp(id, "setup-business")) return 1;
+    if (!strcmp(id, "setup-fiscal")) return 2;
+    if (!strcmp(id, "setup-warehouse")) return 3;
+    if (!strcmp(id, "admin") || !strcmp(id, "recovery-key")) return 4;
+    if (!strcmp(id, "setup-backup")) return 5;
+    if (!strcmp(id, "review")) return 6;
+    return 0;
+}
+static const char *ob_note_for(const char *id) {
+    if (!strcmp(id, "welcome")) return "تمام اطلاعات روی دستگاه شما باقی می‌ماند.";
+    if (!strcmp(id, "setup-warehouse")) return "موجودی و مانده اولیه صفر است؛ بعداً سند افتتاحیه ثبت کنید.";
+    if (!strcmp(id, "admin")) return "در حالت بدون رمز هر شخص دارای دسترسی به دستگاه می‌تواند وارد شود.";
+    if (!strcmp(id, "recovery-key")) return "کلید واقعی فقط یک بار نمایش داده می‌شود.";
+    if (!strcmp(id, "review")) return "ایجاد فقط پس از تأیید نهایی انجام می‌شود.";
+    if (!strcmp(id, "success")) return "این صفحه در محصول واقعی فقط بعد از ذخیره موفق نمایش داده می‌شود.";
+    if (!strcmp(id, "login")) return "بدون ایمیل، پیامک یا اتصال اینترنت.";
+    if (!strcmp(id, "login-error")) return "در محصول واقعی محدودیت تلاش و تأخیر اعمال می‌شود.";
+    if (!strcmp(id, "remove-password")) return "بدون تأیید مالکیت امکان حذف رمز وجود ندارد.";
+    if (!strcmp(id, "confirm-remove")) return "فاکتورها، اشخاص، انبار و اسناد مالی بدون تغییر می‌مانند.";
+    if (!strcmp(id, "removed")) return "می‌توانید بعداً در تنظیمات امنیت رمز جدید تعیین کنید.";
+    if (!strcmp(id, "no-password")) return "در حالت تک‌کاربره می‌توان این صفحه را رد کرد.";
+    if (!strcmp(id, "security")) return "کنترل‌ها بر اساس وضعیت واقعی حساب فعال یا غیرفعال شوند.";
+    if (!strcmp(id, "restore")) return "فایل اصلی بدون تغییر باقی می‌ماند.";
+    if (!strcmp(id, "restore-review")) return "بازیابی نباید رمز یا نقش‌های اصلی را حذف کند.";
+    return NULL;
 }
 static void ob_field(cui_ctx *ui, const char *label, const char *id,
                      char *buf, size_t cap, const char *placeholder,
                      int rtl, int password, int show_idx) {
-    cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
-        text_r(ui, label, 12, C_MUTED, 0);
-        cui_row(ui, .width = CUI_FILL, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 13, C_TEXT, 1);
+        cui_row(ui, .width = CUI_FILL, .gap = 6, .direction = CUI_DIRECTION_RTL) {
             int masked = password && !(show_idx >= 0 && A.ob.show_pw[show_idx]);
-            rtl_input(ui, id, buf, cap, placeholder, CUI_FILL, 42, rtl,
+            rtl_input(ui, id, buf, cap, placeholder, CUI_FILL, 44, rtl,
                       masked, 0);
             if (password && show_idx >= 0) {
                 cui_push_id(ui, id);
                 if (cui_icon_button(ui,
                         A.ob.show_pw[show_idx] ? CUI_ICON_EYE_OFF : CUI_ICON_EYE,
                         .variant = CUI_BUTTON_OUTLINE,
-                        .tooltip = "نمایش / پنهان کردن رمز"))
+                        .tooltip = "نمایش یا پنهان کردن رمز"))
                     A.ob.show_pw[show_idx] = !A.ob.show_pw[show_idx];
                 cui_pop_id(ui);
             }
         }
     }
 }
+static void ob_select(cui_ctx *ui, const char *label, const char *id,
+                      const char *const *items, int n, int *idx) {
+    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 13, C_TEXT, 1);
+        cui_select(ui, id, items, n, idx, .width = CUI_FILL);
+    }
+}
 static void ob_btn(cui_ctx *ui, const char *label, const char *action,
                    int primary, int disabled) {
     cui_push_id(ui, action);
     cui_push_disabled(ui, disabled);
+    float bw = zpx(135);
+    if (primary) {
+        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM,
+                                              15 * zoom_factor(), label, -1);
+        if (m.width + 38 * zoom_factor() > bw) bw = m.width + 38 * zoom_factor();
+    }
     if (cui_button(ui, label,
                    .variant = primary ? CUI_BUTTON_PRIMARY : CUI_BUTTON_OUTLINE,
-                   .full_width = true))
+                   .width = primary ? CUI_PX(bw) : CUI_FIT))
         dispatch_action(action, HL_ENT_NONE, 0, ROUTES[A.route].id);
     cui_pop_disabled(ui);
     cui_pop_id(ui);
 }
+static void ob_btn_danger(cui_ctx *ui, const char *label, const char *action,
+                          int disabled) {
+    cui_push_id(ui, action);
+    cui_push_disabled(ui, disabled);
+    if (cui_button(ui, label, .variant = CUI_BUTTON_DANGER,
+                   .width = CUI_PX(zpx(135))))
+        dispatch_action(action, HL_ENT_NONE, 0, ROUTES[A.route].id);
+    cui_pop_disabled(ui);
+    cui_pop_id(ui);
+}
+/* steps: 6 items, circle 28, label 11, current/past accent filled */
+typedef struct { int step; } ObStepsPaint;
+static void ob_steps_paint(cui_ctx *ui, cui_rect r, void *user) {
+    ObStepsPaint *sp = user;
+    static const char *labels[] = {"کسب‌وکار", "دوره مالی", "انبار و صندوق",
+                                   "مدیر", "پشتیبان", "بازبینی"};
+    float z = zoom_factor();
+    float seg = r.w / 6;
+    for (int i = 0; i < 6; i++) {
+        /* RTL: step 1 at right */
+        float cx = r.x + r.w - seg * (i + 0.5f);
+        int cur = i + 1 == sp->step, past = i + 1 < sp->step;
+        cui_color bg = (cur || past) ? CUI_RGB(0x087f70)
+                                     : (A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4));
+        cui_draw_circle(ui, (cui_vec2){cx, r.y + 14 * z}, 14 * z, bg);
+        char num[4]; snprintf(num, sizeof num, "%d", i + 1);
+        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 11 * z, num, -1);
+        cui_draw_text(ui, CUI_FONT_BODY, 11 * z,
+                      (cui_vec2){cx - m.width/2, r.y + 14*z - 7*z},
+                      (cur || past) ? CUI_RGB(0xffffff) : C_MUTED, num, -1);
+        m = cui_measure_text(ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY,
+                             11 * z, labels[i], -1);
+        cui_draw_text(ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 11 * z,
+                      (cui_vec2){cx - m.width/2, r.y + 33 * z},
+                      cur ? CUI_RGB(0x087f70) : C_MUTED, labels[i], -1);
+    }
+    cui_draw_line(ui, (cui_vec2){r.x, r.y + r.h - 1},
+                  (cui_vec2){r.x + r.w, r.y + r.h - 1}, 1, C_BORDER);
+}
 static void ob_steps(cui_ctx *ui, int step) {
-    static const char *labels[] = {"کسب‌وکار", "دوره مالی", "انبار",
-                                   "مدیر", "کلید", "پشتیبان", "بازبینی"};
-    cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true,
-            .direction = CUI_DIRECTION_RTL) {
-        for (int i = 0; i < 7; i++) {
-            char buf[64];
-            snprintf(buf, sizeof buf, "%s %s", i < step ? "✓" : "•", labels[i]);
-            cui_text(ui, buf, .size = 11,
-                     .color = i == step ? C_ACCENT : C_MUTED,
-                     .font = i == step ? CUI_FONT_MEDIUM : CUI_FONT_BODY,
-                     .direction = CUI_DIRECTION_RTL);
+    ObStepsPaint sp = {step};
+    cui_canvas(ui, "ob-steps", CUI_FILL, CUI_PX(15 + 28 + 5 + 16),
+               ob_steps_paint, &sp, sizeof sp);
+}
+static void ob_notice(cui_ctx *ui, const char *note) {
+    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 15, .pad_y = 12,
+            .gap = 10, .bg = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4),
+            .border = 1, .border_color = C_BORDER, .radius = 10,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        cui_icon(ui, CUI_ICON_INFO, 21, CUI_RGB(0x087f70));
+        cui_text(ui, note, .size = 13, .color = C_MUTED,
+                 .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
+    }
+}
+static int ob_small(cui_ctx *ui) {
+    return bp_small(ui) || cui_viewport_size(ui).x <= 800 * zoom_factor();
+}
+static void ob_pair_begin(cui_ctx *ui, int small) {
+    cui_box_begin(ui, &(cui_box){._ = 0,
+        .dir = small ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL,
+        .gap = small ? 17 : 20, .direction = CUI_DIRECTION_RTL});
+}
+static void ob_half_begin(cui_ctx *ui, int small) {
+    cui_box_begin(ui, &(cui_box){._ = 0, .dir = CUI_COLUMN,
+        .width = small ? CUI_FILL : CUI_GROW(1),
+        .direction = CUI_DIRECTION_RTL});
+}
+static void ob_readonly(cui_ctx *ui, const char *label, const char *value) {
+    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 13, C_TEXT, 1);
+        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12,
+                .height = CUI_PX(zpx(44)), .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 9,
+                .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+            cui_text(ui, value, .size = 15, .color = C_TEXT,
+                     .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
         }
     }
 }
-static void ob_content(cui_ctx *ui, const HlRoute *route) {
-    const char *id = route->id;
-    if (A.ob.error[0]) {
-        cui_box(ui, .width = CUI_FILL, .pad = 12, .bg = C_SOFT, .radius = 8,
-                .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, A.ob.error, 13, C_DANGER, 0);
-        }
-    }
-    if (!strcmp(id, "welcome")) {
-        text_r(ui, "برای شروع، یک کسب‌وکار جدید بسازید یا نسخه پشتیبان خود را بازیابی کنید.",
-               13, C_MUTED, 0);
-        ob_btn(ui, "راه‌اندازی کسب‌وکار", "welcome.new", 1, 0);
-        ob_btn(ui, "بازیابی نسخه پشتیبان", "welcome.restore", 0, 0);
-        ob_btn(ui, "خروج", "welcome.exit", 0, 0);
-    } else if (!strcmp(id, "setup-business")) {
-        ob_steps(ui, 0);
+static void ob_fields(cui_ctx *ui, const char *id, int small) {
+    if (!strcmp(id, "setup-business")) {
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام کسب‌وکار *", "business.name", A.ob.biz_name,
-                 sizeof A.ob.biz_name, "نام کسب‌وکار", 1, 0, -1);
+                 sizeof A.ob.biz_name, "", 1, 0, -1);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام مالک", "business.owner", A.ob.owner,
-                 sizeof A.ob.owner, "نام مالک", 1, 0, -1);
+                 sizeof A.ob.owner, "", 1, 0, -1);
+        cui_box_end(ui); cui_box_end(ui);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
         ob_field(ui, "کد اقتصادی", "business.tax", A.ob.tax,
-                 sizeof A.ob.tax, "کد اقتصادی", 0, 0, -1);
+                 sizeof A.ob.tax, "", 0, 0, -1);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
         ob_field(ui, "شماره تماس", "business.phone", A.ob.phone,
-                 sizeof A.ob.phone, "شماره تماس", 0, 0, -1);
-        ob_field(ui, "نشانی", "business.address", A.ob.address,
-                 sizeof A.ob.address, "نشانی", 1, 0, -1);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "business.next", 1, 0);
-            ob_btn(ui, "بازگشت", "business.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "business.cancel", 0, 0);
+                 sizeof A.ob.phone, "", 0, 0, -1);
+        cui_box_end(ui); cui_box_end(ui);
+        cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "نشانی", 13, C_TEXT, 1);
+            rtl_input(ui, "business.address", A.ob.address,
+                      sizeof A.ob.address, "", CUI_FILL, 76, 1, 0, 0);
         }
     } else if (!strcmp(id, "setup-fiscal")) {
-        ob_steps(ui, 1);
-        ob_field(ui, "شروع سال مالی * (YYYY-MM-DD)", "fiscal.start",
-                 A.ob.fiscal_start, sizeof A.ob.fiscal_start, "2026-03-21",
-                 0, 0, -1);
-        ob_field(ui, "پایان سال مالی * (YYYY-MM-DD)", "fiscal.end",
-                 A.ob.fiscal_end, sizeof A.ob.fiscal_end, "2027-03-20",
-                 0, 0, -1);
-        text_r(ui, "واحد پول پایه", 12, C_MUTED, 0);
-        static const char *curr[] = {"IRR", "USD", "EUR"};
-        choice_control(ui, "fiscal.currency", curr, 3, &A.ob.currency_idx);
-        text_r(ui, "نمایش مبلغ", 12, C_MUTED, 0);
-        static const char *disp[] = {"تومان", "ریال"};
-        choice_control(ui, "fiscal.display", disp, 2, &A.ob.display_idx);
-        text_r(ui, "تقویم نمایشی", 12, C_MUTED, 0);
-        static const char *cal[] = {"جلالی", "میلادی"};
-        choice_control(ui, "fiscal.calendar", cal, 2, &A.ob.calendar_idx);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "fiscal.next", 1, 0);
-            ob_btn(ui, "بازگشت", "fiscal.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "fiscal.cancel", 0, 0);
-        }
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
+        ob_field(ui, "شروع سال مالی *", "fiscal.start", A.ob.fiscal_start,
+                 sizeof A.ob.fiscal_start, "", 0, 0, -1);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
+        ob_field(ui, "پایان سال مالی *", "fiscal.end", A.ob.fiscal_end,
+                 sizeof A.ob.fiscal_end, "", 0, 0, -1);
+        cui_box_end(ui); cui_box_end(ui);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
+        static const char *curr[] = {"ریال IRR", "دلار USD", "یورو EUR"};
+        ob_select(ui, "واحد پول پایه", "fiscal.currency", curr, 3,
+                  &A.ob.currency_idx);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
+        static const char *disp[] = {"تومان", "ریال", "واحد پایه"};
+        ob_select(ui, "نمایش مبلغ", "fiscal.display", disp, 3,
+                  &A.ob.display_idx);
+        cui_box_end(ui); cui_box_end(ui);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
+        static const char *cal[] = {"شمسی", "میلادی"};
+        ob_select(ui, "تقویم نمایشی", "fiscal.calendar", cal, 2,
+                  &A.ob.calendar_idx);
+        cui_box_end(ui);
+        if (!small) { ob_half_begin(ui, small); cui_box_end(ui); }
+        cui_box_end(ui);
     } else if (!strcmp(id, "setup-warehouse")) {
-        ob_steps(ui, 2);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام انبار *", "warehouse.warehouse", A.ob.warehouse,
-                 sizeof A.ob.warehouse, "نام انبار", 1, 0, -1);
+                 sizeof A.ob.warehouse, "", 1, 0, -1);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام صندوق *", "warehouse.cash", A.ob.cash,
-                 sizeof A.ob.cash, "نام صندوق", 1, 0, -1);
-        text_r(ui, "موجودی و مانده اولیه صفر است؛ مانده‌های واقعی بعداً با سند افتتاحیه ثبت می‌شوند.",
-               12, C_MUTED, 0);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "warehouse.next", 1, 0);
-            ob_btn(ui, "بازگشت", "warehouse.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "warehouse.cancel", 0, 0);
-        }
+                 sizeof A.ob.cash, "", 1, 0, -1);
+        cui_box_end(ui); cui_box_end(ui);
     } else if (!strcmp(id, "admin")) {
-        ob_steps(ui, 3);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام نمایشی *", "admin.name", A.ob.admin_name,
-                 sizeof A.ob.admin_name, "نام نمایشی مدیر", 1, 0, -1);
+                 sizeof A.ob.admin_name, "", 1, 0, -1);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
         ob_field(ui, "نام کاربری *", "admin.username", A.ob.admin_user,
-                 sizeof A.ob.admin_user, "نام کاربری", 0, 0, -1);
-        bool prot = A.ob.protected_mode;
-        if (cui_switch(ui, "محافظت از برنامه با رمز عبور", &prot)) {
-            A.ob.protected_mode = prot;
+                 sizeof A.ob.admin_user, "", 0, 0, -1);
+        cui_box_end(ui); cui_box_end(ui);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
+        static const char *modes[] = {"بدون رمز عبور", "با رمز عبور"};
+        int mode = A.ob.protected_mode ? 1 : 0;
+        ob_select(ui, "محافظت از برنامه", "admin.mode", modes, 2, &mode);
+        if (mode != (A.ob.protected_mode ? 1 : 0)) {
+            A.ob.protected_mode = mode;
             dispatch_action("admin.mode", HL_ENT_NONE, 0, "admin");
         }
+        cui_box_end(ui);
+        if (!small) { ob_half_begin(ui, small); cui_box_end(ui); }
+        cui_box_end(ui);
         if (A.ob.protected_mode) {
-            ob_field(ui, "رمز عبور (۱۲ تا ۱۲۸ نویسه)", "admin.password",
-                     A.ob.pw, sizeof A.ob.pw, "رمز عبور", 0, 1, 0);
+            ob_field(ui, "رمز عبور", "admin.password", A.ob.pw,
+                     sizeof A.ob.pw, "", 0, 1, 0);
             ob_field(ui, "تکرار رمز عبور", "admin.confirm", A.ob.pw2,
-                     sizeof A.ob.pw2, "تکرار رمز عبور", 0, 1, 1);
-            text_r(ui, "در گام بعد کلید اضطراری آفلاین ساخته می‌شود.",
-                   12, C_MUTED, 0);
-        } else {
-            text_r(ui, "بدون رمز: ورود مستقیم به برنامه؛ هر کس به دستگاه دسترسی داشته باشد می‌تواند وارد شود.",
-                   12, C_MUTED, 0);
-        }
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "admin.next", 1, 0);
-            ob_btn(ui, "بازگشت", "admin.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "admin.cancel", 0, 0);
+                     sizeof A.ob.pw2, "", 0, 1, 1);
         }
     } else if (!strcmp(id, "recovery-key")) {
-        if (A.ob.staged_context == 0) ob_steps(ui, 4);
-        text_r(ui, "کلید را در مکانی امن خارج از دستگاه نگه دارید. این کلید فقط یک بار نشان داده می‌شود و برای حذف رمز لازم است.",
-               13, C_MUTED, 0);
-        cui_box(ui, .width = CUI_FILL, .pad = 16, .bg = C_SOFT, .radius = 10,
-                .direction = CUI_DIRECTION_LTR) {
-            cui_text(ui, A.ob.recovery_key[0] ? A.ob.recovery_key
-                                              : "DEMO — NOT A REAL KEY",
-                     .size = 16, .color = C_TEXT, .font = CUI_FONT_MEDIUM,
-                     .align = CUI_TEXT_CENTER, .direction = CUI_DIRECTION_LTR);
-        }
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "کپی کلید", "recovery-key.copy", 0, A.ob.demo_recovery);
-            ob_btn(ui, "ذخیره کلید", "recovery-key.save", 0, A.ob.demo_recovery);
-        }
+        ob_readonly(ui, "نمونه نمایشی کلید",
+                    A.ob.recovery_key[0] ? A.ob.recovery_key
+                                         : "DEMO – NOT A REAL KEY");
         bool ack = A.ob.recovery_ack;
         if (cui_checkbox(ui, "کلید را در جای امن ذخیره کرده‌ام", &ack))
             A.ob.recovery_ack = ack;
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "recovery-key.next", 1,
-                   !A.ob.recovery_ack || A.ob.demo_recovery);
-            ob_btn(ui, "بازگشت", "recovery-key.back", 0, 0);
-        }
     } else if (!strcmp(id, "setup-backup")) {
-        ob_steps(ui, 5);
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
         ob_field(ui, "مسیر پشتیبان", "backup.path", A.ob.backup_path,
-                 sizeof A.ob.backup_path, "مسیر پوشه پشتیبان", 0, 0, -1);
-        ob_btn(ui, "انتخاب پوشه", "backup.browse", 0, 0);
+                 sizeof A.ob.backup_path, "", 0, 0, -1);
+        cui_box_end(ui);
+        if (!small) { ob_half_begin(ui, small); cui_box_end(ui); }
+        cui_box_end(ui);
         bool auto_b = A.ob.backup_auto;
-        if (cui_switch(ui, "پشتیبان خودکار هنگام اجرای برنامه", &auto_b))
+        if (cui_checkbox(ui, "پشتیبان خودکار هنگام اجرای برنامه", &auto_b))
             A.ob.backup_auto = auto_b;
-        text_r(ui, "پوسته", 12, C_MUTED, 0);
-        static const char *themes[] = {"روشن", "تیره", "سیستم"};
+        ob_pair_begin(ui, small);
+        ob_half_begin(ui, small);
+        static const char *themes[] = {"روشن", "تاریک", "سیستم"};
         int before_theme = A.ob.theme_idx;
-        choice_control(ui, "backup.theme", themes, 3, &A.ob.theme_idx);
+        ob_select(ui, "پوسته", "backup.theme", themes, 3, &A.ob.theme_idx);
         if (A.ob.theme_idx != before_theme) {
             A.prefs.theme_mode = A.ob.theme_idx;
             A.dark = A.ob.theme_idx == 1;
         }
-        text_r(ui, "زبان", 12, C_MUTED, 0);
+        cui_box_end(ui);
+        ob_half_begin(ui, small);
         static const char *langs[] = {"فارسی", "English"};
-        choice_control(ui, "backup.language", langs, 2, &A.ob.lang_idx);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ادامه", "backup.next", 1, 0);
-            ob_btn(ui, "بازگشت", "backup.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "backup.cancel", 0, 0);
-        }
+        ob_select(ui, "زبان", "backup.language", langs, 2, &A.ob.lang_idx);
+        cui_box_end(ui); cui_box_end(ui);
     } else if (!strcmp(id, "review")) {
-        ob_steps(ui, 6);
-        char line[512];
-        snprintf(line, sizeof line, "کسب‌وکار: %s", A.ob.biz_name);
-        text_r(ui, line, 13, C_TEXT, 0);
-        snprintf(line, sizeof line, "دوره مالی: %s تا %s",
-                 A.ob.fiscal_start, A.ob.fiscal_end);
-        text_r(ui, line, 13, C_TEXT, 0);
-        snprintf(line, sizeof line, "انبار: %s — صندوق: %s",
-                 A.ob.warehouse, A.ob.cash);
-        text_r(ui, line, 13, C_TEXT, 0);
-        snprintf(line, sizeof line, "مدیر: %s (%s) — محافظت: %s",
-                 A.ob.admin_name, A.ob.admin_user,
-                 A.ob.protected_mode ? "رمز عبور + کلید اضطراری" : "بدون رمز");
-        text_r(ui, line, 13, C_TEXT, 0);
+        char summary[640];
+        snprintf(summary, sizeof summary,
+                 "%s • %s تا %s • %s • %s (%s) • %s",
+                 A.ob.biz_name, A.ob.fiscal_start, A.ob.fiscal_end,
+                 A.ob.warehouse, A.ob.admin_name, A.ob.admin_user,
+                 A.ob.protected_mode ? "با رمز عبور" : "بدون رمز عبور");
+        ob_readonly(ui, "خلاصه تنظیمات", summary);
         bool ack = A.ob.review_ack;
         if (cui_checkbox(ui, "اطلاعات را بررسی کردم", &ack))
             A.ob.review_ack = ack;
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ایجاد و شروع", "review.create", 1, !A.ob.review_ack);
-            ob_btn(ui, "بازگشت", "review.back", 0, 0);
-            ob_btn(ui, "لغو راه‌اندازی", "review.cancel", 0, 0);
-        }
-    } else if (!strcmp(id, "success")) {
-        text_r(ui, "کسب‌وکار شما با موفقیت ایجاد شد.", 14, C_TEXT, 0);
-        if (A.db && hl_user_protection(A.db, A.auth_user) == 1)
-            text_r(ui, "از اجرای بعدی، ورود با رمز عبور خواهد بود.",
-                   12, C_MUTED, 0);
-        ob_btn(ui, "شروع استفاده", "success.start", 1, 0);
-    } else if (!strcmp(id, "login") || !strcmp(id, "login-error")) {
-        int is_err = !strcmp(id, "login-error");
-        ob_field(ui, "کسب‌وکار", "login.business", A.ob.login_business,
-                 sizeof A.ob.login_business, "کسب‌وکار", 1, 0, -1);
-        ob_field(ui, "نام کاربری", is_err ? "login-error.username" : "login.username",
-                 A.ob.login_user, sizeof A.ob.login_user, "نام کاربری",
-                 0, 0, -1);
-        ob_field(ui, "رمز عبور", is_err ? "login-error.password" : "login.password",
-                 A.ob.login_pw, sizeof A.ob.login_pw, "رمز عبور", 0, 1, 2);
+    } else if (!strcmp(id, "login")) {
+        static int biz_idx = 0;
+        const char *biz_items[1] = {
+            A.ob.login_business[0] ? A.ob.login_business : "—"};
+        ob_select(ui, "کسب‌وکار", "login.business", biz_items, 1, &biz_idx);
+        ob_field(ui, "نام کاربری", "login.username", A.ob.login_user,
+                 sizeof A.ob.login_user, "", 0, 0, -1);
+        ob_field(ui, "رمز عبور", "login.password", A.ob.login_pw,
+                 sizeof A.ob.login_pw, "", 0, 1, 2);
         bool rem = A.ob.remember;
         if (cui_checkbox(ui, "نام کاربری را به خاطر بسپار", &rem))
             A.ob.remember = rem;
-        if (is_err) {
-            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                    .direction = CUI_DIRECTION_RTL) {
-                ob_btn(ui, "تلاش مجدد", "login-error.retry", 1, 0);
-                ob_btn(ui, "حذف رمز عبور", "login-error.remove", 0, 0);
-            }
-        } else {
-            ob_btn(ui, "ورود", "login.submit", 1, 0);
-            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                    .direction = CUI_DIRECTION_RTL) {
-                ob_btn(ui, "حذف رمز عبور", "login.remove", 0, 0);
-                ob_btn(ui, "خروج", "login.exit", 0, 0);
-            }
-        }
+    } else if (!strcmp(id, "login-error")) {
+        ob_field(ui, "نام کاربری", "login-error.username", A.ob.login_user,
+                 sizeof A.ob.login_user, "", 0, 0, -1);
+        ob_field(ui, "رمز عبور", "login-error.password", A.ob.login_pw,
+                 sizeof A.ob.login_pw, "", 0, 1, 2);
     } else if (!strcmp(id, "security")) {
-        int prot = A.db ? hl_user_protection(A.db, A.auth_user) : -1;
-        char line[256];
-        snprintf(line, sizeof line, "حساب فعلی: %s — %s", A.auth_user,
-                 prot == 1 ? "محافظت‌شده با رمز عبور" : "بدون رمز عبور");
-        text_r(ui, line, 14, C_TEXT, 1);
-        text_r(ui, "ورود محلی رمزنگاری دیسک نیست؛ از رمز دستگاه و پشتیبان امن هم استفاده کنید.",
-               12, C_MUTED, 0);
-        ob_btn(ui, "تعریف رمز جدید", "security.set", prot != 1, prot == 1);
-        ob_btn(ui, "تغییر رمز", "security.change", 0, prot != 1);
-        ob_btn(ui, "حذف رمز", "security.remove", 0, prot != 1);
-        ob_btn(ui, "تولید کلید اضطراری جدید", "security.rotate", 0, prot != 1);
-        if (A.ob.rotate_auth_open) {
+        if (A.ob.rotate_auth_open)
             ob_field(ui, "رمز فعلی", "security.rotate-auth.current",
-                     A.ob.rotate_pw, sizeof A.ob.rotate_pw, "رمز فعلی",
-                     0, 1, 3);
-            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                    .direction = CUI_DIRECTION_RTL) {
-                ob_btn(ui, "تأیید", "security.rotate-auth.verify", 1, 0);
-                ob_btn(ui, "انصراف", "security.rotate-auth.cancel", 0, 0);
-            }
-        }
-        ob_btn(ui, "قفل برنامه", "security.lock", 0, prot != 1);
-        if (prot != 1)
-            text_r(ui, "قفل برای حساب بدون رمز فعال نیست.", 12, C_MUTED, 0);
-        ob_btn(ui, "بازگشت", "security.back", 0, 0);
+                     A.ob.rotate_pw, sizeof A.ob.rotate_pw, "", 0, 1, 3);
     } else if (!strcmp(id, "set-password")) {
-        ob_field(ui, "رمز جدید (۱۲ تا ۱۲۸ نویسه)", "set-password.new",
-                 A.ob.set_pw, sizeof A.ob.set_pw, "رمز جدید", 0, 1, 4);
+        ob_field(ui, "رمز جدید", "set-password.new", A.ob.set_pw,
+                 sizeof A.ob.set_pw, "", 0, 1, 4);
         ob_field(ui, "تکرار رمز جدید", "set-password.confirm",
-                 A.ob.set_pw2, sizeof A.ob.set_pw2, "تکرار رمز جدید",
-                 0, 1, 5);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ذخیره رمز", "set-password.save", 1, 0);
-            ob_btn(ui, "انصراف", "set-password.cancel", 0, 0);
-        }
+                 A.ob.set_pw2, sizeof A.ob.set_pw2, "", 0, 1, 5);
     } else if (!strcmp(id, "change-password")) {
         ob_field(ui, "رمز فعلی", "change-password.current",
-                 A.ob.change_cur, sizeof A.ob.change_cur, "رمز فعلی",
-                 0, 1, 4);
-        ob_field(ui, "رمز جدید (۱۲ تا ۱۲۸ نویسه)", "change-password.new",
-                 A.ob.change_new, sizeof A.ob.change_new, "رمز جدید",
-                 0, 1, 5);
+                 A.ob.change_cur, sizeof A.ob.change_cur, "", 0, 1, 4);
+        ob_field(ui, "رمز جدید", "change-password.new", A.ob.change_new,
+                 sizeof A.ob.change_new, "", 0, 1, 5);
         ob_field(ui, "تکرار رمز جدید", "change-password.confirm",
-                 A.ob.change_confirm, sizeof A.ob.change_confirm,
-                 "تکرار رمز جدید", 0, 1, 6);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "تغییر رمز", "change-password.save", 1, 0);
-            ob_btn(ui, "انصراف", "change-password.cancel", 0, 0);
-        }
+                 A.ob.change_confirm, sizeof A.ob.change_confirm, "", 0, 1, 6);
     } else if (!strcmp(id, "remove-password")) {
-        text_r(ui, "این عملیات محافظت ورود را حذف می‌کند، نه اطلاعات حسابداری.",
-               13, C_MUTED, 0);
-        text_r(ui, "روش تأیید مالکیت", 12, C_MUTED, 0);
-        static const char *methods[] = {"رمز فعلی", "کلید اضطراری"};
+        static const char *methods[] = {"رمز فعلی", "کلید اضطراری آفلاین"};
         int before = A.ob.remove_method;
-        choice_control(ui, "remove-password.method", methods, 2,
-                       &A.ob.remove_method);
+        ob_select(ui, "روش تأیید مالکیت", "remove-password.method",
+                  methods, 2, &A.ob.remove_method);
         if (A.ob.remove_method != before)
             dispatch_action("remove-password.method", HL_ENT_NONE, 0, id);
-        ob_field(ui, A.ob.remove_method ? "کلید اضطراری" : "رمز فعلی",
-                 "remove-password.secret", A.ob.remove_secret,
-                 sizeof A.ob.remove_secret, "رمز یا کلید", 0, 1, 7);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "تأیید مالکیت", "remove-password.verify", 1, 0);
-            ob_btn(ui, "انصراف", "remove-password.cancel", 0, 0);
-        }
+        ob_field(ui, "رمز فعلی یا کلید اضطراری", "remove-password.secret",
+                 A.ob.remove_secret, sizeof A.ob.remove_secret, "", 0, 1, 7);
     } else if (!strcmp(id, "confirm-remove")) {
-        text_r(ui, "بعد از حذف رمز، دسترسی به حساب محلی بدون رمز خواهد بود و کلید اضطراری باطل می‌شود.",
-               13, C_TEXT, 0);
         bool ack = A.ob.confirm_ack;
         if (cui_checkbox(ui, "از پیامد حذف رمز آگاه هستم", &ack))
             A.ob.confirm_ack = ack;
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "حذف قطعی رمز", "confirm-remove.remove", 1,
-                   !A.ob.confirm_ack);
-            ob_btn(ui, "انصراف", "confirm-remove.cancel", 0, 0);
-        }
-    } else if (!strcmp(id, "removed")) {
-        text_r(ui, "محافظت ورود حساب محلی غیرفعال شده است.", 14, C_TEXT, 0);
-        ob_btn(ui, "ورود به هلیوم", "removed.continue", 1, 0);
     } else if (!strcmp(id, "no-password")) {
         hl_named users[32];
         int n = 0;
         if (A.db) hl_list_local_users(A.db, users, 32, &n);
-        if (n == 0) text_r(ui, "حساب محلی فعالی یافت نشد.", 13, C_MUTED, 0);
+        const char *items[32];
+        int sel = 0;
         for (int i = 0; i < n; i++) {
-            char label[360];
-            snprintf(label, sizeof label, "%s — %s%s", users[i].name,
-                     users[i].sub, users[i].archived ? " (رمزدار)" : "");
-            cui_push_id_int(ui, (int)users[i].id);
-            if (cui_button(ui, label,
-                           .variant = !strcmp(A.ob.selected_user, users[i].name)
-                                          ? CUI_BUTTON_PRIMARY
-                                          : CUI_BUTTON_OUTLINE,
-                           .full_width = true))
-                snprintf(A.ob.selected_user, sizeof A.ob.selected_user, "%s",
-                         users[i].name);
-            cui_pop_id(ui);
+            items[i] = users[i].name;
+            if (!strcmp(A.ob.selected_user, users[i].name)) sel = i;
         }
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "ورود", "no-password.continue", 1,
-                   !A.ob.selected_user[0]);
-            ob_btn(ui, "خروج", "no-password.exit", 0, 0);
-        }
+        if (n == 0) { items[0] = "—"; n = 1; }
+        ob_select(ui, "حساب محلی", "no-password.user", items, n, &sel);
+        if (A.db && sel < 32 && users[sel].name[0])
+            snprintf(A.ob.selected_user, sizeof A.ob.selected_user, "%s",
+                     users[sel].name);
     } else if (!strcmp(id, "restore")) {
-        ob_field(ui, "فایل پشتیبان", "restore.file", A.ob.restore_path,
-                 sizeof A.ob.restore_path, "مسیر فایل پشتیبان", 0, 0, -1);
-        ob_btn(ui, "انتخاب فایل", "restore.file", 0, 0);
-        ob_field(ui, "رمز فایل (اگر رمزگذاری شده)", "restore.secret",
-                 A.ob.restore_secret, sizeof A.ob.restore_secret,
-                 "رمز فایل", 0, 1, 7);
-        text_r(ui, "بازیابی همیشه به فضای کاری جدید انجام می‌شود و پایگاه فعال جایگزین نمی‌شود.",
-               12, C_MUTED, 0);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
-            ob_btn(ui, "بررسی فایل", "restore.inspect", 1, 0);
-            ob_btn(ui, "بازگشت", "restore.back", 0, 0);
+        cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "فایل پشتیبان", 13, C_TEXT, 1);
+            cui_row(ui, .width = CUI_FILL, .gap = 6,
+                    .direction = CUI_DIRECTION_RTL) {
+                rtl_input(ui, "restore.file", A.ob.restore_path,
+                          sizeof A.ob.restore_path, "", CUI_FILL, 44, 0, 0, 0);
+                cui_push_id(ui, "restore.file-btn");
+                if (cui_button(ui, "انتخاب فایل",
+                               .variant = CUI_BUTTON_OUTLINE))
+                    dispatch_action("restore.file", HL_ENT_NONE, 0, id);
+                cui_pop_id(ui);
+            }
         }
+        ob_field(ui, "رمز فایل (اگر رمزگذاری شده)", "restore.secret",
+                 A.ob.restore_secret, sizeof A.ob.restore_secret, "", 0, 1, 7);
     } else if (!strcmp(id, "restore-review")) {
-        text_r(ui, A.ob.restore_summary, 13, C_TEXT, 0);
-        char line[640];
-        snprintf(line, sizeof line, "محل جدید: %s", A.ob.restore_dest);
-        text_r(ui, line, 12, C_MUTED, 0);
+        char summary[900];
+        snprintf(summary, sizeof summary, "%s — محل جدید: %s",
+                 A.ob.restore_summary, A.ob.restore_dest);
+        ob_readonly(ui, "خلاصه نمونه", summary);
         bool ack = A.ob.restore_ack;
         if (cui_checkbox(ui, "بازیابی به محل جدید را تأیید می‌کنم", &ack))
             A.ob.restore_ack = ack;
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
+    }
+}
+static void ob_actions(cui_ctx *ui, const char *id) {
+    /* .actions: border-top, padding-top 18, gap 10, wrap; first button
+     * min-width 135 (primary, or danger on confirm-remove); last button
+     * pushed to the far (left) side via spacer. */
+    cui_separator(ui);
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+            .direction = CUI_DIRECTION_RTL) {
+        if (!strcmp(id, "welcome")) {
+            ob_btn(ui, "راه‌اندازی کسب‌وکار", "welcome.new", 1, 0);
+            ob_btn(ui, "بازیابی نسخه پشتیبان", "welcome.restore", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "خروج", "welcome.exit", 0, 0);
+        } else if (!strcmp(id, "setup-business")) {
+            ob_btn(ui, "ادامه", "business.next", 1, 0);
+            ob_btn(ui, "بازگشت", "business.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "business.cancel", 0, 0);
+        } else if (!strcmp(id, "setup-fiscal")) {
+            ob_btn(ui, "ادامه", "fiscal.next", 1, 0);
+            ob_btn(ui, "بازگشت", "fiscal.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "fiscal.cancel", 0, 0);
+        } else if (!strcmp(id, "setup-warehouse")) {
+            ob_btn(ui, "ادامه", "warehouse.next", 1, 0);
+            ob_btn(ui, "بازگشت", "warehouse.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "warehouse.cancel", 0, 0);
+        } else if (!strcmp(id, "admin")) {
+            ob_btn(ui, "ادامه", "admin.next", 1, 0);
+            ob_btn(ui, "بازگشت", "admin.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "admin.cancel", 0, 0);
+        } else if (!strcmp(id, "recovery-key")) {
+            ob_btn(ui, "کپی کلید", "recovery-key.copy", 1, A.ob.demo_recovery);
+            ob_btn(ui, "ذخیره کلید", "recovery-key.save", 0, A.ob.demo_recovery);
+            ob_btn(ui, "ادامه", "recovery-key.next", 0,
+                   !A.ob.recovery_ack || A.ob.demo_recovery);
+            cui_spacer(ui);
+            ob_btn(ui, "بازگشت", "recovery-key.back", 0, 0);
+        } else if (!strcmp(id, "setup-backup")) {
+            ob_btn(ui, "انتخاب پوشه", "backup.browse", 1, 0);
+            ob_btn(ui, "ادامه", "backup.next", 0, 0);
+            ob_btn(ui, "بازگشت", "backup.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "backup.cancel", 0, 0);
+        } else if (!strcmp(id, "review")) {
+            ob_btn(ui, "ایجاد و شروع", "review.create", 1, !A.ob.review_ack);
+            ob_btn(ui, "بازگشت", "review.back", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "لغو راه‌اندازی", "review.cancel", 0, 0);
+        } else if (!strcmp(id, "success")) {
+            ob_btn(ui, "شروع استفاده", "success.start", 1, 0);
+        } else if (!strcmp(id, "login")) {
+            ob_btn(ui, "ورود", "login.submit", 1, 0);
+            ob_btn(ui, "حذف رمز عبور", "login.remove", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "خروج", "login.exit", 0, 0);
+        } else if (!strcmp(id, "login-error")) {
+            ob_btn(ui, "تلاش مجدد", "login-error.retry", 1, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "حذف رمز عبور", "login-error.remove", 0, 0);
+        } else if (!strcmp(id, "security")) {
+            int prot = A.db ? hl_user_protection(A.db, A.auth_user) : -1;
+            if (A.ob.rotate_auth_open) {
+                ob_btn(ui, "تأیید", "security.rotate-auth.verify", 1, 0);
+                cui_spacer(ui);
+                ob_btn(ui, "انصراف", "security.rotate-auth.cancel", 0, 0);
+            } else {
+                ob_btn(ui, "تعریف رمز جدید", "security.set", prot != 1,
+                       prot == 1);
+                ob_btn(ui, "تغییر رمز", "security.change", 0, prot != 1);
+                ob_btn(ui, "حذف رمز", "security.remove", 0, prot != 1);
+                ob_btn(ui, "تولید کلید اضطراری جدید", "security.rotate", 0,
+                       prot != 1);
+                ob_btn(ui, "قفل برنامه", "security.lock", 0, prot != 1);
+                cui_spacer(ui);
+                ob_btn(ui, "بازگشت", "security.back", 0, 0);
+            }
+        } else if (!strcmp(id, "set-password")) {
+            ob_btn(ui, "ذخیره رمز", "set-password.save", 1, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "انصراف", "set-password.cancel", 0, 0);
+        } else if (!strcmp(id, "change-password")) {
+            ob_btn(ui, "تغییر رمز", "change-password.save", 1, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "انصراف", "change-password.cancel", 0, 0);
+        } else if (!strcmp(id, "remove-password")) {
+            ob_btn(ui, "تأیید مالکیت", "remove-password.verify", 1, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "انصراف", "remove-password.cancel", 0, 0);
+        } else if (!strcmp(id, "confirm-remove")) {
+            ob_btn_danger(ui, "حذف قطعی رمز", "confirm-remove.remove",
+                          !A.ob.confirm_ack);
+            cui_spacer(ui);
+            ob_btn(ui, "انصراف", "confirm-remove.cancel", 0, 0);
+        } else if (!strcmp(id, "removed")) {
+            ob_btn(ui, "ورود به هلیوم", "removed.continue", 1, 0);
+        } else if (!strcmp(id, "no-password")) {
+            ob_btn(ui, "ورود", "no-password.continue", 1,
+                   !A.ob.selected_user[0]);
+            cui_spacer(ui);
+            ob_btn(ui, "خروج", "no-password.exit", 0, 0);
+        } else if (!strcmp(id, "restore")) {
+            ob_btn(ui, "بررسی فایل", "restore.inspect", 1, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "بازگشت", "restore.back", 0, 0);
+        } else if (!strcmp(id, "restore-review")) {
             ob_btn(ui, "بازیابی", "restore-review.restore", 1,
                    !A.ob.restore_ack);
+            cui_spacer(ui);
             ob_btn(ui, "بازگشت", "restore-review.back", 0, 0);
-        }
-    } else if (!strcmp(id, "cancel-setup")) {
-        text_r(ui, "اطلاعات واردشده در این جلسه ذخیره نخواهد شد.",
-               13, C_TEXT, 0);
-        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
-                .direction = CUI_DIRECTION_RTL) {
+        } else if (!strcmp(id, "cancel-setup")) {
             ob_btn(ui, "ادامه راه‌اندازی", "cancel-setup.stay", 1, 0);
+            cui_spacer(ui);
             ob_btn(ui, "حذف پیش‌نویس و بازگشت", "cancel-setup.discard", 0, 0);
+        } else if (!strcmp(id, "startup-error")) {
+            ob_btn(ui, "تلاش مجدد", "startup-error.retry", 1, 0);
+            ob_btn(ui, "انتخاب فضای کاری", "startup-error.choose", 0, 0);
+            ob_btn(ui, "بازیابی نسخه پشتیبان", "startup-error.restore", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "خروج", "startup-error.exit", 0, 0);
         }
-    } else if (!strcmp(id, "startup-error")) {
-        text_r(ui, "فضای کاری آسیب دیده یا در دسترس نیست. هیچ داده‌ای بازنویسی نشده است.",
-               13, C_TEXT, 0);
-        ob_btn(ui, "تلاش مجدد", "startup-error.retry", 1, 0);
-        ob_btn(ui, "انتخاب فضای کاری", "startup-error.choose", 0, 0);
-        ob_btn(ui, "بازیابی نسخه پشتیبان", "startup-error.restore", 0, 0);
-        ob_btn(ui, "خروج", "startup-error.exit", 0, 0);
     }
 }
 static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
@@ -4427,7 +4643,6 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
         if (!A.ob.demo_recovery && A.ob.recovery_key[0])
             cui_set_clipboard_text(ui, A.ob.recovery_key);
     }
-    /* Enter submits the focused form's primary action; Esc cancels. */
     if (A.enter_pressed) {
         A.enter_pressed = 0;
         static const struct { const char *route, *action; } PRIMARY[] = {
@@ -4445,25 +4660,113 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                 dispatch_action(PRIMARY[i].action, HL_ENT_NONE, 0, route->id);
         route = &ROUTES[A.route];
     }
-    int small = bp_small(ui);
+    /* Kit palette (style.css :root / body.dark), exact for onboarding. */
+    cui_theme *t = cui_theme_get(ui);
+    t->colors[CUI_TOKEN_BACKGROUND] = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4);
+    t->colors[CUI_TOKEN_SURFACE] = A.dark ? CUI_RGB(0x1d3037) : CUI_RGB(0xffffff);
+    t->colors[CUI_TOKEN_SURFACE_RAISED] = t->colors[CUI_TOKEN_SURFACE];
+    t->colors[CUI_TOKEN_SURFACE_MUTED] = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4);
+    t->colors[CUI_TOKEN_FOREGROUND] = A.dark ? CUI_RGB(0xeef5f3) : CUI_RGB(0x172b2b);
+    t->colors[CUI_TOKEN_TEXT_SECONDARY] = A.dark ? CUI_RGB(0xa5bab8) : CUI_RGB(0x647778);
+    t->colors[CUI_TOKEN_TEXT_MUTED] = t->colors[CUI_TOKEN_TEXT_SECONDARY];
+    t->colors[CUI_TOKEN_BORDER] = A.dark ? CUI_RGB(0x365058) : CUI_RGB(0xdce6e5);
+    t->colors[CUI_TOKEN_BORDER_SUBTLE] = t->colors[CUI_TOKEN_BORDER];
+    t->colors[CUI_TOKEN_BORDER_STRONG] = t->colors[CUI_TOKEN_BORDER];
+    t->colors[CUI_TOKEN_ACCENT] = CUI_RGB(0x087f70); /* button.primary fixed */
+    t->colors[CUI_TOKEN_ACCENT_STRONG] = CUI_RGB(0x087f70);
+    t->radius_control = 9;
+    t->control_md = zpx(42);
+    t->text_body = 15;
+    C_CANVAS = t->colors[CUI_TOKEN_BACKGROUND];
+    C_SURFACE = t->colors[CUI_TOKEN_SURFACE];
+    C_TEXT = t->colors[CUI_TOKEN_FOREGROUND];
+    C_MUTED = t->colors[CUI_TOKEN_TEXT_SECONDARY];
+    C_BORDER = t->colors[CUI_TOKEN_BORDER];
+    C_ACCENT = CUI_RGB(0x087f70);
+    C_SOFT = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xe3f5ef);
+
+    int step = ob_step_for(route->id);
+    int small = ob_small(ui);
+    float vw = cui_viewport_size(ui).x, vh = cui_viewport_size(ui).y;
+    float z = zoom_factor();
+    float card_w = step ? 1160 : 990;
+    float max_w = vw - (small ? 24 : 64);
+    if (card_w * z > max_w) card_w = max_w / z;
+    const char *title = route->title, *sub = route->sub;
+    if (!strcmp(route->id, "login")) {
+        title = "به هلیوم خوش آمدید";
+        sub = "برای ورود، اطلاعات حساب محلی را وارد کنید.";
+    }
     cui_scroll(ui, .id = "onboarding", .width = CUI_FILL, .height = CUI_FILL) {
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
-                .pad = small ? 12 : 28, .gap = 0, .align = CUI_ALIGN_CENTER) {
-            cui_box(ui, .dir = small ? CUI_COLUMN : CUI_ROW,
-                    .width = small ? CUI_FILL : CUI_PX(980),
-                    .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
-                    .radius = 16, .direction = CUI_DIRECTION_LTR) {
-                /* Brand panel left, form right (RTL content). */
-                cui_canvas(ui, "brand", small ? CUI_FILL : CUI_PX(300),
-                           CUI_PX(small ? 120 : 620), brand_paint, NULL, 0);
-                cui_column(ui, .width = CUI_FILL, .pad = small ? 18 : 32,
-                           .gap = 14, .direction = CUI_DIRECTION_RTL) {
-                    cui_text(ui, route->title, .size = 24, .color = C_TEXT,
-                             .font = CUI_FONT_DISPLAY, .align = CUI_TEXT_RIGHT,
+                .height = CUI_PX(vh > 680 * z + 64 ? vh : 680 * z + 64),
+                .pad = small ? 12 : 32, .gap = 0,
+                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
+            cui_box(ui, .dir = CUI_ROW, .width = CUI_PX(card_w * z),
+                    .min_height = 680 * z, .bg = C_SURFACE, .border = 1,
+                    .border_color = C_BORDER, .radius = 22,
+                    .clip = true, .direction = CUI_DIRECTION_LTR) {
+                if (!small)
+                    cui_canvas(ui, "brand", CUI_PX(340 * z), CUI_FILL,
+                               brand_paint, NULL, 0);
+                cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1),
+                        .min_height = 680 * z,
+                        .pad_x = small ? 22 : (step ? 42 : 44) * z,
+                        .pad_y = small ? 22 : (step ? 36 : 44) * z,
+                        .gap = 20, .direction = CUI_DIRECTION_RTL) {
+                    cui_text(ui, step ? "HELIUM / FIRST TIME SETUP · نمونه طراحی"
+                                      : "HELIUM / LOCAL WORKSPACE · نمونه طراحی",
+                             .size = 12, .color = A.dark ? CUI_RGB(0x35bba3)
+                                                         : CUI_RGB(0x087f70),
+                             .font = CUI_FONT_MEDIUM, .align = CUI_TEXT_RIGHT,
                              .direction = CUI_DIRECTION_RTL);
-                    text_r(ui, route->sub, 13, C_MUTED, 0);
-                    if (A.status[0]) text_r(ui, A.status, 12, C_ACCENT, 0);
-                    ob_content(ui, route);
+                    cui_row(ui, .width = CUI_FILL, .gap = 15,
+                            .align = CUI_ALIGN_CENTER,
+                            .direction = CUI_DIRECTION_RTL) {
+                        cui_box(ui, .width = CUI_PX(42 * z),
+                                .height = CUI_PX(42 * z), .pad = 9 * z,
+                                .bg = CUI_RGB(0xe3f5ef), .radius = 12,
+                                .align = CUI_ALIGN_CENTER,
+                                .justify = CUI_JUSTIFY_CENTER) {
+                            const char *icon = CUI_ICON_BUILDING_2;
+                            if (strstr(route->id, "password") ||
+                                !strcmp(route->id, "login"))
+                                icon = CUI_ICON_LOCK;
+                            else if (strstr(route->id, "restore"))
+                                icon = CUI_ICON_FOLDER;
+                            cui_icon(ui, icon, 24, CUI_RGB(0x087f70));
+                        }
+                        cui_text(ui, title, .size = 28, .color = C_TEXT,
+                                 .font = CUI_FONT_DISPLAY,
+                                 .align = CUI_TEXT_RIGHT,
+                                 .direction = CUI_DIRECTION_RTL);
+                    }
+                    cui_text(ui, sub, .size = 15, .color = C_MUTED,
+                             .align = CUI_TEXT_RIGHT,
+                             .direction = CUI_DIRECTION_RTL);
+                    if (step) ob_steps(ui, step);
+                    if (A.ob.error[0] && strcmp(route->id, "login-error"))
+                        cui_box(ui, .width = CUI_FILL, .pad_x = 15,
+                                .pad_y = 12, .bg = C_SOFT, .border = 1,
+                                .border_color = C_BORDER, .radius = 10,
+                                .direction = CUI_DIRECTION_RTL) {
+                            text_r(ui, A.ob.error, 13, C_DANGER, 0);
+                        }
+                    else if (A.status[0])
+                        text_r(ui, A.status, 12, C_ACCENT, 0);
+                    /* .fields grid gap 17x20 */
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                            .gap = 17, .direction = CUI_DIRECTION_RTL) {
+                        ob_fields(ui, route->id, small);
+                    }
+                    const char *note = ob_note_for(route->id);
+                    if (note) ob_notice(ui, note);
+                    cui_spacer(ui);
+                    ob_actions(ui, route->id);
+                    cui_text(ui, "Helium • Offline · C + CUI · این نمونه فقط مرجع طراحی است",
+                             .size = 11, .color = C_MUTED,
+                             .align = CUI_TEXT_RIGHT,
+                             .direction = CUI_DIRECTION_RTL);
                 }
             }
         }
