@@ -6,6 +6,7 @@
 #include "text_edit.h"
 #include "invoice_lines.h"
 #include "action_dispatch.h"
+#include "zoom.h"
 #include <assert.h>
 #include <cui/cui.h>
 #include <cui/cui_app.h>
@@ -50,6 +51,7 @@ typedef struct {
         int theme_mode; /* 0 light, 1 dark, 2 system */
         int accent; char accent_hex[16];
         int font_size, table_font_size, icon_size, scale, density, radius;
+        /* scale = zoom percent (50-200), stored as ui.scale + ui.zoom */
         int sidebar_width, sidebar_collapsed, zebra, grid, contrast;
         int digits; /* 0 Persian, 1 Latin */
         int language; /* 0 fa RTL, 1 en (partial LTR labels) */
@@ -140,7 +142,16 @@ static void prefs_load(void) {
     A.prefs.font_size = pref_get_int("ui.font_size", 14);
     A.prefs.table_font_size = pref_get_int("ui.table_font_size", 13);
     A.prefs.icon_size = pref_get_int("ui.icon_size", 18);
-    A.prefs.scale = pref_get_int("ui.scale", 100);
+    /* Zoom: explicit ui.zoom wins; older ui.scale values (80-150)
+     * keep working as the same zoom percentage. */
+    {
+        char zv[64] = "";
+        if (hl_get_setting(A.db, "ui.zoom", zv, sizeof zv) == HL_OK && zv[0])
+            A.prefs.scale = atoi(zv);
+        else
+            A.prefs.scale = pref_get_int("ui.scale", HL_ZOOM_DEFAULT);
+        A.prefs.scale = hl_zoom_clamp(A.prefs.scale);
+    }
     A.prefs.density = pref_get_int("ui.density", 0);
     A.prefs.radius = pref_get_int("ui.radius", 12);
     A.prefs.sidebar_width = pref_get_int("ui.sidebar_width", 224);
@@ -167,7 +178,9 @@ static void prefs_save(void) {
     pref_set_int("ui.font_size", A.prefs.font_size);
     pref_set_int("ui.table_font_size", A.prefs.table_font_size);
     pref_set_int("ui.icon_size", A.prefs.icon_size);
+    A.prefs.scale = hl_zoom_clamp(A.prefs.scale);
     pref_set_int("ui.scale", A.prefs.scale);
+    pref_set_int("ui.zoom", A.prefs.scale);
     pref_set_int("ui.density", A.prefs.density);
     pref_set_int("ui.radius", A.prefs.radius);
     pref_set_int("ui.sidebar_width", A.prefs.sidebar_width);
@@ -184,6 +197,33 @@ static int active_prefs_is_draft(void) {
     return A.appearance_editing && !strcmp(ROUTES[A.route].id, "appearance");
 }
 #define P_ (active_prefs_is_draft() ? A.prefs_draft : A.prefs)
+/* Single zoom factor: font_scale and scaled dimensions derive from
+ * it once (base font-size pref is not pre-multiplied, so no
+ * double-scaling). */
+static float zoom_factor(void) { return hl_zoom_factor(P_.scale); }
+static float zpx(float base) { return base * zoom_factor(); }
+static float zpx_min(float base, float min_px) {
+    float v = zpx(base);
+    return v < min_px ? min_px : v;
+}
+/* Ctrl+Plus/Minus/0: persist immediately, even inside Appearance
+ * (draft zoom follows so Cancel cannot undo a shortcut zoom). */
+/* High zoom on a narrow window: stack/wrap instead of overflowing
+ * (sidebar would otherwise be pushed off-screen). */
+static int compact_layout(cui_ctx *ui) {
+    float vw = cui_viewport_size(ui).x;
+    return P_.scale >= 150 && vw > 0 && vw <= 1250;
+}
+static void zoom_set_persisted(int zoom) {
+    A.prefs.scale = hl_zoom_clamp(zoom);
+    A.prefs_draft.scale = A.prefs.scale;
+    pref_set_int("ui.scale", A.prefs.scale);
+    pref_set_int("ui.zoom", A.prefs.scale);
+    char pct[32], msg[128];
+    hl_format_money(pct, sizeof pct, A.prefs.scale);
+    snprintf(msg, sizeof msg, "بزرگ‌نمایی: %s٪", pct);
+    set_status_ok(msg);
+}
 static const char *icon_for(const char *name) {
     if (!strcmp(name, "dashboard")) return CUI_ICON_LAYOUT_DASHBOARD;
     if (!strcmp(name, "users")) return CUI_ICON_USERS;
@@ -261,9 +301,13 @@ static void apply_theme(cui_ctx *ui) {
     t->text_xs = P_.font_size - 3; t->text_sm = P_.font_size - 2;
     t->text_body = P_.font_size; t->text_lg = P_.font_size + 2;
     t->heading[0] = 30; t->heading[1] = 22; t->heading[2] = 16; t->heading[3] = 14;
-    t->control_md = P_.density == 1 ? 34 : P_.density == 2 ? 46 : 40;
-    t->control_sm = t->control_md - 8; t->control_lg = t->control_md + 6;
-    t->font_scale = P_.scale / 100.0f;
+    {
+        float base = P_.density == 1 ? 34 : P_.density == 2 ? 46 : 40;
+        t->control_md = zpx_min(base, 30);
+        t->control_sm = zpx_min(base - 8, 26);
+        t->control_lg = zpx_min(base + 6, 34);
+    }
+    t->font_scale = zoom_factor();
     t->motion = P_.motion / 100.0f;
 }
 static int try_font(cui_ctx *ui, const char *dir, const char *file, cui_font *out) {
@@ -355,26 +399,34 @@ static void nav_paint(cui_ctx *ui, cui_rect r, void *user) {
     if (n->selected)
         cui_draw_rect(ui, r, CUI_CORNERS(8), C_SOFT);
     cui_color col = n->selected ? C_ACCENT : C_MUTED;
-    cui_rect ir = {r.x + r.w - 34, r.y + 8, 20, 20};
-    cui_draw_icon(ui, n->icon, ir, P_.icon_size, col);
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, 14, n->label, -1);
-    cui_draw_text(ui, n->selected ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 14,
-                  (cui_vec2){r.x + r.w - 44 - m.width, r.y + 9}, col, n->label, -1);
+    float z = zoom_factor();
+    float fs = 14 * z;
+    float icon = P_.icon_size * z;
+    cui_rect ir = {r.x + r.w - 14 * z - icon, r.y + (r.h - icon) / 2, icon, icon};
+    cui_draw_icon(ui, n->icon, ir, icon, col);
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, n->label, -1);
+    cui_push_clip(ui, r);
+    cui_draw_text(ui, n->selected ? CUI_FONT_MEDIUM : CUI_FONT_BODY, fs,
+                  (cui_vec2){r.x + r.w - 24 * z - icon - m.width,
+                             r.y + (r.h - fs * 1.35f) / 2}, col, n->label, -1);
+    cui_pop_clip(ui);
 }
 static int nav_item(cui_ctx *ui, const char *id, const char *label, const char *icon, int selected) {
     NavPaint np; memset(&np, 0, sizeof np);
     snprintf(np.label, sizeof np.label, "%s", label);
     np.icon = icon; np.selected = selected;
-    cui_canvas_result res = cui_canvas(ui, id, CUI_FILL, CUI_PX(36), nav_paint, &np, sizeof np);
+    cui_canvas_result res = cui_canvas(ui, id, CUI_FILL,
+                                       CUI_PX(zpx_min(36, 30)), nav_paint, &np, sizeof np);
     return res.clicked;
 }
 static void logo_paint(cui_ctx *ui, cui_rect r, void *user) {
     (void)user;
-    cui_draw_rect(ui, r, CUI_CORNERS(10), C_ACCENT);
+    float s = r.w / 40.0f;
+    cui_draw_rect(ui, r, CUI_CORNERS(10 * s), C_ACCENT);
     cui_color w = CUI_RGB(0xffffff);
-    cui_draw_rect(ui, (cui_rect){r.x + 9, r.y + 9, 7, 22}, CUI_CORNERS(2), w);
-    cui_draw_rect(ui, (cui_rect){r.x + 21, r.y + 9, 10, 9}, CUI_CORNERS(2), w);
-    cui_draw_rect(ui, (cui_rect){r.x + 21, r.y + 22, 10, 9}, CUI_CORNERS(2), w);
+    cui_draw_rect(ui, (cui_rect){r.x + 9 * s, r.y + 9 * s, 7 * s, 22 * s}, CUI_CORNERS(2 * s), w);
+    cui_draw_rect(ui, (cui_rect){r.x + 21 * s, r.y + 9 * s, 10 * s, 9 * s}, CUI_CORNERS(2 * s), w);
+    cui_draw_rect(ui, (cui_rect){r.x + 21 * s, r.y + 22 * s, 10 * s, 9 * s}, CUI_CORNERS(2 * s), w);
 }
 
 /* --- Custom RTL text field -------------------------------------------------
@@ -407,11 +459,13 @@ static void field_paint(cui_ctx *ui, cui_rect r, void *user) {
     }
     const char *shown = display[0] ? display : f->placeholder;
     cui_color col = display[0] ? C_TEXT : C_MUTED;
+    float z = zoom_factor();
+    float fs = 14 * z;
     cui_push_clip(ui, (cui_rect){r.x + 4, r.y + 2, r.w - 8, r.h - 4});
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 14, shown, -1);
-    float pad = 12 + (f->search ? 24 : 0);
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, fs, shown, -1);
+    float pad = (12 + (f->search ? 24 : 0)) * z;
     float x = f->rtl ? r.x + r.w - pad - m.width : r.x + pad;
-    float y = r.y + (r.h > 48 ? 12 : (r.h - 20) / 2);
+    float y = r.y + (r.h > 48 * z ? 12 * z : (r.h - fs * 1.45f) / 2);
     if (f->focused && f->anchor >= 0 && display[0] &&
         (size_t)f->anchor != f->cursor) {
         size_t from = (size_t)f->anchor < f->cursor ? (size_t)f->anchor : f->cursor;
@@ -419,19 +473,20 @@ static void field_paint(cui_ctx *ui, cui_rect r, void *user) {
         char sel[320];
         size_t n = to - from < sizeof sel - 1 ? to - from : sizeof sel - 1;
         memcpy(sel, f->text + from, n); sel[n] = 0;
-        cui_text_metrics sm = cui_measure_text(ui, CUI_FONT_BODY, 14, sel, -1);
+        cui_text_metrics sm = cui_measure_text(ui, CUI_FONT_BODY, fs, sel, -1);
         char prefix[320];
         size_t pn = to < sizeof prefix - 1 ? to : sizeof prefix - 1;
         memcpy(prefix, f->text, pn); prefix[pn] = 0;
-        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, fs, prefix, -1);
         float sx = f->rtl ? r.x + r.w - pad - pm.width : r.x + pad + (pm.width - sm.width);
-        cui_draw_rect(ui, (cui_rect){sx, y - 1, sm.width, 22}, CUI_CORNERS(3), C_SOFT);
+        cui_draw_rect(ui, (cui_rect){sx, y - 1, sm.width, fs * 1.6f}, CUI_CORNERS(3), C_SOFT);
     }
     if (shown[0])
-        cui_draw_text(ui, CUI_FONT_BODY, 14, (cui_vec2){x, y}, col, shown, -1);
+        cui_draw_text(ui, CUI_FONT_BODY, fs, (cui_vec2){x, y}, col, shown, -1);
     if (f->search)
         cui_draw_icon(ui, CUI_ICON_SEARCH,
-                      (cui_rect){r.x + 10, r.y + (r.h - 18) / 2, 18, 18}, 16, C_MUTED);
+                      (cui_rect){r.x + 10 * z, r.y + (r.h - 18 * z) / 2, 18 * z, 18 * z},
+                      16 * z, C_MUTED);
     if (f->focused) {
         char prefix[320];
         size_t pn = f->cursor < sizeof prefix - 1 ? f->cursor : sizeof prefix - 1;
@@ -445,9 +500,9 @@ static void field_paint(cui_ctx *ui, cui_rect r, void *user) {
         } else {
             memcpy(prefix, f->text, pn); prefix[pn] = 0;
         }
-        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+        cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, fs, prefix, -1);
         float cx = f->rtl ? r.x + r.w - pad - pm.width : r.x + pad + pm.width;
-        cui_draw_line(ui, (cui_vec2){cx, y}, (cui_vec2){cx, y + 20}, 1.5f, C_ACCENT);
+        cui_draw_line(ui, (cui_vec2){cx, y}, (cui_vec2){cx, y + fs * 1.45f}, 1.5f, C_ACCENT);
     }
     cui_pop_clip(ui);
 }
@@ -472,7 +527,16 @@ static int rtl_input(cui_ctx *ui, const char *id, char *buf, size_t cap,
     fp.cursor = focused ? A.cursor : strlen(buf);
     fp.anchor = focused ? A.anchor : -1;
     const cui_canvas_opts opts = {.focusable = true, .component_input = true};
-    cui_canvas_result res = cui_canvas_ex(ui, id, width, CUI_PX(height),
+    float z = zoom_factor();
+    if (width.kind == CUI_SIZE_FIXED) {
+        float w = width.value * (z > 1.5f ? 1.5f : z);
+        float cap_w = cui_viewport_size(ui).x * 0.38f;
+        if (cap_w > 0 && w > cap_w) w = cap_w;
+        width = CUI_PX(w);
+    }
+    float h = height * z;
+    if (h < 30) h = 30;
+    cui_canvas_result res = cui_canvas_ex(ui, id, width, CUI_PX(h),
                                           field_paint, &fp, sizeof fp, &opts);
     if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_TEXT);
     if (res.clicked) {
@@ -482,12 +546,12 @@ static int rtl_input(cui_ctx *ui, const char *id, char *buf, size_t cap,
          * visual mapping via shaped prefix widths). */
         size_t len = strlen(buf), best = len;
         float bestd = 1e9f;
-        float pad = 12 + (search ? 24 : 0);
+        float pad = (12 + (search ? 24 : 0)) * z;
         for (size_t pos = 0;; pos = hl_utf8_next_cluster(buf, pos)) {
             char prefix[320];
             size_t pn = pos < sizeof prefix - 1 ? pos : sizeof prefix - 1;
             memcpy(prefix, buf, pn); prefix[pn] = 0;
-            cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14, prefix, -1);
+            cui_text_metrics pm = cui_measure_text(ui, CUI_FONT_BODY, 14 * z, prefix, -1);
             float cx = rtl ? res.rect.w - pad - pm.width : pad + pm.width;
             float d = cx > res.mouse.x ? cx - res.mouse.x : res.mouse.x - cx;
             if (d < bestd) { bestd = d; best = pos; }
@@ -631,15 +695,34 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
     }
 }
 
+static int sidebar_collapsed_effective(cui_ctx *ui) {
+    float vw = cui_viewport_size(ui).x;
+    /* At high zoom on a narrow window the expanded sidebar would
+     * starve the content: render icons-only (pref unchanged). */
+    return P_.sidebar_collapsed || P_.scale >= 175 ||
+           (P_.scale >= 150 && vw > 0 && vw <= 1100);
+}
+static float sidebar_width_px(cui_ctx *ui) {
+    float vw = cui_viewport_size(ui).x;
+    int collapsed = sidebar_collapsed_effective(ui);
+    float width = collapsed ? zpx_min(72, 56) : zpx((float)P_.sidebar_width);
+    if (!collapsed && vw > 0 && width > vw * 0.30f) width = vw * 0.30f;
+    if (collapsed && width > 110) width = 110;
+    return width;
+}
 static void sidebar(cui_ctx *ui) {
-    int collapsed = P_.sidebar_collapsed;
-    float width = collapsed ? 72 : (float)P_.sidebar_width;
+    int collapsed = sidebar_collapsed_effective(ui);
+    float width = sidebar_width_px(ui);
     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_PX(width), .height = CUI_FILL,
             .pad = collapsed ? 10 : 16, .gap = 4, .bg = C_SURFACE, .border = 1,
             .border_color = C_BORDER, .direction = CUI_DIRECTION_RTL) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 10,
                 .direction = CUI_DIRECTION_RTL) {
-            cui_canvas(ui, "logo", CUI_PX(40), CUI_PX(40), logo_paint, NULL, 0);
+            {
+                float logo = collapsed ? 36 : zpx_min(40, 36);
+                if (logo > 56) logo = 56;
+                cui_canvas(ui, "logo", CUI_PX(logo), CUI_PX(logo), logo_paint, NULL, 0);
+            }
             if (!collapsed) {
                 cui_column(ui, .gap = 0) {
                     text_r(ui, A.prefs.language ? "Helium" : "هلیوم", 20, C_TEXT, 1);
@@ -648,9 +731,9 @@ static void sidebar(cui_ctx *ui) {
                 cui_spacer(ui);
             }
             if (cui_icon_button(ui, collapsed ? CUI_ICON_CHEVRON_LEFT : CUI_ICON_CHEVRON_RIGHT,
-                                .variant = CUI_BUTTON_GHOST,
+                                .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
                                 .tooltip = collapsed ? "باز کردن نوار کناری" : "جمع کردن نوار کناری")) {
-                A.prefs.sidebar_collapsed = !collapsed;
+                A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
                 A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
                 prefs_save();
             }
@@ -722,27 +805,30 @@ static void open_search_result(int kind, int64_t id) {
     else if (kind == HL_SEARCH_DOCUMENT) { A.sel_document_id = id; go("invoice-view"); }
 }
 static void header(cui_ctx *ui) {
-    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(65),
+    float hh = zpx(65);
+    if (hh < 48) hh = 48;
+    if (hh > 104) hh = 104;
+    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(hh),
             .pad_x = 24, .gap = 12, .bg = C_SURFACE, .border = 1,
             .border_color = C_BORDER, .align = CUI_ALIGN_CENTER) {
-        if (cui_icon_button(ui, CUI_ICON_CIRCLE_USER, .variant = CUI_BUTTON_OUTLINE,
+        if (cui_icon_button(ui, CUI_ICON_CIRCLE_USER, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                             .tooltip = "منوی کاربر"))
             A.show_user_menu = !A.show_user_menu;
         hl_notification notes[24]; int nnotes = 0;
         hl_notifications(A.db, notes, 24, &nnotes);
         char bell_tip[64];
         snprintf(bell_tip, sizeof bell_tip, "اعلان‌ها (%d)", nnotes);
-        if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE,
+        if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                             .tooltip = bell_tip))
             A.show_notifications = !A.show_notifications;
-        if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE,
+        if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                             .tooltip = "پشتیبان‌گیری"))
             dispatch_action("shell.backup", HL_ENT_NONE, 0, "shell");
-        if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE,
+        if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                             .tooltip = "قفل نشست"))
             dispatch_action("shell.lock", HL_ENT_NONE, 0, "shell");
         if (cui_icon_button(ui, A.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
-                            .variant = CUI_BUTTON_OUTLINE, .tooltip = "تغییر تم")) {
+                            .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD, .tooltip = "تغییر تم")) {
             A.prefs.theme_mode = A.dark ? 0 : 1;
             A.dark = A.prefs.theme_mode == 1;
             A.prefs_draft.theme_mode = A.prefs.theme_mode;
@@ -750,11 +836,15 @@ static void header(cui_ctx *ui) {
             prefs_save();
         }
         rtl_input(ui, "global-search", A.search, sizeof A.search,
-                  "جست‌وجوی شخص، کالا، سند یا دستور…", CUI_PX(300), 40, 1, 0, 1);
+                  P_.scale >= 150 ? "جست‌وجو…"
+                                  : "جست‌وجوی شخص، کالا، سند یا دستور…",
+                  CUI_PX(300), 40, 1, 0, 1);
         cui_spacer(ui);
-        char crumb[256];
-        snprintf(crumb, sizeof crumb, "فضای کاری  /  %s", ROUTES[A.route].title);
-        text_r(ui, crumb, 13, C_MUTED, 0);
+        if (!compact_layout(ui)) {
+            char crumb[256];
+            snprintf(crumb, sizeof crumb, "فضای کاری  /  %s", ROUTES[A.route].title);
+            text_r(ui, crumb, 13, C_MUTED, 0);
+        }
     }
     /* Global search results panel */
     if (A.search[0] && strcmp(A.focus_id, "global-search") == 0) A.search_open = 1;
@@ -897,20 +987,23 @@ static void metric_card(cui_ctx *ui, const char *label, hl_money value,
 static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar);
 static void dashboard(cui_ctx *ui) {
     hl_dashboard d; hl_dashboard_data(A.db, &d);
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+    int compact = compact_layout(ui);
+    cui_box(ui, .dir = compact ? CUI_GRID : CUI_ROW, .columns = 2,
+            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         metric_card(ui, "فروش خالص", d.net_sales, "تومان · ماه جاری", CUI_ICON_FILE_TEXT);
         metric_card(ui, "طلب از مشتریان", d.receivable, "تومان · مانده باز", CUI_ICON_USERS);
         metric_card(ui, "بدهی تأمین‌کنندگان", d.payable, "تومان · مانده باز", CUI_ICON_WALLET);
         metric_card(ui, "ارزش موجودی", d.inventory_value, "تومان · تمام انبارها", CUI_ICON_BOX);
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+    cui_box(ui, .dir = compact ? CUI_GRID : CUI_ROW, .columns = 2,
+            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "جزئیات فروش", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.net-sales", HL_ENT_NONE, 0, "dashboard");
         if (cui_button(ui, "جزئیات طلب‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.receivables", HL_ENT_NONE, 0, "dashboard");
         if (cui_button(ui, "جزئیات بدهی‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.payables", HL_ENT_NONE, 0, "dashboard");
         if (cui_button(ui, "جزئیات موجودی", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.stock-value", HL_ENT_NONE, 0, "dashboard");
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(2), .pad = 20, .gap = 8,
+    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 20, .gap = 8,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "روند خرید و فروش", 15, C_TEXT, 1);
@@ -931,7 +1024,7 @@ static void dashboard(cui_ctx *ui) {
             }
             cui_canvas(ui, "chart", CUI_FILL, CUI_PX(190), chart_paint, &cp, sizeof cp);
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 20, .gap = 12,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 20, .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "عملیات سریع", 15, C_TEXT, 1);
@@ -941,14 +1034,14 @@ static void dashboard(cui_ctx *ui) {
             if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.return", HL_ENT_NONE, 0, "dashboard");
         }
     }
-    cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(2), .pad = 20, .gap = 8,
+    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 20, .gap = 8,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "آخرین اسناد", 15, C_TEXT, 1);
             table_view(ui, route_by_id("sales"), 0);
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 20, .gap = 14,
+        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 20, .gap = 14,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "نیازمند توجه", 15, C_TEXT, 1);
@@ -1002,7 +1095,8 @@ static void cell_text(cui_ctx *ui, const char *s, int header) {
     cui_text(ui, s, .size = header ? 12 : P_.table_font_size,
              .color = header ? C_MUTED : C_TEXT,
              .font = header ? CUI_FONT_BODY : CUI_FONT_BODY,
-             .align = CUI_TEXT_RIGHT, .nowrap = true, .direction = CUI_DIRECTION_RTL);
+             .align = CUI_TEXT_RIGHT, .nowrap = P_.scale < 150,
+             .direction = CUI_DIRECTION_RTL);
 }
 static int cell_cmp(const char *a, const char *b) {
     hl_money ma = 0, mb = 0;
@@ -1097,7 +1191,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         }
     }
     if (with_toolbar) {
-        cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+        cui_box(ui, .dir = compact_layout(ui) ? CUI_COLUMN : CUI_ROW,
+                .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
             rtl_input(ui, "table-filter", A.filter, sizeof A.filter,
                       "جست‌وجو در فهرست…", CUI_PX(300), 40, 1, 0, 1);
@@ -1137,7 +1232,12 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     int is_doc_list = !strcmp(route->id, "sales") || !strcmp(route->id, "purchases") ||
                       !strcmp(route->id, "returns") || !strcmp(route->id, "payments");
     int is_master = !strcmp(route->id, "contacts") || !strcmp(route->id, "products");
-    float action_w = is_doc_list ? 300 : is_master ? 300 : 170;
+    float action_w = zpx_min(is_doc_list ? 300 : is_master ? 300 : 170,
+                             is_doc_list || is_master ? 230 : 150);
+    {
+        float vw = cui_viewport_size(ui).x;
+        if (vw > 0 && action_w > vw * 0.42f) action_w = vw * 0.42f;
+    }
     /* header (click to sort) */
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
             .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
@@ -1161,7 +1261,10 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         cui_box(ui, .width = CUI_PX(action_w)) { cell_text(ui, "عملیات", 1); }
     }
     int shown = 0;
-    const int per_page = P_.density == 1 ? 16 : P_.density == 2 ? 9 : 12;
+    int per_page = P_.density == 1 ? 16 : P_.density == 2 ? 9 : 12;
+    per_page = per_page * 100 / hl_zoom_clamp(P_.scale);
+    if (per_page < 4) per_page = 4;
+    if (per_page > 24) per_page = 24;
     int pages = nf ? (nf + per_page - 1) / per_page : 1;
     if (A.page >= pages) A.page = pages - 1;
     if (A.page < 0) A.page = 0;
@@ -1176,7 +1279,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         if (P_.zebra && shown % 2 == 1)
             row_bg = A.dark ? CUI_RGB(0x1f2f36) : CUI_RGB(0xf7faf9);
         cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL,
-                .height = CUI_PX(P_.density == 1 ? 40 : P_.density == 2 ? 56 : 48),
+                .height = CUI_PX(zpx_min(P_.density == 1 ? 40 : P_.density == 2 ? 56 : 48, 36)),
                 .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER, .bg = row_bg,
                 .border = P_.grid ? 1 : 0, .border_color = C_BORDER,
                 .direction = CUI_DIRECTION_RTL) {
@@ -2425,6 +2528,7 @@ static int appearance_apply(cui_ctx *ui) {
             return 0;
         }
     }
+    A.prefs_draft.scale = hl_zoom_clamp(A.prefs_draft.scale);
     A.prefs = A.prefs_draft;
     prefs_save();
     if (A.prefs.theme_mode != 2) {
@@ -2469,11 +2573,63 @@ static void appearance_view(cui_ctx *ui) {
         text_r(ui, "تراکم", 13, C_TEXT, 1);
         cui_segmented(ui, "ap-density", densities, 3, &A.prefs_draft.density);
     }
+    /* Zoom (بزرگ‌نمایی): explicit 50-200% control. Draft value drives
+     * the live preview; Apply persists, Cancel discards, Reset
+     * returns the draft to 100%. Ctrl+Plus/Minus/0 anywhere. */
+    A.prefs_draft.scale = hl_zoom_clamp(A.prefs_draft.scale);
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 14, .gap = 10,
+            .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
+            .border = 1, .border_color = C_BORDER, .radius = P_.radius,
+            .direction = CUI_DIRECTION_RTL) {
+        cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "بزرگ‌نمایی (Zoom)", 14, C_TEXT, 1);
+            char pct[32], pct_label[64];
+            hl_format_money(pct, sizeof pct, A.prefs_draft.scale);
+            snprintf(pct_label, sizeof pct_label, "%s٪", pct);
+            text_r(ui, pct_label, 14, C_ACCENT, 1);
+            cui_spacer(ui);
+            text_r(ui, "میان‌بر: Ctrl+Plus / Ctrl+Minus / Ctrl+0", 11, C_MUTED, 0);
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_push_id(ui, "appearance-zoom-plus");
+            if (cui_button(ui, "+", .variant = CUI_BUTTON_OUTLINE))
+                A.prefs_draft.scale = hl_zoom_step(A.prefs_draft.scale, +1);
+            cui_pop_id(ui);
+            float zv = (float)A.prefs_draft.scale;
+            cui_box(ui, .width = CUI_FILL) {
+                if (cui_slider(ui, "بزرگ‌نمایی", &zv, HL_ZOOM_MIN, HL_ZOOM_MAX,
+                               .step = 5))
+                    A.prefs_draft.scale = hl_zoom_clamp((int)(zv + 0.5f));
+            }
+            cui_push_id(ui, "appearance-zoom-minus");
+            if (cui_button(ui, "−", .variant = CUI_BUTTON_OUTLINE))
+                A.prefs_draft.scale = hl_zoom_step(A.prefs_draft.scale, -1);
+            cui_pop_id(ui);
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            for (int i = 0; i < HL_ZOOM_PRESET_COUNT; i++) {
+                int preset = HL_ZOOM_PRESETS[i];
+                char pct[32], chip[64];
+                hl_format_money(pct, sizeof pct, preset);
+                snprintf(chip, sizeof chip, "%s٪", pct);
+                cui_push_id_int(ui, preset);
+                if (cui_button(ui, chip,
+                               .variant = A.prefs_draft.scale == preset
+                                              ? CUI_BUTTON_PRIMARY
+                                              : CUI_BUTTON_OUTLINE,
+                               .size = CUI_SIZE_SM))
+                    A.prefs_draft.scale = preset;
+                cui_pop_id(ui);
+            }
+        }
+    }
     struct { const char *label; int *v; float lo, hi; } sliders[] = {
         {"اندازه فونت", &A.prefs_draft.font_size, 11, 20},
         {"فونت جدول", &A.prefs_draft.table_font_size, 11, 18},
         {"اندازه آیکن", &A.prefs_draft.icon_size, 14, 28},
-        {"مقیاس رابط ٪", &A.prefs_draft.scale, 80, 140},
         {"شعاع گوشه‌ها", &A.prefs_draft.radius, 0, 16},
         {"عرض نوار کناری", &A.prefs_draft.sidebar_width, 180, 320},
         {"حرکت ٪ (۰ = کاهش‌یافته)", &A.prefs_draft.motion, 0, 150},
@@ -2535,7 +2691,12 @@ static void appearance_view(cui_ctx *ui) {
         }
         if (cui_button(ui, "بازنشانی به پیش‌فرض", .variant = CUI_BUTTON_GHOST)) {
             int keep_mode = A.prefs_draft.theme_mode;
+            /* Reset the draft only (zoom back to 100%); saved prefs
+             * stay untouched until Apply. */
+            char saved[sizeof A.prefs];
+            memcpy(saved, &A.prefs, sizeof saved);
             prefs_defaults();
+            memcpy(&A.prefs, saved, sizeof saved);
             A.prefs_draft.theme_mode = keep_mode;
             A.accent_hex_input[0] = 0;
             set_status_ok("پیش‌نویس ظاهر بازنشانی شد؛ برای ذخیره «اعمال» را بزنید.");
@@ -2941,7 +3102,13 @@ static void dispatch_action(const char *action_id, int entity_kind,
         if (!strcmp(action_id, "picker.cancel")) A.picker_kind = 0;
         return;
     case HL_ACT_APPEARANCE:
-        /* handled in appearance_view (needs cui_ctx for theme) */
+        if (!strcmp(action_id, "shell.zoom-in"))
+            zoom_set_persisted(hl_zoom_step(P_.scale, +1));
+        else if (!strcmp(action_id, "shell.zoom-out"))
+            zoom_set_persisted(hl_zoom_step(P_.scale, -1));
+        else if (!strcmp(action_id, "shell.zoom-reset"))
+            zoom_set_persisted(HL_ZOOM_DEFAULT);
+        /* other appearance actions handled in appearance_view */
         return;
     case HL_ACT_CONFIRM: {
         if (!strcmp(action_id, "dirty-dialog.discard")) {
@@ -2990,7 +3157,17 @@ static void frame(cui_ctx *ui) {
     apply_theme(ui);
     if (A.locked && strcmp(ROUTES[A.route].id, "login")) go("login");
     const HlRoute *route = &ROUTES[A.route];
-    /* Keyboard shortcuts (spec defaults). */
+    /* Keyboard shortcuts (spec defaults). Zoom: Ctrl+Plus (the '='
+     * key, with or without Shift), Ctrl+Minus, Ctrl+0 reset. These
+     * are not text-editing keys, so they work while a field is
+     * focused without disturbing typing. */
+    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_EQUAL) ||
+        cui_shortcut(ui, CUI_MOD_CTRL | CUI_MOD_SHIFT, CUI_KEY_EQUAL))
+        dispatch_action("shell.zoom-in", HL_ENT_NONE, 0, route->id);
+    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_MINUS))
+        dispatch_action("shell.zoom-out", HL_ENT_NONE, 0, route->id);
+    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_0))
+        dispatch_action("shell.zoom-reset", HL_ENT_NONE, 0, route->id);
     if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_K)) {
         snprintf(A.focus_id, sizeof A.focus_id, "global-search");
         A.cursor = strlen(A.search); A.anchor = -1; A.search_open = 1;
@@ -3021,11 +3198,19 @@ static void frame(cui_ctx *ui) {
                           !strcmp(route->id, "setup");
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_FILL,
             .bg = C_CANVAS) {
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
+        /* Clamp content to viewport-minus-sidebar: wide tables at
+         * high zoom truncate inside the scroll area instead of
+         * pushing the sidebar off-screen. */
+        float vw = cui_viewport_size(ui).x;
+        cui_size content_w = CUI_FILL;
+        if (!unauthenticated && vw > 0)
+            content_w = CUI_PX(vw - sidebar_width_px(ui));
+        cui_column(ui, .width = content_w, .height = CUI_FILL, .gap = 0) {
             /* Login/setup hide authenticated navigation (contract §0). */
             if (!unauthenticated) header(ui);
             cui_scroll(ui, .id = "content", .width = CUI_FILL, .height = CUI_FILL) {
-                cui_column(ui, .width = CUI_FILL, .pad = 32, .gap = 16,
+                cui_column(ui, .width = CUI_FILL,
+                           .pad = compact_layout(ui) ? 16 : 32, .gap = 16,
                            .direction = CUI_DIRECTION_RTL) {
                     /* title row: title right, actions left (RTL row) */
                     cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
@@ -3190,12 +3375,20 @@ int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
     int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0;
+    int win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
         else if (!strcmp(argv[i], "--route") && i + 1 < argc) {
             route = argv[++i]; route_explicit = 1;
         }
         else if (!strcmp(argv[i], "--screenshot") && i + 1 < argc) shot = argv[++i];
+        else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
+            int w = 0, h = 0;
+            if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 &&
+                w >= 800 && w <= 3840 && h >= 600 && h <= 2160) {
+                win_w = w; win_h = h;
+            }
+        }
         else if (!strcmp(argv[i], "--dark")) A.dark = 1;
         else if (!strcmp(argv[i], "--search") && i + 1 < argc) {
             snprintf(A.search, sizeof A.search, "%s", argv[++i]);
@@ -3281,7 +3474,7 @@ int main(int argc, char **argv) {
     }
     prefs_load();
     go(route);
-    cui_app_desc desc = {.title = "Helium — هلیوم", .width = 1440, .height = 900,
+    cui_app_desc desc = {.title = "Helium — هلیوم", .width = win_w, .height = win_h,
         .min_width = 1024, .min_height = 768,
         .theme = A.dark ? CUI_THEME_DARK : CUI_THEME_LIGHT,
         .follow_system_theme = A.prefs.theme_mode == 2,
@@ -3295,7 +3488,7 @@ int main(int argc, char **argv) {
         frame(cui_app_ui(app));
         frames++;
         if (shot && frames >= 12) {
-            int w = 1440, h = 900;
+            int w = win_w, h = win_h;
             unsigned char *rgba = malloc((size_t)w * h * 4);
             if (rgba && cui_app_screenshot(app, rgba, w, h))
                 write_ppm(shot, rgba, w, h);

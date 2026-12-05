@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+- Zoom (بزرگ‌نمایی) in Appearance: explicit 50-200% control replacing
+  the old 80-140% "مقیاس رابط" slider — slider (step 5), +/- steppers
+  (step 10), preset chips 75/100/125/150/175/200%, Persian % label,
+  live preview with Apply/Cancel/Reset draft semantics (reset is
+  draft-only now). Ctrl+Plus / Ctrl+Minus / Ctrl+0 zoom anywhere
+  (step 10, persisted immediately, Persian status). Single zoom
+  factor drives font_scale + control/row/field/sidebar dimensions
+  (no double-scaling); persisted as `ui.zoom` mirrored to legacy
+  `ui.scale`, theme JSON export/import carries both and old
+  ui.scale-only files still import. Layout verified at 50/100/150/
+  200% (1440x900) and 200% at 1024x768: sidebar auto icons-only at
+  >=175% (or >=150% narrow), compact stacking, content clamped to
+  viewport-minus-sidebar. tests/test_zoom.c covers clamp/step/
+  presets/theme back-compat/persistence.
 - UI Action Contract v2 tranche (docs/UI-ACTION-CONTRACT-V2.md,
   UI_ACTION_MATRIX.md, ui_actions.json: 821 actions inventoried,
   103 implemented / 718 partial): stable `route.action` dispatch

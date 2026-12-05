@@ -1,9 +1,9 @@
 {
  "contract": "docs/UI-ACTION-CONTRACT-V2.md",
- "total": 821,
+ "total": 825,
  "counts": {
-  "implemented": 103,
-  "partial": 718
+  "implemented": 106,
+  "partial": 719
  },
  "note": "implemented = registered route.action dispatch or explicit removal; partial = real control/handler exists but full per-action oracle (disabled/stale/permission/rollback/UI-event) not yet tested for that action; no action is marked tested from rendering alone.",
  "actions": [
@@ -50,6 +50,39 @@
    "status": "implemented",
    "expected": "Open user menu; no financial write.",
    "test": ""
+  },
+  {
+   "id": "shell.zoom-in",
+   "route": "shell",
+   "action": "zoom-in",
+   "caption": "Ctrl+Plus",
+   "handler": "dispatch_action",
+   "payload": "origin_route",
+   "status": "implemented",
+   "expected": "Zoom in 10 points (clamp 200), persist immediately, Persian % status; works while typing (not a text-editing key).",
+   "test": "tests/test_zoom.c (registry/step/clamp)"
+  },
+  {
+   "id": "shell.zoom-out",
+   "route": "shell",
+   "action": "zoom-out",
+   "caption": "Ctrl+Minus",
+   "handler": "dispatch_action",
+   "payload": "origin_route",
+   "status": "implemented",
+   "expected": "Zoom out 10 points (clamp 50), persist immediately, Persian % status.",
+   "test": "tests/test_zoom.c (registry/step/clamp)"
+  },
+  {
+   "id": "shell.zoom-reset",
+   "route": "shell",
+   "action": "zoom-reset",
+   "caption": "Ctrl+0",
+   "handler": "dispatch_action",
+   "payload": "origin_route",
+   "status": "implemented",
+   "expected": "Reset zoom to 100%, persist immediately, Persian % status.",
+   "test": "tests/test_zoom.c (registry/step/clamp)"
   },
   {
    "id": "shell.profile",
@@ -7906,15 +7939,15 @@
    "test": ""
   },
   {
-   "id": "appearance.scale",
+   "id": "appearance.zoom",
    "route": "appearance",
-   "action": "scale",
-   "caption": "مقیاس رابط",
+   "action": "zoom",
+   "caption": "بزرگ‌نمایی (Zoom)",
    "handler": "main.c (see FEATURE_MATRIX)",
    "payload": "origin_route",
    "status": "partial",
-   "expected": "80–150%, default 100%, step 5; combine once with OS DPI, reflow.",
-   "test": ""
+   "expected": "50-200%, default 100%, slider step 5, live preview, draft until Apply; stored ui.zoom + legacy ui.scale mirror; single zoom factor (no double-scaling).",
+   "test": "tests/test_zoom.c (clamp/presets/theme/persistence)"
   },
   {
    "id": "appearance.density",
@@ -8236,26 +8269,37 @@
    "test": ""
   },
   {
-   "id": "appearance.scale-minus",
+   "id": "appearance.zoom-minus",
    "route": "appearance",
-   "action": "scale-minus",
+   "action": "zoom-minus",
    "caption": "−",
    "handler": "main.c (see FEATURE_MATRIX)",
    "payload": "origin_route",
    "status": "partial",
-   "expected": "Decrease only scale by its configured step (scale 5 percentage points, others 1 unit); clamp at bound, update input and preview, no persistence until Apply.",
-   "test": ""
+   "expected": "Decrease draft zoom by 10 points, clamp 50, live preview, no persistence until Apply.",
+   "test": "tests/test_zoom.c (step/clamp)"
   },
   {
-   "id": "appearance.scale-plus",
+   "id": "appearance.zoom-plus",
    "route": "appearance",
-   "action": "scale-plus",
+   "action": "zoom-plus",
    "caption": "+",
    "handler": "main.c (see FEATURE_MATRIX)",
    "payload": "origin_route",
    "status": "partial",
-   "expected": "Increase only scale by its configured step (scale 5 percentage points, others 1 unit); clamp at bound, update input and preview, no persistence until Apply.",
-   "test": ""
+   "expected": "Increase draft zoom by 10 points, clamp 200, live preview, no persistence until Apply.",
+   "test": "tests/test_zoom.c (step/clamp)"
+  },
+  {
+   "id": "appearance.zoom-preset",
+   "route": "appearance",
+   "action": "zoom-preset",
+   "caption": "۷۵٪/۱۰۰٪/۱۲۵٪/۱۵۰٪/۱۷۵٪/۲۰۰٪",
+   "handler": "main.c (see FEATURE_MATRIX)",
+   "payload": "origin_route",
+   "status": "partial",
+   "expected": "Preset chip sets draft zoom to exactly that percent, live preview, no persistence until Apply.",
+   "test": "tests/test_zoom.c (presets)"
   },
   {
    "id": "appearance.radius-minus",

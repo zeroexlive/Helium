@@ -432,7 +432,7 @@ int hl_notifications(hl_db *db, hl_notification *out, int cap, int *count) {
 /* --- theme JSON: only ui.* preference keys, validated --- */
 static const char *THEME_KEYS[] = {
     "ui.theme_mode", "ui.accent", "ui.accent_hex", "ui.font_size",
-    "ui.table_font_size", "ui.icon_size", "ui.scale", "ui.density",
+    "ui.table_font_size", "ui.icon_size", "ui.scale", "ui.zoom", "ui.density",
     "ui.radius", "ui.sidebar_width", "ui.sidebar_collapsed", "ui.zebra",
     "ui.grid", "ui.contrast", "ui.digits", "ui.language", "ui.direction",
     "ui.motion", NULL};
@@ -450,7 +450,15 @@ int hl_theme_export(hl_db *db, const char *path) {
     int first = 1;
     for (int i = 0; THEME_KEYS[i]; i++) {
         char v[128] = "";
-        if (hl_get_setting(db, THEME_KEYS[i], v, sizeof v) != HL_OK) continue;
+        if (hl_get_setting(db, THEME_KEYS[i], v, sizeof v) != HL_OK) {
+            /* Zoom mirror: a legacy DB may hold only ui.scale (or
+             * only ui.zoom); export both keys with the same value. */
+            const char *mirror = !strcmp(THEME_KEYS[i], "ui.zoom") ? "ui.scale"
+                               : !strcmp(THEME_KEYS[i], "ui.scale") ? "ui.zoom"
+                               : NULL;
+            if (!mirror || hl_get_setting(db, mirror, v, sizeof v) != HL_OK)
+                continue;
+        }
         fprintf(f, "%s\n    \"%s\": \"", first ? "" : ",", THEME_KEYS[i]);
         json_escape(f, v);
         fprintf(f, "\"");
@@ -464,7 +472,10 @@ static int theme_value_valid(const char *key, const char *v) {
     /* Numeric ranges for size-like keys; short tokens otherwise. */
     struct { const char *key; long lo, hi; } ranges[] = {
         {"ui.font_size", 10, 24}, {"ui.table_font_size", 10, 24},
-        {"ui.icon_size", 12, 32}, {"ui.scale", 80, 150},
+        {"ui.icon_size", 12, 32},
+        /* Zoom 50-200%; ui.scale is the legacy key for the same
+         * value, so old theme files (80-150) still import. */
+        {"ui.scale", 50, 200}, {"ui.zoom", 50, 200},
         {"ui.radius", 0, 16}, {"ui.sidebar_width", 180, 320},
         {"ui.theme_mode", 0, 2}, {"ui.accent", 0, 5}, {"ui.density", 0, 2},
         {"ui.sidebar_collapsed", 0, 1}, {"ui.zebra", 0, 1}, {"ui.grid", 0, 1},
@@ -532,6 +543,28 @@ int hl_theme_import(hl_db *db, const char *path) {
     }
     free(buf);
     if (!pairs) return hl_fail(db, HL_ERR_VALIDATION, "theme file has no preferences");
+    /* Zoom back-compat: old files carry only ui.scale, new ones may
+     * carry only ui.zoom. Sync the pair so a stale mirror in the DB
+     * can never override the imported zoom. ui.zoom wins if both
+     * are present and differ. */
+    {
+        int scale_i = -1, zoom_i = -1;
+        for (int i = 0; i < pairs; i++) {
+            if (!strcmp(keys[i], "ui.scale")) scale_i = i;
+            if (!strcmp(keys[i], "ui.zoom")) zoom_i = i;
+        }
+        if (zoom_i >= 0 && scale_i >= 0)
+            snprintf(vals[scale_i], sizeof vals[scale_i], "%s", vals[zoom_i]);
+        else if (zoom_i >= 0 && pairs < 32) {
+            snprintf(keys[pairs], sizeof keys[pairs], "ui.scale");
+            snprintf(vals[pairs], sizeof vals[pairs], "%s", vals[zoom_i]);
+            pairs++;
+        } else if (scale_i >= 0 && pairs < 32) {
+            snprintf(keys[pairs], sizeof keys[pairs], "ui.zoom");
+            snprintf(vals[pairs], sizeof vals[pairs], "%s", vals[scale_i]);
+            pairs++;
+        }
+    }
     if (hl_begin(db)) return HL_ERR;
     int rc = HL_OK;
     for (int i = 0; i < pairs && rc == HL_OK; i++)

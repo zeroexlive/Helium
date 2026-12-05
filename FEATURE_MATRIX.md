@@ -1,7 +1,7 @@
 # Helium feature matrix
 
 Audit against `docs/FUNCTIONAL-UI-SPEC.md` and `docs/UI-ACTION-CONTRACT-V2.md`
-(821 actions: 103 implemented / 718 partial in `UI_ACTION_MATRIX.md` +
+(825 actions: 106 implemented / 719 partial in `UI_ACTION_MATRIX.md` +
 `ui_actions.json`; partial = real handler, full per-action oracle not run).
 Status meanings: **implemented** = handler + service + persistence work;
 **tested** = covered by an automated test in `tests/test_core.c` /
@@ -77,7 +77,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
 | setup | partial | authenticated shell/nav hidden; first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
 | login | partial | authenticated shell/nav hidden; password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |
-| appearance | partial | theme light/dark/system, accent presets + custom HEX contrast check, font/table/icon size, scale, density, radius, sidebar width/collapsed, zebra/grid, contrast, motion, live preview, apply/save-close/cancel/reset, theme JSON export/import (validated), persisted `ui.*`; Latin digits + full English LTR are stored/partial only |
+| appearance | partial | theme light/dark/system, accent presets + custom HEX contrast check, font/table/icon size, zoom 50-200% (slider/steppers/presets, Ctrl+Plus/Minus/0, persisted ui.zoom+ui.scale), density, radius, sidebar width/collapsed, zebra/grid, contrast, motion, live preview, apply/save-close/cancel/reset, theme JSON export/import (validated), persisted `ui.*`; Latin digits + full English LTR are stored/partial only |
 
 ## Core (§4/§6)
 

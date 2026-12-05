@@ -163,6 +163,17 @@ if(HELIUM_SANITIZERS)
   set_tests_properties(actions PROPERTIES ENVIRONMENT
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
 endif()
+add_executable(helium-zoom-test tests/test_zoom.c)
+target_link_libraries(helium-zoom-test PRIVATE helium-core)
+helium_defaults(helium-zoom-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-zoom-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME zoom COMMAND helium-zoom-test)
+if(HELIUM_SANITIZERS)
+  set_tests_properties(zoom PROPERTIES ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
+endif()
 
 if(NOT HELIUM_CORE_ONLY)
   set(CUI_TEXT_SHAPING ON CACHE BOOL "Shape static Arabic/Persian text" FORCE)

@@ -1,7 +1,7 @@
 # Helium UI action matrix (Contract v2)
 
-Inventory of all 821 named actions in `docs/UI-ACTION-CONTRACT-V2.md`.
-Counts: implemented 103, partial 718, blocked 0.
+Inventory of all 825 named actions (821 contract + zoom additions) in `docs/UI-ACTION-CONTRACT-V2.md`.
+Counts: implemented 106, partial 719, blocked 0.
 Machine-readable version: `ui_actions.json` (same rows).
 
 Status honesty: **implemented** = stable `route.action` registered in
@@ -18,6 +18,9 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `shell.theme` | تغییر تم | implemented | dispatch_action | origin_route |  |
 | `shell.backup` | پشتیبان / shield icon | implemented | dispatch_action | origin_route |  |
 | `shell.avatar` | منوی کاربر | implemented | dispatch_action | origin_route |  |
+| `shell.zoom-in` | Ctrl+Plus | implemented | dispatch_action | origin_route | test_zoom |
+| `shell.zoom-out` | Ctrl+Minus | implemented | dispatch_action | origin_route | test_zoom |
+| `shell.zoom-reset` | Ctrl+0 | implemented | dispatch_action | origin_route | test_zoom |
 | `shell.profile` | پروفایل | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `shell.switch-business` | تغییر کسب‌وکار | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `shell.lock` | قفل | implemented | dispatch_action | origin_route |  |
@@ -732,7 +735,7 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `appearance.font-size` | اندازه فونت | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.table-size` | اندازه فونت جدول | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.icon-size` | اندازه آیکون | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
-| `appearance.scale` | مقیاس رابط | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
+| `appearance.zoom` | بزرگ‌نمایی (Zoom) ۵۰–۲۰۰٪ | partial | main.c (see FEATURE_MATRIX) | origin_route | test_zoom |
 | `appearance.density` | تراکم | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.radius` | گردی گوشه‌ها | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.sidebar-mode` | نوار کناری | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
@@ -762,8 +765,9 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `appearance.table-size-plus` | + | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.icon-size-minus` | − | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.icon-size-plus` | + | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
-| `appearance.scale-minus` | − | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
-| `appearance.scale-plus` | + | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
+| `appearance.zoom-minus` | − | partial | main.c (see FEATURE_MATRIX) | origin_route | test_zoom |
+| `appearance.zoom-plus` | + | partial | main.c (see FEATURE_MATRIX) | origin_route | test_zoom |
+| `appearance.zoom-preset` | ۷۵٪–۲۰۰٪ | partial | main.c (see FEATURE_MATRIX) | origin_route | test_zoom |
 | `appearance.radius-minus` | − | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.radius-plus` | + | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `appearance.sidebar-width-minus` | − | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
