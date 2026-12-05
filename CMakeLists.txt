@@ -97,7 +97,7 @@ endif()
 
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c src/core/seed.c
-  src/core/pdf.c src/core/spec.c)
+  src/core/pdf.c src/core/spec.c src/core/auth.c)
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
 # SQL files (schema/sample) are read at runtime, never embedded. These are
@@ -106,6 +106,21 @@ target_compile_definitions(helium-core PRIVATE
   HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
   HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium")
 target_link_libraries(helium-core PUBLIC helium_sqlite)
+# Argon2id password/recovery verifiers via libsodium (preferred);
+# OpenSSL PBKDF2 remains the fallback in auth.c.
+find_package(PkgConfig QUIET)
+if(PkgConfig_FOUND)
+  pkg_check_modules(HELIUM_SODIUM libsodium)
+endif()
+if(HELIUM_SODIUM_FOUND)
+  target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_SODIUM)
+  target_include_directories(helium-core PRIVATE ${HELIUM_SODIUM_INCLUDE_DIRS})
+  target_link_libraries(helium-core PUBLIC ${HELIUM_SODIUM_LIBRARIES})
+  target_link_directories(helium-core PUBLIC ${HELIUM_SODIUM_LIBRARY_DIRS})
+  message(STATUS "Helium: Argon2id password hashing via libsodium ${HELIUM_SODIUM_VERSION}")
+else()
+  message(WARNING "libsodium not found: password hashing falls back to OpenSSL PBKDF2")
+endif()
 find_package(OpenSSL QUIET)
 if(OPENSSL_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_OPENSSL)
@@ -172,6 +187,18 @@ endif()
 add_test(NAME zoom COMMAND helium-zoom-test)
 if(HELIUM_SANITIZERS)
   set_tests_properties(zoom PROPERTIES ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
+endif()
+
+add_executable(helium-onboarding-test tests/test_onboarding.c)
+target_link_libraries(helium-onboarding-test PRIVATE helium-core)
+helium_defaults(helium-onboarding-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-onboarding-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME onboarding COMMAND helium-onboarding-test)
+if(HELIUM_SANITIZERS)
+  set_tests_properties(onboarding PROPERTIES ENVIRONMENT
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
 endif()
 

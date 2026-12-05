@@ -1,7 +1,8 @@
 # Helium feature matrix
 
-Audit against `docs/FUNCTIONAL-UI-SPEC.md` and `docs/UI-ACTION-CONTRACT-V2.md`
-(825 actions: 106 implemented / 719 partial in `UI_ACTION_MATRIX.md` +
+Audit against `docs/FUNCTIONAL-UI-SPEC.md`, `docs/UI-ACTION-CONTRACT-V2.md`
+and `docs/OFFLINE-ONBOARDING-SPEC.md`
+(944 actions: 106 implemented / 838 partial in `UI_ACTION_MATRIX.md` +
 `ui_actions.json`; partial = real handler, full per-action oracle not run).
 Status meanings: **implemented** = handler + service + persistence work;
 **tested** = covered by an automated test in `tests/test_core.c` /
@@ -9,7 +10,7 @@ Status meanings: **implemented** = handler + service + persistence work;
 **blocked** = not implemented / cannot work yet. Rendered-only controls
 are never marked done. Alpha: not production-ready, no tax compliance.
 
-Summary (routes): 0 fully implemented, 50 partial, 0 blocked.
+Summary (routes): 0 fully implemented, 50 partial, 0 blocked (plus 21 onboarding/security routes, all partial).
 Core acceptance §6.2 and the original acceptance scenario are tested.
 
 ## Global shell
@@ -100,3 +101,22 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Single-instance, clean shutdown | partial | not enforced |
 | Windows/MSVC | blocked | untested |
 | IME composition | partial | committed text only, joined/shaped display |
+
+
+## Offline onboarding & local security
+
+| Control | Status | Evidence / gap |
+|---|---|---|
+| Startup state machine | implemented, tested | `hl_workspace_inspect`/`hl_startup_state`: no workspace -> welcome (no DB file created), protected -> login (never auto-login; remember business/username only), unprotected single/saved -> dashboard, multi-user -> account select, corrupt -> startup-error with retry/choose/restore; `tests/test_onboarding.c` |
+| Setup wizard | partial | welcome -> business -> fiscal -> warehouse/cash -> admin protection choice -> recovery-key (protected) -> backup/appearance -> review -> atomic create -> success; back preserves nonsecret draft, cancel confirmation, inline Persian validation, no predefined values; window-close cancel confirm not implemented |
+| Atomic workspace create | implemented, tested | temp sibling + validate + publish, refuses overwrite of configured/corrupt workspace, zero opening balances create no documents; no explicit setup operation key/idempotency record |
+| Password verifier | implemented, tested | Argon2id via libsodium (`crypto_pwhash`, ops=2, mem=16 MiB) when available; PBKDF2-HMAC-SHA256 (OpenSSL, 210k) fallback + legacy verify with upgrade on login; never plaintext, never hand-rolled |
+| Recovery key | implemented, tested | 160-bit CSPRNG, Crockford grouped, salted verifier only, shown once, acknowledgement required; one-shot 300s grant (hash stored) for remove/rotate, consumed on use |
+| Set/change/remove password | implemented, tested (core) | current-password or recovery-key verification, confirm-remove, removed/no-password states, sessions invalidated on credential change; UI-event oracle not run |
+| Auth errors + throttling | implemented, tested | generic error; persistent capped delay (from 3 failures, 2^(n-3)s, cap 300s), no permanent lockout |
+| Lock/logout | implemented | protected lock -> login; unprotected lock explains and suggests logout; logout clears session/secrets, protected -> login, unprotected -> account select |
+| Restore | partial | inspect integrity/version on temp copy, import to new workspace only (never replaces active DB), routes by restored protection; encrypted-backup decryption not implemented (secret field does not decrypt) |
+| Service-layer session/role checks | partial | startup/UI gating only; not every accounting service checks session/role |
+| Multi-business switching | partial | workspace manifest + choose/restore-to-new; login business field is prefill/display, not a full selector |
+| Auto-backup scheduling | partial | preference persisted; no background scheduler while running |
+| English LTR onboarding | partial | language choice persisted; onboarding UI remains Persian-first |

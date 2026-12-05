@@ -78,6 +78,42 @@ typedef struct {
     int dirty; char pending_nav[48];
     char theme_path[256];
     char accent_hex_input[16];
+    /* offline onboarding / local security */
+    int authenticated;
+    char db_path[512];
+    char auth_user[128];
+    struct {
+        char biz_name[128], owner[128], tax[64], phone[64], address[256];
+        char fiscal_start[32], fiscal_end[32];
+        int currency_idx, display_idx, calendar_idx;
+        char warehouse[128], cash[128];
+        char admin_name[128], admin_user[128];
+        int protected_mode;
+        char pw[160], pw2[160];
+        char recovery_key[64];
+        int recovery_ack, demo_recovery;
+        hl_credential staged;
+        int staged_context; /* 0 setup 1 set-password 2 rotate */
+        char backup_path[512];
+        int backup_auto, theme_idx, lang_idx;
+        int review_ack;
+        char login_business[128], login_user[128], login_pw[160];
+        int remember;
+        int remove_method; /* 0 password 1 recovery key */
+        char remove_secret[160], remove_origin[32], grant_token[64];
+        int confirm_ack;
+        char set_pw[160], set_pw2[160];
+        char change_cur[160], change_new[160], change_confirm[160];
+        char rotate_pw[160];
+        int rotate_auth_open;
+        char restore_path[512], restore_dest[512], restore_secret[160];
+        char restore_summary[512];
+        int restore_ack, restore_inspected;
+        char cancel_from[48], restore_origin[48];
+        char error[256];
+        int show_pw[8];
+        char selected_user[128];
+    } ob;
 } App;
 static App A;
 static void set_status_ok(const char *msg);
@@ -85,6 +121,9 @@ static void set_status_err(void);
 static void dispatch_action(const char *action_id, int entity_kind,
                             int64_t entity_id, const char *origin_route);
 static void request_nav(const char *route_id);
+static void ob_action(const char *action_id);
+static int is_onboarding_route(const char *id);
+static void ob_wipe_secrets(void);
 
 static const HlRoute *route_by_id(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
@@ -101,22 +140,40 @@ static void go(const char *id) {
 /* Persisted session: lock/logout write through to the DB so they
  * survive restart; login/setup save an active session (core). */
 static void lock_session_ui(void) {
+    /* Unprotected accounts have no meaningful password lock. */
+    if (!A.db || hl_user_protection(A.db, A.auth_user) != 1) {
+        set_status_ok("این حساب رمز عبور ندارد؛ قفل رمز برای آن فعال نیست. از «خروج از حساب» استفاده کنید.");
+        return;
+    }
     hl_session_lock(A.db);
     A.locked = 1;
-    A.form_route[0] = 0; /* re-prefill login from saved session */
+    A.authenticated = 0;
+    ob_wipe_secrets();
+    snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", A.auth_user);
     go("login");
     set_status_ok("نشست قفل شد. برای ادامه وارد شوید.");
 }
 static void logout_session_ui(void) {
-    hl_session_logout(A.db);
+    if (A.db) hl_session_logout(A.db);
     A.locked = 1;
-    A.form_route[0] = 0;
-    go("login");
-    set_status_ok("خارج شدید. برای ورود دوباره وارد شوید.");
+    A.authenticated = 0;
+    ob_wipe_secrets();
+    A.show_user_menu = 0;
+    /* Route by startup policy, not hardcoded login: protected ->
+     * login, unprotected -> account selection. */
+    if (A.db && hl_user_protection(A.db, A.auth_user) == 1) {
+        snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", A.auth_user);
+        go("login");
+    } else {
+        go("no-password");
+    }
+    set_status_ok("خارج شدید.");
 }
 static void current_username(char *out, size_t cap) {
     hl_session s;
     out[0] = 0;
+    if (A.auth_user[0]) { snprintf(out, cap, "%s", A.auth_user); return; }
+    if (!A.db) return;
     if (hl_session_get(A.db, &s) == HL_OK && s.username[0])
         snprintf(out, cap, "%s", s.username);
     else
@@ -131,7 +188,7 @@ static void prefs_defaults(void) {
 }
 static int pref_get_int(const char *key, int def) {
     char v[64] = "";
-    if (hl_get_setting(A.db, key, v, sizeof v) == HL_OK && v[0]) return atoi(v);
+    if (A.db && hl_get_setting(A.db, key, v, sizeof v) == HL_OK && v[0]) return atoi(v);
     return def;
 }
 static void prefs_load(void) {
@@ -171,9 +228,10 @@ static void prefs_load(void) {
 }
 static void pref_set_int(const char *key, int v) {
     char buf[32]; snprintf(buf, sizeof buf, "%d", v);
-    hl_set_setting(A.db, key, buf);
+    if (A.db) hl_set_setting(A.db, key, buf);
 }
 static void prefs_save(void) {
+    if (!A.db) return;
     pref_set_int("ui.theme_mode", A.prefs.theme_mode);
     pref_set_int("ui.accent", A.prefs.accent);
     hl_set_setting(A.db, "ui.accent_hex", A.prefs.accent_hex);
@@ -1027,6 +1085,10 @@ static void header(cui_ctx *ui) {
             if (cui_button(ui, "کاربران و دسترسی", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
                 A.show_user_menu = 0; go("users");
             }
+            if (cui_button(ui, "امنیت و ورود", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
+                A.show_user_menu = 0;
+                dispatch_action("dashboard.security", HL_ENT_NONE, 0, "dashboard");
+            }
             if (cui_button(ui, "قفل نشست", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
                 A.show_user_menu = 0; lock_session_ui();
             }
@@ -1435,8 +1497,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 else { hl_find_document_by_number(A.db,c0,&eid,NULL); ekind=HL_ENT_DOCUMENT; }
                 char act[80];
                 int no_detail = !strcmp(route->id,"expenses") ||
-                    !strncmp(route->id,"report-",7) && strcmp(route->id,"report-contacts") &&
-                    strcmp(route->id,"report-stock") && strcmp(route->id,"report-returns");
+                    (!strncmp(route->id,"report-",7) && strcmp(route->id,"report-contacts") &&
+                    strcmp(route->id,"report-stock") && strcmp(route->id,"report-returns"));
                 if (!no_detail) {
                     snprintf(act,sizeof act,"%s.detail",route->id);
                     cui_push_disabled(ui, eid==0 && strcmp(route->id,"backup") && strcmp(route->id,"users"));
@@ -3362,10 +3424,1049 @@ static void dispatch_action(const char *action_id, int entity_kind,
     case HL_ACT_CANCEL:
         A.confirm_kind = 0; A.confirm_entity = 0; A.pending_nav[0] = 0;
         return;
+    case HL_ACT_ONBOARDING:
+        ob_action(action_id);
+        return;
     default:
         assert(0 && "handler without implementation");
         set_status_ok("این عملیات پیاده نشده است.");
         return;
+    }
+}
+
+/* --- Offline onboarding / login / security (split-card design) --- */
+static int is_onboarding_route(const char *id) {
+    static const char *ids[] = {
+        "welcome", "setup-business", "setup-fiscal", "setup-warehouse",
+        "admin", "recovery-key", "setup-backup", "review", "success",
+        "login", "login-error", "security", "set-password",
+        "change-password", "remove-password", "confirm-remove",
+        "removed", "no-password", "restore", "restore-review",
+        "cancel-setup", "startup-error", "setup", NULL};
+    for (int i = 0; ids[i]; i++) if (!strcmp(id, ids[i])) return 1;
+    return 0;
+}
+static void ob_wipe_buf(char *buf, size_t cap) {
+    volatile char *v = buf;
+    for (size_t i = 0; i < cap; i++) v[i] = 0;
+}
+static void ob_wipe_secrets(void) {
+    ob_wipe_buf(A.ob.pw, sizeof A.ob.pw);
+    ob_wipe_buf(A.ob.pw2, sizeof A.ob.pw2);
+    ob_wipe_buf(A.ob.login_pw, sizeof A.ob.login_pw);
+    ob_wipe_buf(A.ob.remove_secret, sizeof A.ob.remove_secret);
+    ob_wipe_buf(A.ob.set_pw, sizeof A.ob.set_pw);
+    ob_wipe_buf(A.ob.set_pw2, sizeof A.ob.set_pw2);
+    ob_wipe_buf(A.ob.change_cur, sizeof A.ob.change_cur);
+    ob_wipe_buf(A.ob.change_new, sizeof A.ob.change_new);
+    ob_wipe_buf(A.ob.change_confirm, sizeof A.ob.change_confirm);
+    ob_wipe_buf(A.ob.rotate_pw, sizeof A.ob.rotate_pw);
+    ob_wipe_buf(A.ob.restore_secret, sizeof A.ob.restore_secret);
+    memset(A.ob.show_pw, 0, sizeof A.ob.show_pw);
+}
+static void ob_error(const char *msg) {
+    snprintf(A.ob.error, sizeof A.ob.error, "%s", msg);
+}
+static void ob_go(const char *id) {
+    /* Secrets never survive navigation; staged verifiers/recovery key
+     * survive only into recovery-key / confirm-remove. */
+    ob_wipe_secrets();
+    if (strcmp(id, "recovery-key") && strcmp(id, "setup-backup") &&
+        strcmp(id, "review")) {
+        /* keep staged credential through backup/review for setup */
+    }
+    A.ob.error[0] = 0;
+    go(id);
+}
+static void manifest_write(const char *path) {
+    const char *home = getenv("HOME");
+    if (!home) return;
+    char dir[512], file[640];
+    snprintf(dir, sizeof dir, "%s/.local/share/helium", home);
+    char buf[512];
+    snprintf(buf, sizeof buf, "%s", dir);
+    for (char *p = buf + 1; *p; p++)
+        if (*p == '/') { *p = 0; mkdir(buf, 0755); *p = '/'; }
+    mkdir(dir, 0755);
+    snprintf(file, sizeof file, "%s/workspace.txt", dir);
+    FILE *f = fopen(file, "w");
+    if (f) { fprintf(f, "%s\n", path); fclose(f); }
+}
+static int ob_open_workspace(const char *path) {
+    char err[256] = "";
+    hl_db *db = hl_open(path, err, sizeof err);
+    if (!db) return 0;
+    if (A.db) hl_close(A.db);
+    A.db = db;
+    snprintf(A.db_path, sizeof A.db_path, "%s", path);
+    A.prefs_loaded = 0;
+    prefs_load();
+    manifest_write(path);
+    return 1;
+}
+static void ob_enter_dashboard(const char *username) {
+    snprintf(A.auth_user, sizeof A.auth_user, "%s", username);
+    A.authenticated = 1;
+    A.locked = 0;
+    ob_wipe_secrets();
+    go("dashboard");
+}
+static int ob_nonempty(const char *s) {
+    while (s && *s == ' ') s++;
+    return s && *s;
+}
+static int ob_valid_date(const char *s) {
+    if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-') return 0;
+    for (int i = 0; i < 10; i++) {
+        if (i == 4 || i == 7) continue;
+        if (s[i] < '0' || s[i] > '9') return 0;
+    }
+    int mo = atoi(s + 5), day = atoi(s + 8);
+    return mo >= 1 && mo <= 12 && day >= 1 && day <= 31;
+}
+static void ob_cancel_setup(const char *from) {
+    snprintf(A.ob.cancel_from, sizeof A.ob.cancel_from, "%s", from);
+    ob_wipe_secrets();
+    go("cancel-setup");
+}
+static void ob_action(const char *id) {
+    A.ob.error[0] = 0;
+    if (!strcmp(id, "welcome.new")) {
+        char keep_user[128], keep_biz[128];
+        snprintf(keep_user, sizeof keep_user, "%s", A.ob.login_user);
+        snprintf(keep_biz, sizeof keep_biz, "%s", A.ob.login_business);
+        memset(&A.ob, 0, sizeof A.ob);
+        snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", keep_user);
+        snprintf(A.ob.login_business, sizeof A.ob.login_business, "%s", keep_biz);
+        A.ob.remember = 1;
+        ob_go("setup-business");
+    } else if (!strcmp(id, "welcome.restore")) {
+        snprintf(A.ob.restore_origin, sizeof A.ob.restore_origin, "welcome");
+        ob_go("restore");
+    } else if (!strcmp(id, "welcome.exit") || !strcmp(id, "login.exit") ||
+               !strcmp(id, "no-password.exit") ||
+               !strcmp(id, "startup-error.exit") ||
+               !strcmp(id, "shell.window-close")) {
+        cui_app_quit(NULL);
+    } else if (!strcmp(id, "business.next")) {
+        if (!ob_nonempty(A.ob.biz_name)) ob_error("نام کسب‌وکار الزامی است.");
+        else ob_go("setup-fiscal");
+    } else if (!strcmp(id, "business.back")) ob_go("welcome");
+    else if (!strcmp(id, "business.cancel")) ob_cancel_setup("setup-business");
+    else if (!strcmp(id, "fiscal.next")) {
+        if (!ob_valid_date(A.ob.fiscal_start) || !ob_valid_date(A.ob.fiscal_end))
+            ob_error("تاریخ شروع و پایان سال مالی را با قالب YYYY-MM-DD وارد کنید.");
+        else if (strcmp(A.ob.fiscal_end, A.ob.fiscal_start) < 0)
+            ob_error("پایان سال مالی نمی‌تواند پیش از شروع آن باشد.");
+        else ob_go("setup-warehouse");
+    } else if (!strcmp(id, "fiscal.back")) ob_go("setup-business");
+    else if (!strcmp(id, "fiscal.cancel")) ob_cancel_setup("setup-fiscal");
+    else if (!strcmp(id, "warehouse.next")) {
+        if (!ob_nonempty(A.ob.warehouse) || !ob_nonempty(A.ob.cash))
+            ob_error("نام انبار و نام صندوق الزامی است.");
+        else ob_go("admin");
+    } else if (!strcmp(id, "warehouse.back")) ob_go("setup-fiscal");
+    else if (!strcmp(id, "warehouse.cancel")) ob_cancel_setup("setup-warehouse");
+    else if (!strcmp(id, "admin.next")) {
+        if (!ob_nonempty(A.ob.admin_name) || !ob_nonempty(A.ob.admin_user))
+            ob_error("نام نمایشی و نام کاربری مدیر الزامی است.");
+        else if (A.ob.protected_mode) {
+            if (strlen(A.ob.pw) < 12 || strlen(A.ob.pw) > 128)
+                ob_error("رمز عبور باید ۱۲ تا ۱۲۸ نویسه باشد.");
+            else if (strcmp(A.ob.pw, A.ob.pw2) != 0)
+                ob_error("رمز عبور و تکرار آن یکسان نیست.");
+            else if (hl_credential_prepare(A.ob.pw, &A.ob.staged,
+                                           A.ob.recovery_key,
+                                           sizeof A.ob.recovery_key) != HL_OK)
+                ob_error("ساخت کلید اضطراری انجام نشد. دوباره تلاش کنید.");
+            else {
+                A.ob.staged_context = 0;
+                A.ob.recovery_ack = 0;
+                A.ob.demo_recovery = 0;
+                ob_go("recovery-key");
+            }
+        } else {
+            memset(&A.ob.staged, 0, sizeof A.ob.staged);
+            ob_wipe_buf(A.ob.recovery_key, sizeof A.ob.recovery_key);
+            ob_go("setup-backup");
+        }
+    } else if (!strcmp(id, "admin.back")) ob_go("setup-warehouse");
+    else if (!strcmp(id, "admin.cancel")) ob_cancel_setup("admin");
+    else if (!strcmp(id, "admin.mode")) {
+        if (!A.ob.protected_mode) {
+            ob_wipe_buf(A.ob.pw, sizeof A.ob.pw);
+            ob_wipe_buf(A.ob.pw2, sizeof A.ob.pw2);
+        }
+    } else if (!strcmp(id, "recovery-key.copy")) {
+        if (A.ob.demo_recovery || !A.ob.recovery_key[0])
+            ob_error("کلید نمایشی قابل کپی نیست.");
+        else
+            set_status_ok("کلید کپی شد؛ مراقب دسترسی دیگران به حافظه موقت باشید.");
+        /* actual clipboard write happens in the view (needs cui_ctx) */
+        extern int ob_clipboard_pending;
+        ob_clipboard_pending = !A.ob.demo_recovery && A.ob.recovery_key[0];
+    } else if (!strcmp(id, "recovery-key.save")) {
+        if (A.ob.demo_recovery || !A.ob.recovery_key[0]) {
+            ob_error("کلید نمایشی قابل ذخیره نیست.");
+        } else {
+            char path[512] = "helium-recovery-key.txt";
+            cui_file_dialog_opts opts = {.kind = CUI_FILE_SAVE,
+                .title = "ذخیره کلید اضطراری", .filter_name = "Text",
+                .filter = "txt", .default_name = path};
+            if (cui_app_file_dialog(NULL, &opts, path, sizeof path)) {
+                FILE *f = fopen(path, "w");
+                if (f) {
+                    fprintf(f, "Helium offline recovery key\n%s\n"
+                               "Keep this file outside the device.\n",
+                            A.ob.recovery_key);
+                    fclose(f);
+                    chmod(path, 0600);
+                    set_status_ok("کلید در فایل انتخابی ذخیره شد.");
+                } else ob_error("نوشتن فایل کلید انجام نشد.");
+            }
+        }
+    } else if (!strcmp(id, "recovery-key.next")) {
+        if (A.ob.demo_recovery) ob_error("این کلید نمایشی است و معتبر نیست.");
+        else if (!A.ob.recovery_ack)
+            ob_error("ابتدا تأیید کنید کلید را در جای امن ذخیره کرده‌اید.");
+        else if (A.ob.staged_context == 0) ob_go("setup-backup");
+        else if (A.ob.staged_context == 1) {
+            if (hl_credential_commit(A.db, A.auth_user, &A.ob.staged) == HL_OK) {
+                hl_session_start(A.db, A.auth_user); /* fresh current session */
+                ob_wipe_buf(A.ob.recovery_key, sizeof A.ob.recovery_key);
+                memset(&A.ob.staged, 0, sizeof A.ob.staged);
+                set_status_ok("رمز عبور تعریف شد. از این پس ورود با رمز است.");
+                ob_go("security");
+            } else ob_error("ذخیره رمز انجام نشد.");
+        } else {
+            if (hl_recovery_replace_granted(A.db, A.auth_user,
+                                            A.ob.grant_token,
+                                            &A.ob.staged) == HL_OK) {
+                ob_wipe_buf(A.ob.recovery_key, sizeof A.ob.recovery_key);
+                ob_wipe_buf(A.ob.grant_token, sizeof A.ob.grant_token);
+                memset(&A.ob.staged, 0, sizeof A.ob.staged);
+                set_status_ok("کلید اضطراری جدید فعال شد؛ کلید قبلی باطل است.");
+                ob_go("security");
+            } else ob_error("تولید کلید جدید انجام نشد؛ دوباره تأیید مالکیت کنید.");
+        }
+    } else if (!strcmp(id, "recovery-key.back")) {
+        ob_wipe_buf(A.ob.recovery_key, sizeof A.ob.recovery_key);
+        memset(&A.ob.staged, 0, sizeof A.ob.staged);
+        A.ob.recovery_ack = 0;
+        ob_go(A.ob.staged_context == 0 ? "admin" :
+              A.ob.staged_context == 1 ? "set-password" : "security");
+    } else if (!strcmp(id, "backup.browse")) {
+        char path[512] = "";
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_FOLDER,
+            .title = "انتخاب پوشه پشتیبان"};
+        if (cui_app_file_dialog(NULL, &opts, path, sizeof path))
+            snprintf(A.ob.backup_path, sizeof A.ob.backup_path, "%s", path);
+    } else if (!strcmp(id, "backup.next")) {
+        if (A.ob.backup_path[0]) {
+            struct stat sb;
+            if (stat(A.ob.backup_path, &sb) != 0 || !S_ISDIR(sb.st_mode)) {
+                ob_error("مسیر پشتیبان یک پوشه موجود نیست.");
+                return;
+            }
+        }
+        ob_go("review");
+    } else if (!strcmp(id, "backup.back"))
+        ob_go(A.ob.protected_mode ? "recovery-key" : "admin");
+    else if (!strcmp(id, "backup.cancel")) ob_cancel_setup("setup-backup");
+    else if (!strcmp(id, "review.create")) {
+        if (!A.ob.review_ack) {
+            ob_error("ابتدا تأیید کنید اطلاعات را بررسی کرده‌اید.");
+            return;
+        }
+        static const char *currencies[] = {"IRR", "USD", "EUR"};
+        static const char *displays[] = {"تومان", "ریال"};
+        static const char *calendars[] = {"jalali", "gregorian"};
+        static const char *themes[] = {"light", "dark", "system"};
+        static const char *langs[] = {"fa", "en"};
+        hl_setup2 setup = {
+            .business_name = A.ob.biz_name, .owner_name = A.ob.owner,
+            .tax_id = A.ob.tax, .phone = A.ob.phone, .address = A.ob.address,
+            .currency = currencies[A.ob.currency_idx],
+            .currency_display = A.ob.currency_idx == 0
+                                    ? displays[A.ob.display_idx]
+                                    : currencies[A.ob.currency_idx],
+            .calendar = calendars[A.ob.calendar_idx],
+            .fiscal_name = A.ob.fiscal_start,
+            .fiscal_start = A.ob.fiscal_start, .fiscal_end = A.ob.fiscal_end,
+            .warehouse_name = A.ob.warehouse,
+            .cash_account_name = A.ob.cash,
+            .admin_display_name = A.ob.admin_name,
+            .admin_username = A.ob.admin_user,
+            .protected_account = A.ob.protected_mode,
+            .credential = A.ob.protected_mode ? &A.ob.staged : NULL,
+            .backup_path = A.ob.backup_path, .backup_auto = A.ob.backup_auto,
+            .theme = themes[A.ob.theme_idx], .language = langs[A.ob.lang_idx],
+        };
+        if (hl_create_workspace(A.db_path, &setup) != HL_OK) {
+            ob_error("ایجاد کسب‌وکار انجام نشد؛ فضای کاری موجود دست نخورده است. داده‌ها را بررسی و دوباره تلاش کنید.");
+            return;
+        }
+        ob_wipe_buf(A.ob.recovery_key, sizeof A.ob.recovery_key);
+        memset(&A.ob.staged, 0, sizeof A.ob.staged);
+        if (!ob_open_workspace(A.db_path)) {
+            ob_error("کسب‌وکار ساخته شد اما باز کردن آن انجام نشد.");
+            return;
+        }
+        snprintf(A.auth_user, sizeof A.auth_user, "%s", A.ob.admin_user);
+        A.authenticated = 1;
+        A.locked = 0;
+        ob_go("success");
+    } else if (!strcmp(id, "review.back")) ob_go("setup-backup");
+    else if (!strcmp(id, "review.cancel")) ob_cancel_setup("review");
+    else if (!strcmp(id, "success.start")) {
+        if (A.authenticated) go("dashboard");
+        else ob_go("login");
+    } else if (!strcmp(id, "login.submit")) {
+        int wait = 0;
+        if (!A.db) { ob_error("فضای کاری باز نیست."); return; }
+        if (hl_authenticate(A.db, A.ob.login_user, A.ob.login_pw,
+                            A.ob.remember, &wait) == HL_OK) {
+            char user[128];
+            snprintf(user, sizeof user, "%s", A.ob.login_user);
+            ob_enter_dashboard(user);
+            set_status_ok("ورود انجام شد.");
+        } else {
+            ob_wipe_buf(A.ob.login_pw, sizeof A.ob.login_pw);
+            if (wait > 0) {
+                char msg[160];
+                snprintf(msg, sizeof msg,
+                         "تلاش‌های ناموفق زیاد است؛ %d ثانیه صبر کنید.", wait);
+                ob_error(msg);
+            } else ob_error("نام کاربری یا رمز عبور صحیح نیست.");
+            go("login-error");
+        }
+    } else if (!strcmp(id, "login.remove") ||
+               !strcmp(id, "login-error.remove")) {
+        snprintf(A.ob.remove_origin, sizeof A.ob.remove_origin, "login");
+        A.ob.remove_method = 0;
+        ob_go("remove-password");
+    } else if (!strcmp(id, "login-error.retry")) ob_go("login");
+    else if (!strcmp(id, "remove-password.method")) {
+        ob_wipe_buf(A.ob.remove_secret, sizeof A.ob.remove_secret);
+    } else if (!strcmp(id, "remove-password.verify")) {
+        const char *user = !strcmp(A.ob.remove_origin, "security")
+                               ? A.auth_user : A.ob.login_user;
+        if (hl_auth_grant(A.db, user, "remove", A.ob.remove_method,
+                          A.ob.remove_secret, A.ob.grant_token,
+                          sizeof A.ob.grant_token) == HL_OK) {
+            A.ob.confirm_ack = 0;
+            ob_go("confirm-remove");
+        } else ob_error("نام کاربری یا رمز عبور صحیح نیست.");
+    } else if (!strcmp(id, "remove-password.cancel")) {
+        ob_wipe_buf(A.ob.grant_token, sizeof A.ob.grant_token);
+        ob_go(!strcmp(A.ob.remove_origin, "security") ? "security" : "login");
+    } else if (!strcmp(id, "confirm-remove.remove")) {
+        const char *user = !strcmp(A.ob.remove_origin, "security")
+                               ? A.auth_user : A.ob.login_user;
+        if (!A.ob.confirm_ack) {
+            ob_error("ابتدا پیامد حذف رمز را تأیید کنید.");
+            return;
+        }
+        if (hl_password_remove(A.db, user, A.ob.grant_token) == HL_OK) {
+            ob_wipe_buf(A.ob.grant_token, sizeof A.ob.grant_token);
+            A.authenticated = 0;
+            ob_go("removed");
+        } else ob_error("حذف رمز انجام نشد؛ دوباره تأیید مالکیت کنید.");
+    } else if (!strcmp(id, "confirm-remove.cancel")) {
+        ob_wipe_buf(A.ob.grant_token, sizeof A.ob.grant_token);
+        ob_go(!strcmp(A.ob.remove_origin, "security") ? "security" : "login");
+    } else if (!strcmp(id, "removed.continue")) {
+        hl_workspace_info info;
+        if (A.db && hl_startup_state(A.db, &info) == HL_OK &&
+            info.state == HL_START_DASHBOARD && info.username[0]) {
+            hl_session_start(A.db, info.username);
+            ob_enter_dashboard(info.username);
+        } else ob_go("no-password");
+    } else if (!strcmp(id, "no-password.continue")) {
+        if (!A.ob.selected_user[0])
+            ob_error("یک حساب محلی انتخاب کنید.");
+        else if (hl_user_protection(A.db, A.ob.selected_user) != 0)
+            ob_error("این حساب برای ورود به رمز عبور نیاز دارد.");
+        else if (hl_session_start(A.db, A.ob.selected_user) == HL_OK)
+            ob_enter_dashboard(A.ob.selected_user);
+        else ob_error("ورود انجام نشد.");
+    } else if (!strcmp(id, "security.set")) ob_go("set-password");
+    else if (!strcmp(id, "security.change")) ob_go("change-password");
+    else if (!strcmp(id, "security.remove")) {
+        snprintf(A.ob.remove_origin, sizeof A.ob.remove_origin, "security");
+        A.ob.remove_method = 0;
+        ob_go("remove-password");
+    } else if (!strcmp(id, "security.rotate")) {
+        A.ob.rotate_auth_open = 1;
+    } else if (!strcmp(id, "security.rotate-auth.verify")) {
+        if (hl_auth_grant(A.db, A.auth_user, "rotate", 0, A.ob.rotate_pw,
+                          A.ob.grant_token, sizeof A.ob.grant_token) == HL_OK) {
+            memset(&A.ob.staged, 0, sizeof A.ob.staged);
+            if (hl_recovery_prepare(&A.ob.staged, A.ob.recovery_key,
+                                    sizeof A.ob.recovery_key) == HL_OK) {
+                A.ob.staged_context = 2;
+                A.ob.recovery_ack = 0;
+                A.ob.rotate_auth_open = 0;
+                ob_go("recovery-key");
+            } else ob_error("ساخت کلید جدید انجام نشد.");
+        } else ob_error("نام کاربری یا رمز عبور صحیح نیست.");
+    } else if (!strcmp(id, "security.rotate-auth.cancel")) {
+        A.ob.rotate_auth_open = 0;
+        ob_wipe_buf(A.ob.rotate_pw, sizeof A.ob.rotate_pw);
+    } else if (!strcmp(id, "security.lock")) lock_session_ui();
+    else if (!strcmp(id, "security.back")) go("dashboard");
+    else if (!strcmp(id, "set-password.save")) {
+        if (strlen(A.ob.set_pw) < 12 || strlen(A.ob.set_pw) > 128)
+            ob_error("رمز عبور باید ۱۲ تا ۱۲۸ نویسه باشد.");
+        else if (strcmp(A.ob.set_pw, A.ob.set_pw2) != 0)
+            ob_error("رمز عبور و تکرار آن یکسان نیست.");
+        else if (hl_credential_prepare(A.ob.set_pw, &A.ob.staged,
+                                       A.ob.recovery_key,
+                                       sizeof A.ob.recovery_key) != HL_OK)
+            ob_error("ساخت کلید اضطراری انجام نشد.");
+        else {
+            A.ob.staged_context = 1;
+            A.ob.recovery_ack = 0;
+            ob_go("recovery-key");
+        }
+    } else if (!strcmp(id, "set-password.cancel")) ob_go("security");
+    else if (!strcmp(id, "change-password.save")) {
+        if (strcmp(A.ob.change_new, A.ob.change_confirm) != 0)
+            ob_error("رمز جدید و تکرار آن یکسان نیست.");
+        else if (hl_password_change(A.db, A.auth_user, A.ob.change_cur,
+                                    A.ob.change_new) == HL_OK) {
+            hl_session_start(A.db, A.auth_user); /* fresh current session */
+            set_status_ok("رمز عبور تغییر کرد؛ نشست‌های قبلی باطل شدند.");
+            ob_go("security");
+        } else ob_error("نام کاربری یا رمز عبور صحیح نیست.");
+    } else if (!strcmp(id, "change-password.cancel")) ob_go("security");
+    else if (!strcmp(id, "restore.file")) {
+        char path[512] = "";
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_OPEN,
+            .title = "انتخاب فایل پشتیبان", .filter_name = "Helium backup",
+            .filter = "db"};
+        if (cui_app_file_dialog(NULL, &opts, path, sizeof path)) {
+            snprintf(A.ob.restore_path, sizeof A.ob.restore_path, "%s", path);
+            A.ob.restore_inspected = 0;
+        }
+    } else if (!strcmp(id, "restore.inspect")) {
+        if (!A.ob.restore_path[0]) {
+            ob_error("ابتدا فایل پشتیبان را انتخاب کنید.");
+            return;
+        }
+        hl_workspace_info info;
+        if (hl_restore_inspect(A.ob.restore_path, &info) != HL_OK ||
+            info.state == HL_START_ERROR || !info.configured) {
+            ob_error("این فایل پشتیبان معتبر یا سازگار نیست؛ فایل اصلی دست نخورده است.");
+            return;
+        }
+        snprintf(A.ob.restore_summary, sizeof A.ob.restore_summary,
+                 "کسب‌وکار: %s — کاربران فعال: %d — حساب محافظت‌شده: %d",
+                 info.business_name[0] ? info.business_name : "—",
+                 info.user_count, info.protected_count);
+        /* Destination: a brand-new workspace beside the current one. */
+        char dir[512];
+        snprintf(dir, sizeof dir, "%s", A.db_path);
+        char *slash = strrchr(dir, '/');
+        if (slash) *slash = 0; else snprintf(dir, sizeof dir, ".");
+        char stamp[32];
+        time_t t = time(NULL);
+        struct tm tmv;
+        localtime_r(&t, &tmv);
+        strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tmv);
+        snprintf(A.ob.restore_dest, sizeof A.ob.restore_dest,
+                 "%s/helium-restored-%s.db", dir, stamp);
+        A.ob.restore_inspected = 1;
+        A.ob.restore_ack = 0;
+        ob_go("restore-review");
+    } else if (!strcmp(id, "restore.back"))
+        ob_go(!strcmp(A.ob.restore_origin, "startup-error")
+                  ? "startup-error" : "welcome");
+    else if (!strcmp(id, "restore-review.restore")) {
+        if (!A.ob.restore_ack) {
+            ob_error("ابتدا بازیابی به محل جدید را تأیید کنید.");
+            return;
+        }
+        hl_workspace_info info;
+        if (hl_restore_to_new(A.ob.restore_path, A.ob.restore_dest,
+                              &info) != HL_OK) {
+            ob_error("بازیابی انجام نشد؛ فضای کاری فعلی و فایل پشتیبان دست نخورده‌اند.");
+            return;
+        }
+        if (!ob_open_workspace(A.ob.restore_dest)) {
+            ob_error("نسخه بازیابی شد اما باز کردن آن انجام نشد.");
+            return;
+        }
+        snprintf(A.ob.login_business, sizeof A.ob.login_business, "%s",
+                 info.business_name);
+        snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", info.username);
+        if (info.state == HL_START_LOGIN) {
+            A.authenticated = 0;
+            set_status_ok("بازیابی انجام شد؛ برای ورود رمز عبور را وارد کنید.");
+            ob_go("login");
+        } else {
+            hl_session_start(A.db, info.username);
+            ob_enter_dashboard(info.username);
+            set_status_ok("بازیابی انجام شد.");
+        }
+    } else if (!strcmp(id, "restore-review.back")) ob_go("restore");
+    else if (!strcmp(id, "cancel-setup.stay"))
+        ob_go(A.ob.cancel_from[0] ? A.ob.cancel_from : "setup-business");
+    else if (!strcmp(id, "cancel-setup.discard")) {
+        char keep_user[128];
+        snprintf(keep_user, sizeof keep_user, "%s", A.ob.login_user);
+        memset(&A.ob, 0, sizeof A.ob);
+        snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", keep_user);
+        A.ob.remember = 1;
+        ob_go("welcome");
+    } else if (!strcmp(id, "startup-error.retry")) {
+        hl_workspace_info info;
+        hl_workspace_inspect(A.db_path, &info);
+        if (info.state == HL_START_ERROR)
+            ob_error("فضای کاری هنوز آسیب دیده یا در دسترس نیست.");
+        else if (info.state == HL_START_WELCOME) ob_go("welcome");
+        else if (ob_open_workspace(A.db_path)) {
+            hl_workspace_info st;
+            hl_startup_state(A.db, &st);
+            snprintf(A.ob.login_business, sizeof A.ob.login_business, "%s",
+                     st.business_name);
+            snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s",
+                     st.username);
+            if (st.state == HL_START_LOGIN) ob_go("login");
+            else if (st.state == HL_START_ACCOUNT_SELECT) ob_go("no-password");
+            else {
+                hl_session_start(A.db, st.username);
+                ob_enter_dashboard(st.username);
+            }
+        } else ob_error("باز کردن فضای کاری انجام نشد.");
+    } else if (!strcmp(id, "startup-error.choose")) {
+        char path[512] = "";
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_OPEN,
+            .title = "انتخاب فضای کاری", .filter_name = "Helium workspace",
+            .filter = "db"};
+        if (cui_app_file_dialog(NULL, &opts, path, sizeof path)) {
+            hl_workspace_info info;
+            hl_workspace_inspect(path, &info);
+            if (info.state == HL_START_ERROR || !info.configured)
+                ob_error("این فایل فضای کاری معتبر هلیوم نیست.");
+            else {
+                snprintf(A.db_path, sizeof A.db_path, "%s", path);
+                dispatch_action("startup-error.retry", HL_ENT_NONE, 0,
+                                "startup-error");
+            }
+        }
+    } else if (!strcmp(id, "startup-error.restore")) {
+        snprintf(A.ob.restore_origin, sizeof A.ob.restore_origin,
+                 "startup-error");
+        ob_go("restore");
+    } else if (!strcmp(id, "dashboard.security")) go("security");
+    else if (!strcmp(id, "dashboard.logout")) logout_session_ui();
+    else if (!strcmp(id, "operation-error.dismiss")) A.ob.error[0] = 0;
+    else if (!strcmp(id, "operation-error.retry")) A.ob.error[0] = 0;
+    else if (strstr(id, ".visibility")) {
+        /* handled in view via show_pw index; no value change */
+    }
+    /* Field/choice controls are staged in the view; no commit here. */
+}
+int ob_clipboard_pending = 0;
+
+static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
+    (void)user;
+    cui_color teal = CUI_RGB(0x087f70), deep = CUI_RGB(0x065f54);
+    cui_color white = CUI_RGB(0xffffff);
+    cui_draw_rect_gradient(ui, r, CUI_CORNERS(14), teal, deep);
+    float cx = r.x + r.w / 2;
+    /* Helium mark approximation (native drawing; PNG not committed). */
+    float s = r.w > 200 ? 64 : 44;
+    cui_rect mark = {cx - s / 2, r.y + 36, s, s};
+    cui_draw_rect(ui, mark, CUI_CORNERS(14), white);
+    float u = s / 48.0f;
+    cui_draw_rect(ui, (cui_rect){mark.x + 9*u, mark.y + 9*u, 7*u, 22*u},
+                  CUI_CORNERS(2*u), teal);
+    cui_draw_rect(ui, (cui_rect){mark.x + 21*u, mark.y + 9*u, 10*u, 9*u},
+                  CUI_CORNERS(2*u), teal);
+    cui_draw_rect(ui, (cui_rect){mark.x + 21*u, mark.y + 22*u, 10*u, 9*u},
+                  CUI_CORNERS(2*u), teal);
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_DISPLAY, 26, "Helium", -1);
+    cui_draw_text(ui, CUI_FONT_DISPLAY, 26,
+                  (cui_vec2){cx - m.width / 2, mark.y + s + 14}, white,
+                  "Helium", -1);
+    const char *sub = "حسابداری و انبارداری";
+    m = cui_measure_text(ui, CUI_FONT_BODY, 13, sub, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, 13,
+                  (cui_vec2){cx - m.width / 2, mark.y + s + 52}, white, sub, -1);
+    /* Chart illustration card. */
+    if (r.h > 340) {
+        cui_rect card = {r.x + 28, r.y + r.h - 190, r.w - 56, 120};
+        cui_draw_rect(ui, card, CUI_CORNERS(12), white);
+        static const float bars[] = {34, 52, 44, 72, 62};
+        float bw = (card.w - 70) / 5;
+        for (int i = 0; i < 5; i++) {
+            cui_rect b = {card.x + 24 + i * (bw + 6),
+                          card.y + card.h - 22 - bars[i], bw, bars[i]};
+            cui_draw_rect(ui, b, CUI_CORNERS(4),
+                          i == 3 ? teal : CUI_RGB(0x9fd8cb));
+        }
+        cui_draw_rect(ui, (cui_rect){card.x + card.w - 52, card.y + 52, 30, 30},
+                      CUI_CORNERS(6), CUI_RGB(0xf2b544));
+        const char *note = "داده‌ها فقط روی همین دستگاه می‌مانند";
+        m = cui_measure_text(ui, CUI_FONT_BODY, 11, note, -1);
+        cui_draw_text(ui, CUI_FONT_BODY, 11,
+                      (cui_vec2){cx - m.width / 2, r.y + r.h - 48}, white,
+                      note, -1);
+    }
+}
+static void ob_field(cui_ctx *ui, const char *label, const char *id,
+                     char *buf, size_t cap, const char *placeholder,
+                     int rtl, int password, int show_idx) {
+    cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_MUTED, 0);
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+            int masked = password && !(show_idx >= 0 && A.ob.show_pw[show_idx]);
+            rtl_input(ui, id, buf, cap, placeholder, CUI_FILL, 42, rtl,
+                      masked, 0);
+            if (password && show_idx >= 0) {
+                cui_push_id(ui, id);
+                if (cui_icon_button(ui,
+                        A.ob.show_pw[show_idx] ? CUI_ICON_EYE_OFF : CUI_ICON_EYE,
+                        .variant = CUI_BUTTON_OUTLINE,
+                        .tooltip = "نمایش / پنهان کردن رمز"))
+                    A.ob.show_pw[show_idx] = !A.ob.show_pw[show_idx];
+                cui_pop_id(ui);
+            }
+        }
+    }
+}
+static void ob_btn(cui_ctx *ui, const char *label, const char *action,
+                   int primary, int disabled) {
+    cui_push_id(ui, action);
+    cui_push_disabled(ui, disabled);
+    if (cui_button(ui, label,
+                   .variant = primary ? CUI_BUTTON_PRIMARY : CUI_BUTTON_OUTLINE,
+                   .full_width = true))
+        dispatch_action(action, HL_ENT_NONE, 0, ROUTES[A.route].id);
+    cui_pop_disabled(ui);
+    cui_pop_id(ui);
+}
+static void ob_steps(cui_ctx *ui, int step) {
+    static const char *labels[] = {"کسب‌وکار", "دوره مالی", "انبار",
+                                   "مدیر", "کلید", "پشتیبان", "بازبینی"};
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .wrap = true,
+            .direction = CUI_DIRECTION_RTL) {
+        for (int i = 0; i < 7; i++) {
+            char buf[64];
+            snprintf(buf, sizeof buf, "%s %s", i < step ? "✓" : "•", labels[i]);
+            cui_text(ui, buf, .size = 11,
+                     .color = i == step ? C_ACCENT : C_MUTED,
+                     .font = i == step ? CUI_FONT_MEDIUM : CUI_FONT_BODY,
+                     .direction = CUI_DIRECTION_RTL);
+        }
+    }
+}
+static void ob_content(cui_ctx *ui, const HlRoute *route) {
+    const char *id = route->id;
+    if (A.ob.error[0]) {
+        cui_box(ui, .width = CUI_FILL, .pad = 12, .bg = C_SOFT, .radius = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, A.ob.error, 13, C_DANGER, 0);
+        }
+    }
+    if (!strcmp(id, "welcome")) {
+        text_r(ui, "برای شروع، یک کسب‌وکار جدید بسازید یا نسخه پشتیبان خود را بازیابی کنید.",
+               13, C_MUTED, 0);
+        ob_btn(ui, "راه‌اندازی کسب‌وکار", "welcome.new", 1, 0);
+        ob_btn(ui, "بازیابی نسخه پشتیبان", "welcome.restore", 0, 0);
+        ob_btn(ui, "خروج", "welcome.exit", 0, 0);
+    } else if (!strcmp(id, "setup-business")) {
+        ob_steps(ui, 0);
+        ob_field(ui, "نام کسب‌وکار *", "business.name", A.ob.biz_name,
+                 sizeof A.ob.biz_name, "نام کسب‌وکار", 1, 0, -1);
+        ob_field(ui, "نام مالک", "business.owner", A.ob.owner,
+                 sizeof A.ob.owner, "نام مالک", 1, 0, -1);
+        ob_field(ui, "کد اقتصادی", "business.tax", A.ob.tax,
+                 sizeof A.ob.tax, "کد اقتصادی", 0, 0, -1);
+        ob_field(ui, "شماره تماس", "business.phone", A.ob.phone,
+                 sizeof A.ob.phone, "شماره تماس", 0, 0, -1);
+        ob_field(ui, "نشانی", "business.address", A.ob.address,
+                 sizeof A.ob.address, "نشانی", 1, 0, -1);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "business.next", 1, 0);
+            ob_btn(ui, "بازگشت", "business.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "business.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "setup-fiscal")) {
+        ob_steps(ui, 1);
+        ob_field(ui, "شروع سال مالی * (YYYY-MM-DD)", "fiscal.start",
+                 A.ob.fiscal_start, sizeof A.ob.fiscal_start, "2026-03-21",
+                 0, 0, -1);
+        ob_field(ui, "پایان سال مالی * (YYYY-MM-DD)", "fiscal.end",
+                 A.ob.fiscal_end, sizeof A.ob.fiscal_end, "2027-03-20",
+                 0, 0, -1);
+        text_r(ui, "واحد پول پایه", 12, C_MUTED, 0);
+        static const char *curr[] = {"IRR", "USD", "EUR"};
+        choice_control(ui, "fiscal.currency", curr, 3, &A.ob.currency_idx);
+        text_r(ui, "نمایش مبلغ", 12, C_MUTED, 0);
+        static const char *disp[] = {"تومان", "ریال"};
+        choice_control(ui, "fiscal.display", disp, 2, &A.ob.display_idx);
+        text_r(ui, "تقویم نمایشی", 12, C_MUTED, 0);
+        static const char *cal[] = {"جلالی", "میلادی"};
+        choice_control(ui, "fiscal.calendar", cal, 2, &A.ob.calendar_idx);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "fiscal.next", 1, 0);
+            ob_btn(ui, "بازگشت", "fiscal.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "fiscal.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "setup-warehouse")) {
+        ob_steps(ui, 2);
+        ob_field(ui, "نام انبار *", "warehouse.warehouse", A.ob.warehouse,
+                 sizeof A.ob.warehouse, "نام انبار", 1, 0, -1);
+        ob_field(ui, "نام صندوق *", "warehouse.cash", A.ob.cash,
+                 sizeof A.ob.cash, "نام صندوق", 1, 0, -1);
+        text_r(ui, "موجودی و مانده اولیه صفر است؛ مانده‌های واقعی بعداً با سند افتتاحیه ثبت می‌شوند.",
+               12, C_MUTED, 0);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "warehouse.next", 1, 0);
+            ob_btn(ui, "بازگشت", "warehouse.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "warehouse.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "admin")) {
+        ob_steps(ui, 3);
+        ob_field(ui, "نام نمایشی *", "admin.name", A.ob.admin_name,
+                 sizeof A.ob.admin_name, "نام نمایشی مدیر", 1, 0, -1);
+        ob_field(ui, "نام کاربری *", "admin.username", A.ob.admin_user,
+                 sizeof A.ob.admin_user, "نام کاربری", 0, 0, -1);
+        bool prot = A.ob.protected_mode;
+        if (cui_switch(ui, "محافظت از برنامه با رمز عبور", &prot)) {
+            A.ob.protected_mode = prot;
+            dispatch_action("admin.mode", HL_ENT_NONE, 0, "admin");
+        }
+        if (A.ob.protected_mode) {
+            ob_field(ui, "رمز عبور (۱۲ تا ۱۲۸ نویسه)", "admin.password",
+                     A.ob.pw, sizeof A.ob.pw, "رمز عبور", 0, 1, 0);
+            ob_field(ui, "تکرار رمز عبور", "admin.confirm", A.ob.pw2,
+                     sizeof A.ob.pw2, "تکرار رمز عبور", 0, 1, 1);
+            text_r(ui, "در گام بعد کلید اضطراری آفلاین ساخته می‌شود.",
+                   12, C_MUTED, 0);
+        } else {
+            text_r(ui, "بدون رمز: ورود مستقیم به برنامه؛ هر کس به دستگاه دسترسی داشته باشد می‌تواند وارد شود.",
+                   12, C_MUTED, 0);
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "admin.next", 1, 0);
+            ob_btn(ui, "بازگشت", "admin.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "admin.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "recovery-key")) {
+        if (A.ob.staged_context == 0) ob_steps(ui, 4);
+        text_r(ui, "کلید را در مکانی امن خارج از دستگاه نگه دارید. این کلید فقط یک بار نشان داده می‌شود و برای حذف رمز لازم است.",
+               13, C_MUTED, 0);
+        cui_box(ui, .width = CUI_FILL, .pad = 16, .bg = C_SOFT, .radius = 10,
+                .direction = CUI_DIRECTION_LTR) {
+            cui_text(ui, A.ob.recovery_key[0] ? A.ob.recovery_key
+                                              : "DEMO — NOT A REAL KEY",
+                     .size = 16, .color = C_TEXT, .font = CUI_FONT_MEDIUM,
+                     .align = CUI_TEXT_CENTER, .direction = CUI_DIRECTION_LTR);
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "کپی کلید", "recovery-key.copy", 0, A.ob.demo_recovery);
+            ob_btn(ui, "ذخیره کلید", "recovery-key.save", 0, A.ob.demo_recovery);
+        }
+        bool ack = A.ob.recovery_ack;
+        if (cui_checkbox(ui, "کلید را در جای امن ذخیره کرده‌ام", &ack))
+            A.ob.recovery_ack = ack;
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "recovery-key.next", 1,
+                   !A.ob.recovery_ack || A.ob.demo_recovery);
+            ob_btn(ui, "بازگشت", "recovery-key.back", 0, 0);
+        }
+    } else if (!strcmp(id, "setup-backup")) {
+        ob_steps(ui, 5);
+        ob_field(ui, "مسیر پشتیبان", "backup.path", A.ob.backup_path,
+                 sizeof A.ob.backup_path, "مسیر پوشه پشتیبان", 0, 0, -1);
+        ob_btn(ui, "انتخاب پوشه", "backup.browse", 0, 0);
+        bool auto_b = A.ob.backup_auto;
+        if (cui_switch(ui, "پشتیبان خودکار هنگام اجرای برنامه", &auto_b))
+            A.ob.backup_auto = auto_b;
+        text_r(ui, "پوسته", 12, C_MUTED, 0);
+        static const char *themes[] = {"روشن", "تیره", "سیستم"};
+        int before_theme = A.ob.theme_idx;
+        choice_control(ui, "backup.theme", themes, 3, &A.ob.theme_idx);
+        if (A.ob.theme_idx != before_theme) {
+            A.prefs.theme_mode = A.ob.theme_idx;
+            A.dark = A.ob.theme_idx == 1;
+        }
+        text_r(ui, "زبان", 12, C_MUTED, 0);
+        static const char *langs[] = {"فارسی", "English"};
+        choice_control(ui, "backup.language", langs, 2, &A.ob.lang_idx);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه", "backup.next", 1, 0);
+            ob_btn(ui, "بازگشت", "backup.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "backup.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "review")) {
+        ob_steps(ui, 6);
+        char line[512];
+        snprintf(line, sizeof line, "کسب‌وکار: %s", A.ob.biz_name);
+        text_r(ui, line, 13, C_TEXT, 0);
+        snprintf(line, sizeof line, "دوره مالی: %s تا %s",
+                 A.ob.fiscal_start, A.ob.fiscal_end);
+        text_r(ui, line, 13, C_TEXT, 0);
+        snprintf(line, sizeof line, "انبار: %s — صندوق: %s",
+                 A.ob.warehouse, A.ob.cash);
+        text_r(ui, line, 13, C_TEXT, 0);
+        snprintf(line, sizeof line, "مدیر: %s (%s) — محافظت: %s",
+                 A.ob.admin_name, A.ob.admin_user,
+                 A.ob.protected_mode ? "رمز عبور + کلید اضطراری" : "بدون رمز");
+        text_r(ui, line, 13, C_TEXT, 0);
+        bool ack = A.ob.review_ack;
+        if (cui_checkbox(ui, "اطلاعات را بررسی کردم", &ack))
+            A.ob.review_ack = ack;
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ایجاد و شروع", "review.create", 1, !A.ob.review_ack);
+            ob_btn(ui, "بازگشت", "review.back", 0, 0);
+            ob_btn(ui, "لغو راه‌اندازی", "review.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "success")) {
+        text_r(ui, "کسب‌وکار شما با موفقیت ایجاد شد.", 14, C_TEXT, 0);
+        if (A.db && hl_user_protection(A.db, A.auth_user) == 1)
+            text_r(ui, "از اجرای بعدی، ورود با رمز عبور خواهد بود.",
+                   12, C_MUTED, 0);
+        ob_btn(ui, "شروع استفاده", "success.start", 1, 0);
+    } else if (!strcmp(id, "login") || !strcmp(id, "login-error")) {
+        int is_err = !strcmp(id, "login-error");
+        ob_field(ui, "کسب‌وکار", "login.business", A.ob.login_business,
+                 sizeof A.ob.login_business, "کسب‌وکار", 1, 0, -1);
+        ob_field(ui, "نام کاربری", is_err ? "login-error.username" : "login.username",
+                 A.ob.login_user, sizeof A.ob.login_user, "نام کاربری",
+                 0, 0, -1);
+        ob_field(ui, "رمز عبور", is_err ? "login-error.password" : "login.password",
+                 A.ob.login_pw, sizeof A.ob.login_pw, "رمز عبور", 0, 1, 2);
+        bool rem = A.ob.remember;
+        if (cui_checkbox(ui, "نام کاربری را به خاطر بسپار", &rem))
+            A.ob.remember = rem;
+        if (is_err) {
+            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                    .direction = CUI_DIRECTION_RTL) {
+                ob_btn(ui, "تلاش مجدد", "login-error.retry", 1, 0);
+                ob_btn(ui, "حذف رمز عبور", "login-error.remove", 0, 0);
+            }
+        } else {
+            ob_btn(ui, "ورود", "login.submit", 1, 0);
+            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                    .direction = CUI_DIRECTION_RTL) {
+                ob_btn(ui, "حذف رمز عبور", "login.remove", 0, 0);
+                ob_btn(ui, "خروج", "login.exit", 0, 0);
+            }
+        }
+    } else if (!strcmp(id, "security")) {
+        int prot = A.db ? hl_user_protection(A.db, A.auth_user) : -1;
+        char line[256];
+        snprintf(line, sizeof line, "حساب فعلی: %s — %s", A.auth_user,
+                 prot == 1 ? "محافظت‌شده با رمز عبور" : "بدون رمز عبور");
+        text_r(ui, line, 14, C_TEXT, 1);
+        text_r(ui, "ورود محلی رمزنگاری دیسک نیست؛ از رمز دستگاه و پشتیبان امن هم استفاده کنید.",
+               12, C_MUTED, 0);
+        ob_btn(ui, "تعریف رمز جدید", "security.set", prot != 1, prot == 1);
+        ob_btn(ui, "تغییر رمز", "security.change", 0, prot != 1);
+        ob_btn(ui, "حذف رمز", "security.remove", 0, prot != 1);
+        ob_btn(ui, "تولید کلید اضطراری جدید", "security.rotate", 0, prot != 1);
+        if (A.ob.rotate_auth_open) {
+            ob_field(ui, "رمز فعلی", "security.rotate-auth.current",
+                     A.ob.rotate_pw, sizeof A.ob.rotate_pw, "رمز فعلی",
+                     0, 1, 3);
+            cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                    .direction = CUI_DIRECTION_RTL) {
+                ob_btn(ui, "تأیید", "security.rotate-auth.verify", 1, 0);
+                ob_btn(ui, "انصراف", "security.rotate-auth.cancel", 0, 0);
+            }
+        }
+        ob_btn(ui, "قفل برنامه", "security.lock", 0, prot != 1);
+        if (prot != 1)
+            text_r(ui, "قفل برای حساب بدون رمز فعال نیست.", 12, C_MUTED, 0);
+        ob_btn(ui, "بازگشت", "security.back", 0, 0);
+    } else if (!strcmp(id, "set-password")) {
+        ob_field(ui, "رمز جدید (۱۲ تا ۱۲۸ نویسه)", "set-password.new",
+                 A.ob.set_pw, sizeof A.ob.set_pw, "رمز جدید", 0, 1, 4);
+        ob_field(ui, "تکرار رمز جدید", "set-password.confirm",
+                 A.ob.set_pw2, sizeof A.ob.set_pw2, "تکرار رمز جدید",
+                 0, 1, 5);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ذخیره رمز", "set-password.save", 1, 0);
+            ob_btn(ui, "انصراف", "set-password.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "change-password")) {
+        ob_field(ui, "رمز فعلی", "change-password.current",
+                 A.ob.change_cur, sizeof A.ob.change_cur, "رمز فعلی",
+                 0, 1, 4);
+        ob_field(ui, "رمز جدید (۱۲ تا ۱۲۸ نویسه)", "change-password.new",
+                 A.ob.change_new, sizeof A.ob.change_new, "رمز جدید",
+                 0, 1, 5);
+        ob_field(ui, "تکرار رمز جدید", "change-password.confirm",
+                 A.ob.change_confirm, sizeof A.ob.change_confirm,
+                 "تکرار رمز جدید", 0, 1, 6);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "تغییر رمز", "change-password.save", 1, 0);
+            ob_btn(ui, "انصراف", "change-password.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "remove-password")) {
+        text_r(ui, "این عملیات محافظت ورود را حذف می‌کند، نه اطلاعات حسابداری.",
+               13, C_MUTED, 0);
+        text_r(ui, "روش تأیید مالکیت", 12, C_MUTED, 0);
+        static const char *methods[] = {"رمز فعلی", "کلید اضطراری"};
+        int before = A.ob.remove_method;
+        choice_control(ui, "remove-password.method", methods, 2,
+                       &A.ob.remove_method);
+        if (A.ob.remove_method != before)
+            dispatch_action("remove-password.method", HL_ENT_NONE, 0, id);
+        ob_field(ui, A.ob.remove_method ? "کلید اضطراری" : "رمز فعلی",
+                 "remove-password.secret", A.ob.remove_secret,
+                 sizeof A.ob.remove_secret, "رمز یا کلید", 0, 1, 7);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "تأیید مالکیت", "remove-password.verify", 1, 0);
+            ob_btn(ui, "انصراف", "remove-password.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "confirm-remove")) {
+        text_r(ui, "بعد از حذف رمز، دسترسی به حساب محلی بدون رمز خواهد بود و کلید اضطراری باطل می‌شود.",
+               13, C_TEXT, 0);
+        bool ack = A.ob.confirm_ack;
+        if (cui_checkbox(ui, "از پیامد حذف رمز آگاه هستم", &ack))
+            A.ob.confirm_ack = ack;
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "حذف قطعی رمز", "confirm-remove.remove", 1,
+                   !A.ob.confirm_ack);
+            ob_btn(ui, "انصراف", "confirm-remove.cancel", 0, 0);
+        }
+    } else if (!strcmp(id, "removed")) {
+        text_r(ui, "محافظت ورود حساب محلی غیرفعال شده است.", 14, C_TEXT, 0);
+        ob_btn(ui, "ورود به هلیوم", "removed.continue", 1, 0);
+    } else if (!strcmp(id, "no-password")) {
+        hl_named users[32];
+        int n = 0;
+        if (A.db) hl_list_local_users(A.db, users, 32, &n);
+        if (n == 0) text_r(ui, "حساب محلی فعالی یافت نشد.", 13, C_MUTED, 0);
+        for (int i = 0; i < n; i++) {
+            char label[360];
+            snprintf(label, sizeof label, "%s — %s%s", users[i].name,
+                     users[i].sub, users[i].archived ? " (رمزدار)" : "");
+            cui_push_id_int(ui, (int)users[i].id);
+            if (cui_button(ui, label,
+                           .variant = !strcmp(A.ob.selected_user, users[i].name)
+                                          ? CUI_BUTTON_PRIMARY
+                                          : CUI_BUTTON_OUTLINE,
+                           .full_width = true))
+                snprintf(A.ob.selected_user, sizeof A.ob.selected_user, "%s",
+                         users[i].name);
+            cui_pop_id(ui);
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ورود", "no-password.continue", 1,
+                   !A.ob.selected_user[0]);
+            ob_btn(ui, "خروج", "no-password.exit", 0, 0);
+        }
+    } else if (!strcmp(id, "restore")) {
+        ob_field(ui, "فایل پشتیبان", "restore.file", A.ob.restore_path,
+                 sizeof A.ob.restore_path, "مسیر فایل پشتیبان", 0, 0, -1);
+        ob_btn(ui, "انتخاب فایل", "restore.file", 0, 0);
+        ob_field(ui, "رمز فایل (اگر رمزگذاری شده)", "restore.secret",
+                 A.ob.restore_secret, sizeof A.ob.restore_secret,
+                 "رمز فایل", 0, 1, 7);
+        text_r(ui, "بازیابی همیشه به فضای کاری جدید انجام می‌شود و پایگاه فعال جایگزین نمی‌شود.",
+               12, C_MUTED, 0);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "بررسی فایل", "restore.inspect", 1, 0);
+            ob_btn(ui, "بازگشت", "restore.back", 0, 0);
+        }
+    } else if (!strcmp(id, "restore-review")) {
+        text_r(ui, A.ob.restore_summary, 13, C_TEXT, 0);
+        char line[640];
+        snprintf(line, sizeof line, "محل جدید: %s", A.ob.restore_dest);
+        text_r(ui, line, 12, C_MUTED, 0);
+        bool ack = A.ob.restore_ack;
+        if (cui_checkbox(ui, "بازیابی به محل جدید را تأیید می‌کنم", &ack))
+            A.ob.restore_ack = ack;
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "بازیابی", "restore-review.restore", 1,
+                   !A.ob.restore_ack);
+            ob_btn(ui, "بازگشت", "restore-review.back", 0, 0);
+        }
+    } else if (!strcmp(id, "cancel-setup")) {
+        text_r(ui, "اطلاعات واردشده در این جلسه ذخیره نخواهد شد.",
+               13, C_TEXT, 0);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            ob_btn(ui, "ادامه راه‌اندازی", "cancel-setup.stay", 1, 0);
+            ob_btn(ui, "حذف پیش‌نویس و بازگشت", "cancel-setup.discard", 0, 0);
+        }
+    } else if (!strcmp(id, "startup-error")) {
+        text_r(ui, "فضای کاری آسیب دیده یا در دسترس نیست. هیچ داده‌ای بازنویسی نشده است.",
+               13, C_TEXT, 0);
+        ob_btn(ui, "تلاش مجدد", "startup-error.retry", 1, 0);
+        ob_btn(ui, "انتخاب فضای کاری", "startup-error.choose", 0, 0);
+        ob_btn(ui, "بازیابی نسخه پشتیبان", "startup-error.restore", 0, 0);
+        ob_btn(ui, "خروج", "startup-error.exit", 0, 0);
+    }
+}
+static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
+    if (ob_clipboard_pending) {
+        ob_clipboard_pending = 0;
+        if (!A.ob.demo_recovery && A.ob.recovery_key[0])
+            cui_set_clipboard_text(ui, A.ob.recovery_key);
+    }
+    /* Enter submits the focused form's primary action; Esc cancels. */
+    if (A.enter_pressed) {
+        A.enter_pressed = 0;
+        static const struct { const char *route, *action; } PRIMARY[] = {
+            {"setup-business", "business.next"}, {"setup-fiscal", "fiscal.next"},
+            {"setup-warehouse", "warehouse.next"}, {"admin", "admin.next"},
+            {"setup-backup", "backup.next"}, {"review", "review.create"},
+            {"login", "login.submit"}, {"login-error", "login-error.retry"},
+            {"set-password", "set-password.save"},
+            {"change-password", "change-password.save"},
+            {"remove-password", "remove-password.verify"},
+            {"restore", "restore.inspect"},
+        };
+        for (size_t i = 0; i < sizeof PRIMARY / sizeof PRIMARY[0]; i++)
+            if (!strcmp(route->id, PRIMARY[i].route))
+                dispatch_action(PRIMARY[i].action, HL_ENT_NONE, 0, route->id);
+        route = &ROUTES[A.route];
+    }
+    int small = bp_small(ui);
+    cui_scroll(ui, .id = "onboarding", .width = CUI_FILL, .height = CUI_FILL) {
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                .pad = small ? 12 : 28, .gap = 0, .align = CUI_ALIGN_CENTER) {
+            cui_box(ui, .dir = small ? CUI_COLUMN : CUI_ROW,
+                    .width = small ? CUI_FILL : CUI_PX(980),
+                    .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
+                    .radius = 16, .direction = CUI_DIRECTION_LTR) {
+                /* Brand panel left, form right (RTL content). */
+                cui_canvas(ui, "brand", small ? CUI_FILL : CUI_PX(300),
+                           CUI_PX(small ? 120 : 620), brand_paint, NULL, 0);
+                cui_column(ui, .width = CUI_FILL, .pad = small ? 18 : 32,
+                           .gap = 14, .direction = CUI_DIRECTION_RTL) {
+                    cui_text(ui, route->title, .size = 24, .color = C_TEXT,
+                             .font = CUI_FONT_DISPLAY, .align = CUI_TEXT_RIGHT,
+                             .direction = CUI_DIRECTION_RTL);
+                    text_r(ui, route->sub, 13, C_MUTED, 0);
+                    if (A.status[0]) text_r(ui, A.status, 12, C_ACCENT, 0);
+                    ob_content(ui, route);
+                }
+            }
+        }
     }
 }
 
@@ -3376,7 +4477,9 @@ static void frame(cui_ctx *ui) {
     prefs_load();
     if (P_.theme_mode == 2) A.dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
     apply_theme(ui);
-    if (A.locked && strcmp(ROUTES[A.route].id, "login")) go("login");
+    if (!strcmp(ROUTES[A.route].id, "setup")) go("welcome");
+    if (!A.authenticated && !is_onboarding_route(ROUTES[A.route].id))
+        go(A.db && hl_is_configured(A.db) ? "login" : "welcome");
     const HlRoute *route = &ROUTES[A.route];
     /* Keyboard shortcuts (spec defaults). Zoom: Ctrl+Plus (the '='
      * key, with or without Shift), Ctrl+Minus, Ctrl+0 reset. These
@@ -3389,23 +4492,23 @@ static void frame(cui_ctx *ui) {
         dispatch_action("shell.zoom-out", HL_ENT_NONE, 0, route->id);
     if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_0))
         dispatch_action("shell.zoom-reset", HL_ENT_NONE, 0, route->id);
-    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_K)) {
+    if (A.authenticated && !is_onboarding_route(route->id) && cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_K)) {
         snprintf(A.focus_id, sizeof A.focus_id, "global-search");
         A.cursor = strlen(A.search); A.anchor = -1; A.search_open = 1;
     }
-    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_N)) {
+    if (A.authenticated && !is_onboarding_route(route->id) && cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_N)) {
         const char *next = next_route(route->id);
         request_nav(next ? next : "sale-edit");
         route = &ROUTES[A.route];
     }
-    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_S)) {
+    if (A.authenticated && !is_onboarding_route(route->id) && cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_S)) {
         if (!strcmp(route->kind, "invoice")) invoice_post(route, 1);
         else if (!strcmp(route->kind, "form") || !strcmp(route->kind, "stock") ||
                  !strcmp(route->kind, "journal") || !strcmp(route->kind, "settings"))
             form_save(route->id);
         else if (!strcmp(route->id, "appearance")) appearance_apply(ui);
     }
-    if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_P)) {
+    if (A.authenticated && !is_onboarding_route(route->id) && cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_P)) {
         if (!strcmp(route->id, "invoice-view") || !strcmp(route->id, "print"))
             export_invoice_pdf_ui();
         else go("print");
@@ -3415,8 +4518,29 @@ static void frame(cui_ctx *ui) {
         A.search_open = 0; A.show_notifications = 0;
         A.show_user_menu = 0; A.picker_kind = 0;
     }
-    int unauthenticated = !strcmp(route->id, "login") ||
-                          !strcmp(route->id, "setup");
+    if (is_onboarding_route(route->id)) {
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
+            /* Esc = cancel/back, never commit. */
+            if (!strcmp(route->id, "cancel-setup"))
+                dispatch_action("cancel-setup.stay", HL_ENT_NONE, 0, route->id);
+            else if (!strcmp(route->id, "remove-password"))
+                dispatch_action("remove-password.cancel", HL_ENT_NONE, 0, route->id);
+            else if (!strcmp(route->id, "confirm-remove"))
+                dispatch_action("confirm-remove.cancel", HL_ENT_NONE, 0, route->id);
+            else if (!strcmp(route->id, "set-password"))
+                dispatch_action("set-password.cancel", HL_ENT_NONE, 0, route->id);
+            else if (!strcmp(route->id, "change-password"))
+                dispatch_action("change-password.cancel", HL_ENT_NONE, 0, route->id);
+            else if (!strcmp(route->id, "security")) go("dashboard");
+            route = &ROUTES[A.route];
+        }
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                .height = CUI_FILL, .bg = C_CANVAS) {
+            onboarding_view(ui, route);
+        }
+        return;
+    }
+    int unauthenticated = 0;
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_FILL,
             .bg = C_CANVAS) {
         /* Clamp content to viewport-minus-sidebar: wide tables at
@@ -3607,7 +4731,7 @@ static int write_ppm(const char *path, const unsigned char *rgba, int w, int h) 
 int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
-    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0;
+    int seed = 0, pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0, dark_arg = 0;
     int win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
@@ -3622,7 +4746,7 @@ int main(int argc, char **argv) {
                 win_w = w; win_h = h;
             }
         }
-        else if (!strcmp(argv[i], "--dark")) A.dark = 1;
+        else if (!strcmp(argv[i], "--dark")) { A.dark = 1; dark_arg = 1; }
         else if (!strcmp(argv[i], "--nav-open")) A.nav_open = 1;
         else if (!strcmp(argv[i], "--zoom") && i + 1 < argc)
             zoom_arg = atoi(argv[++i]);
@@ -3651,9 +4775,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--help")) {
             printf("helium [--db PATH] [--seed] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
                    "       [--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]]\n"
-                   "  First use on a fresh database opens initial setup; setup and\n"
-                   "  login save the session, so later launches go straight in.\n"
-                   "  Lock/logout persist across restarts until the next login.\n"
+                   "  First use opens offline onboarding; protected accounts\n"
+                   "  always log in at startup, unprotected go to dashboard.\n"
                    "  --seed explicitly loads sample data from data/sample.sql.\n");
             return 0;
         }
@@ -3661,14 +4784,38 @@ int main(int argc, char **argv) {
     char default_path[512];
     if (!db_path) {
         const char *home = getenv("HOME");
-        snprintf(default_path, sizeof default_path, "%s/.local/share/helium/helium.db",
-                 home ? home : ".");
-        ensure_parent_dirs(default_path);
-        db_path = default_path;
+        /* Workspace manifest: last created/restored/chosen workspace. */
+        char manifest[640];
+        snprintf(manifest, sizeof manifest,
+                 "%s/.local/share/helium/workspace.txt", home ? home : ".");
+        FILE *mf = fopen(manifest, "r");
+        if (mf) {
+            if (fgets(default_path, sizeof default_path, mf)) {
+                default_path[strcspn(default_path, "\r\n")] = 0;
+                if (default_path[0]) db_path = default_path;
+            }
+            fclose(mf);
+        }
+        if (!db_path) {
+            snprintf(default_path, sizeof default_path,
+                     "%s/.local/share/helium/helium.db", home ? home : ".");
+            db_path = default_path;
+        }
+        ensure_parent_dirs(db_path);
     }
+    snprintf(A.db_path, sizeof A.db_path, "%s", db_path);
+    A.ob.remember = 1;
+    prefs_defaults();
+    /* Startup state machine: inspect without modifying. No workspace
+     * -> welcome (no DB file is created yet); corrupt -> error;
+     * protected -> login; unprotected -> dashboard/account select. */
+    hl_workspace_info ws;
+    hl_workspace_inspect(db_path, &ws);
     char err[256] = "";
-    A.db = hl_open(db_path, err, sizeof err);
-    if (!A.db) { fprintf(stderr, "helium: %s\n", err); return 1; }
+    if (seed || pdf_path || ws.configured) {
+        A.db = hl_open(db_path, err, sizeof err);
+        if (!A.db) { fprintf(stderr, "helium: %s\n", err); return 1; }
+    }
     if (seed) {
         if (hl_seed_sample(A.db) != HL_OK) {
             fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
@@ -3690,25 +4837,58 @@ int main(int argc, char **argv) {
         hl_close(A.db);
         return 0;
     }
-    /* First use: initial setup only, never the main page with
-     * predefined data. Afterwards the saved session decides: active
-     * goes straight to the dashboard (or an explicit --route for dev
-     * screenshots); locked/logged-out must log in first, even across
-     * restarts. Legacy configured DBs migrate to an active session. */
-    if (!hl_is_configured(A.db)) {
-        route = "setup";
+    if (seed) {
+        /* Explicit sample data: unprotected owner, straight in. */
+        hl_workspace_info st;
+        hl_startup_state(A.db, &st);
+        snprintf(A.auth_user, sizeof A.auth_user, "%s", st.username);
+        A.authenticated = 1;
+        if (!route_explicit) route = "dashboard";
+    } else if (ws.state == HL_START_ERROR) {
+        if (A.db) { hl_close(A.db); A.db = NULL; }
+        route = "startup-error";
+    } else if (ws.state == HL_START_WELCOME) {
+        if (A.db) { hl_close(A.db); A.db = NULL; }
+        if (!route_explicit || !is_onboarding_route(route))
+            route = "welcome";
+        if (!strcmp(route, "recovery-key")) {
+            /* Dev screenshot only: clearly fake demo key. */
+            A.ob.demo_recovery = 1;
+            snprintf(A.ob.recovery_key, sizeof A.ob.recovery_key,
+                     "DEMO — NOT A REAL KEY");
+        }
     } else {
-        hl_session sess;
-        if (hl_session_get(A.db, &sess) == HL_OK &&
-            (sess.state == HL_SESSION_LOCKED ||
-             sess.state == HL_SESSION_LOGGED_OUT)) {
+        hl_workspace_info st;
+        hl_startup_state(A.db, &st);
+        snprintf(A.ob.login_business, sizeof A.ob.login_business, "%s",
+                 st.business_name);
+        char remember[8] = "";
+        hl_get_setting(A.db, "auth.remember", remember, sizeof remember);
+        A.ob.remember = strcmp(remember, "0") != 0;
+        if (A.ob.remember)
+            snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s",
+                     st.username);
+        if (st.state == HL_START_LOGIN) {
             A.locked = 1;
-            route = "login";
-        } else if (!route_explicit) {
-            route = "dashboard";
+            A.authenticated = 0;
+            if (!route_explicit || !is_onboarding_route(route))
+                route = "login";
+            if (!strcmp(route, "login-error"))
+                snprintf(A.ob.error, sizeof A.ob.error,
+                         "نام کاربری یا رمز عبور صحیح نیست.");
+        } else if (st.state == HL_START_ACCOUNT_SELECT) {
+            A.authenticated = 0;
+            if (!route_explicit) route = "no-password";
+        } else {
+            /* Unprotected: saved-session expectation preserved. */
+            snprintf(A.auth_user, sizeof A.auth_user, "%s", st.username);
+            A.authenticated = 1;
+            if (st.username[0]) hl_session_start(A.db, st.username);
+            if (!route_explicit) route = "dashboard";
         }
     }
     prefs_load();
+    if (dark_arg) { A.prefs.theme_mode = 1; A.dark = 1; }
     if (zoom_arg) { /* dev/screenshot override, not persisted */
         A.prefs.scale = hl_zoom_clamp(zoom_arg);
         A.prefs_draft.scale = A.prefs.scale;
@@ -3737,6 +4917,6 @@ int main(int argc, char **argv) {
         }
     }
     cui_app_destroy(app);
-    hl_close(A.db);
+    if (A.db) hl_close(A.db);
     return 0;
 }

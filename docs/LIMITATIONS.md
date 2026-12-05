@@ -15,11 +15,20 @@
   (`HELIUM_PDF`, default on; without them the export returns a clear
   error). There is still no direct-to-printer pipeline; print the PDF
   with the OS viewer. Windows PDF build is untested.
-- Login: owner password is PBKDF2-HMAC-SHA256 hashed (OpenSSL; clear
-  error when not built) and verified when set; lock forces the login
-  route. No rate limiting, business selector, or full role matrix yet
-  (viewer role is blocked from posting in the UI only). Single business
-  file; business switching is not implemented.
+- Login/onboarding: protected accounts always log in at startup (never
+  auto-login; only business/username remembered), unprotected go to the
+  dashboard. Passwords are Argon2id via libsodium when available
+  (ops=2, mem=16 MiB), else PBKDF2-HMAC-SHA256 via OpenSSL; legacy
+  PBKDF2 verifiers upgrade on login. Recovery key is 160-bit CSPRNG,
+  verifier only. Generic auth errors with persistent capped throttling.
+  Local login is not disk encryption and does not protect against an OS
+  administrator. Gaps: encrypted-backup decryption not implemented,
+  no setup operation key, window-close during setup has no cancel
+  confirmation, password visibility resets on navigation (not focus
+  loss), service-layer session/role checks are UI/startup gating only,
+  business switching is manifest/choose/restore-to-new only, auto-backup
+  is a persisted preference without a scheduler, English LTR onboarding
+  is incomplete.
 - Backdated stock-affecting edits are not replayed; posted-document
   revision (reverse-and-replace with dependent returns/payments) is not
   implemented — void-by-reversal is available instead.

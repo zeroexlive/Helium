@@ -102,6 +102,31 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
         if (!have_salt) hl_exec(db, "ALTER TABLE users ADD COLUMN password_salt TEXT NOT NULL DEFAULT ''");
         hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(2)");
     }
+    /* Migration v3 (offline onboarding): display name, explicit
+     * protection mode and recovery-key verifier. Schema only. */
+    {
+        static const char *cols[][2] = {
+            {"display_name", "ALTER TABLE users ADD COLUMN display_name TEXT NOT NULL DEFAULT ''"},
+            {"protection", "ALTER TABLE users ADD COLUMN protection TEXT NOT NULL DEFAULT ''"},
+            {"recovery_hash", "ALTER TABLE users ADD COLUMN recovery_hash TEXT NOT NULL DEFAULT ''"},
+            {"recovery_salt", "ALTER TABLE users ADD COLUMN recovery_salt TEXT NOT NULL DEFAULT ''"},
+        };
+        for (size_t c = 0; c < sizeof cols / sizeof cols[0]; c++) {
+            sqlite3_stmt *st = hl_prep(db, "PRAGMA table_info(users)");
+            int have = 0;
+            if (st) {
+                while (sqlite3_step(st) == SQLITE_ROW) {
+                    const char *col = (const char *)sqlite3_column_text(st, 1);
+                    if (col && !strcmp(col, cols[c][0])) have = 1;
+                }
+                sqlite3_finalize(st);
+            }
+            if (!have) hl_exec(db, cols[c][1]);
+        }
+        hl_exec(db, "UPDATE users SET protection=CASE WHEN LENGTH(password_hash)>0 "
+                    "THEN 'password' ELSE 'none' END WHERE protection=''");
+        hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)");
+    }
     return db;
 }
 void hl_close(hl_db *db) {
@@ -301,11 +326,13 @@ int hl_setup_business(hl_db *db, const hl_setup *st) {
         !non_empty(st->fiscal_end) || !non_empty(st->warehouse_name) ||
         !non_empty(st->cash_account_name) || !non_empty(st->owner_username))
         return hl_fail(db, HL_ERR_VALIDATION, "setup fields are required");
+    /* Setup never overwrites an existing workspace. */
+    if (hl_is_configured(db))
+        return hl_fail(db, HL_ERR_VALIDATION, "workspace already configured");
     if (hl_begin(db) != HL_OK) return HL_ERR;
     int rc = HL_OK;
     sqlite3_stmt *q = hl_prep(db,
-        "INSERT INTO businesses(id,name,currency,sample) VALUES(1,?1,?2,0) "
-        "ON CONFLICT(id) DO UPDATE SET name=excluded.name, currency=excluded.currency");
+        "INSERT INTO businesses(id,name,currency,sample) VALUES(1,?1,?2,0)");
     if (!q) rc = HL_ERR;
     else {
         sqlite3_bind_text(q, 1, st->business_name, -1, SQLITE_TRANSIENT);

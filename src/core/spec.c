@@ -4,10 +4,6 @@
  * literals here are labels/keys, never sample/business rows. */
 #include "internal.h"
 #include <ctype.h>
-#ifdef HELIUM_HAVE_OPENSSL
-#include <openssl/evp.h>
-#include <openssl/rand.h>
-#endif
 
 static void copy_text(char *out, size_t cap, sqlite3_stmt *st, int col) {
     const unsigned char *t = sqlite3_column_text(st, col);
@@ -573,96 +569,7 @@ int hl_theme_import(hl_db *db, const char *path) {
     return hl_commit(db);
 }
 
-/* --- local auth (PBKDF2-HMAC-SHA256, OpenSSL) --- */
-#ifdef HELIUM_HAVE_OPENSSL
-static void to_hex(const unsigned char *in, size_t n, char *out) {
-    static const char *H = "0123456789abcdef";
-    for (size_t i = 0; i < n; i++) {
-        out[i * 2] = H[in[i] >> 4];
-        out[i * 2 + 1] = H[in[i] & 15];
-    }
-    out[n * 2] = 0;
-}
-static int from_hex(const char *in, unsigned char *out, size_t cap) {
-    size_t n = strlen(in);
-    if (n % 2 || n / 2 > cap) return -1;
-    for (size_t i = 0; i < n / 2; i++) {
-        unsigned v;
-        if (sscanf(in + i * 2, "%2x", &v) != 1) return -1;
-        out[i] = (unsigned char)v;
-    }
-    return (int)(n / 2);
-}
-int hl_set_user_password(hl_db *db, const char *username, const char *password) {
-    if (!username || !*username || !password || strlen(password) < 4)
-        return hl_fail(db, HL_ERR_VALIDATION, "username and a 4+ character password required");
-    unsigned char salt[16], hash[32];
-    if (RAND_bytes(salt, sizeof salt) != 1)
-        return hl_fail(db, HL_ERR, "random source unavailable");
-    if (PKCS5_PBKDF2_HMAC(password, -1, salt, (int)sizeof salt, 210000,
-                          EVP_sha256(), (int)sizeof hash, hash) != 1)
-        return hl_fail(db, HL_ERR, "password hashing failed");
-    char salt_hex[33], hash_hex[65];
-    to_hex(salt, sizeof salt, salt_hex);
-    to_hex(hash, sizeof hash, hash_hex);
-    sqlite3_stmt *st = hl_prep(db,
-        "INSERT INTO users(username,role,password_hash,password_salt) "
-        "VALUES(?1,'owner',?2,?3) ON CONFLICT(username) DO UPDATE SET "
-        "password_hash=excluded.password_hash,password_salt=excluded.password_salt");
-    if (!st) return HL_ERR;
-    sqlite3_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 2, hash_hex, -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 3, salt_hex, -1, SQLITE_TRANSIENT);
-    return hl_step_done(db, st);
-}
-int hl_verify_user_password(hl_db *db, const char *username, const char *password) {
-    sqlite3_stmt *st = hl_prep(db,
-        "SELECT password_hash,password_salt FROM users WHERE username=?1 AND active=1");
-    if (!st) return HL_ERR;
-    sqlite3_bind_text(st, 1, username ? username : "", -1, SQLITE_TRANSIENT);
-    char hash_hex[128] = "", salt_hex[128] = "";
-    int found = 0;
-    if (sqlite3_step(st) == SQLITE_ROW) {
-        found = 1;
-        copy_text(hash_hex, sizeof hash_hex, st, 0);
-        copy_text(salt_hex, sizeof salt_hex, st, 1);
-    }
-    sqlite3_finalize(st);
-    if (!found) return hl_fail(db, HL_ERR_NOT_FOUND, "user not found");
-    if (!hash_hex[0]) return HL_OK; /* no password set yet */
-    unsigned char salt[32], want[32], got[32];
-    int salt_len = from_hex(salt_hex, salt, sizeof salt);
-    int want_len = from_hex(hash_hex, want, sizeof want);
-    if (salt_len <= 0 || want_len != 32)
-        return hl_fail(db, HL_ERR, "stored credential is corrupt");
-    if (PKCS5_PBKDF2_HMAC(password ? password : "", -1, salt, salt_len, 210000,
-                          EVP_sha256(), 32, got) != 1)
-        return HL_ERR;
-    unsigned diff = 0;
-    for (int i = 0; i < 32; i++) diff |= (unsigned)(got[i] ^ want[i]);
-    if (diff) return hl_fail(db, HL_ERR_VALIDATION, "wrong password");
-    return HL_OK;
-}
-#else
-int hl_set_user_password(hl_db *db, const char *username, const char *password) {
-    (void)username; (void)password;
-    return hl_fail(db, HL_ERR, "password hashing not built (OpenSSL not found)");
-}
-int hl_verify_user_password(hl_db *db, const char *username, const char *password) {
-    (void)username; (void)password;
-    return hl_fail(db, HL_ERR, "password hashing not built (OpenSSL not found)");
-}
-#endif
-int hl_user_has_password(hl_db *db, const char *username) {
-    sqlite3_stmt *st = hl_prep(db,
-        "SELECT LENGTH(password_hash) FROM users WHERE username=?1");
-    if (!st) return 0;
-    sqlite3_bind_text(st, 1, username ? username : "", -1, SQLITE_TRANSIENT);
-    int has = 0;
-    if (sqlite3_step(st) == SQLITE_ROW) has = sqlite3_column_int64(st, 0) > 0;
-    sqlite3_finalize(st);
-    return has;
-}
+/* Local auth lives in auth.c (Argon2id/libsodium, PBKDF2 fallback). */
 int hl_user_role(hl_db *db, const char *username, char *out, size_t cap) {
     sqlite3_stmt *st = hl_prep(db, "SELECT role FROM users WHERE username=?1");
     if (!st) return HL_ERR;

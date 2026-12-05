@@ -1,7 +1,8 @@
-# Helium UI action matrix (Contract v2)
+# Helium UI action matrix (Contract v2 + Offline Onboarding)
 
-Inventory of all 825 named actions (821 contract + zoom additions) in `docs/UI-ACTION-CONTRACT-V2.md`.
-Counts: implemented 106, partial 719, blocked 0.
+Inventory of all 944 named actions (825 contract/zoom + 119 onboarding) in `docs/UI-ACTION-CONTRACT-V2.md` and `docs/OFFLINE-ONBOARDING-SPEC.md`.
+Counts: implemented 106, partial 838, blocked 0.
+Onboarding actions are partial: stable dispatch + real handler + core service (state machine/credentials/recovery/throttling/restore covered by `tests/test_onboarding.c`), but the full per-action UI-event oracle has not been run.
 Machine-readable version: `ui_actions.json` (same rows).
 
 Status honesty: **implemented** = stable `route.action` registered in
@@ -839,3 +840,122 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `confirm-dialog.confirm` | تأیید | implemented | dispatch_action | origin_route |  |
 | `confirm-dialog.cancel` | انصراف | implemented | dispatch_action | origin_route |  |
 | `confirm-dialog.retry` | تلاش مجدد | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
+| `welcome.new` | Start clean in-memory setup draft; do not create database yet. Navigate business. | partial | ob_action | origin_route | test_onboarding (core) |
+| `welcome.restore` | Open restore flow with origin welcome; do not create workspace. | partial | ob_action | origin_route | test_onboarding (core) |
+| `welcome.exit` | Close application safely; no database or credential mutation; confirm only if unsaved work exists. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.name` | Trim, require nonempty if marked required, UTF-8 bounded; preserve original display spelling. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.owner` | Optional owner display name; no authentication effect. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.tax` | Optional identifier as string; preserve leading zeros; no online verification. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.phone` | Optional telephone string; no SMS. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.address` | Optional multiline Unicode address. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.next` | Validate this step, retain staged nonsecret values, navigate `fiscal`; invalid stays on page and focuses first | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.back` | Navigate `welcome` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `business.cancel` | Navigate `cancel-setup` without commit; clear secrets and pending authorization; confirm dirty setup discard i | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.start` | Required valid canonical date; display using selected calendar. | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.end` | Required date not before start; reject overlapping fiscal periods. | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.currency` | Persist ISO base currency; never silently convert ledger values. | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.display` | Presentation only; تومان allowed for IRR, otherwise base unit; exact conversion. | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.calendar` | Display preference only, store canonical date. | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.next` | Validate this step, retain staged nonsecret values, navigate `warehouse`; invalid stays on page and focuses fi | partial | ob_action | origin_route | test_onboarding (core) |
+| `fiscal.back` | Navigate `business` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `warehouse.warehouse` | Required unique nonempty warehouse name; create zero stock. | partial | ob_action | origin_route | test_onboarding (core) |
+| `warehouse.cash` | Required unique cash account name; create zero balance. | partial | ob_action | origin_route | test_onboarding (core) |
+| `warehouse.next` | Validate this step, retain staged nonsecret values, navigate `admin`; invalid stays on page and focuses first  | partial | ob_action | origin_route | test_onboarding (core) |
+| `warehouse.back` | Navigate `fiscal` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `warehouse.cancel` | Navigate `cancel-setup` without commit; clear secrets and pending authorization; confirm dirty setup discard i | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.name` | Required display name for local administrator; separate from unique login ID. | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.username` | Normalize consistently for lookup; nonempty, unique per workspace; do not alter password. | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.mode` | Toggle password fields; no-password clears both secrets and suppresses recovery step. | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.password` | Masked secret; verify or stage according to route; do not log or retain on navigation. Clear on cancel or rout | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.password.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.confirm` | Must match new password exactly; no trimming. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.confirm.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.next` | Validate account and mode. If protected require matching strong password; generate key and navigate recovery-k | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.back` | Navigate `warehouse` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `admin.cancel` | Navigate `cancel-setup` without commit; clear secrets and pending authorization; confirm dirty setup discard i | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.key` | Read-only one-time generated key; mockup value is not valid. | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.ack` | Explicit unchecked acknowledgement; required before destructive or final operation. | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.copy` | Copy currently generated key only after explicit click; warn clipboard exposure; never copy demo value. | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.save` | Open native save dialog, write key to selected new file with restrictive permissions; no overwrite without con | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.next` | Require acknowledgement; setup context goes backup; security set/rotate context commits verifier transaction t | partial | ob_action | origin_route | test_onboarding (core) |
+| `recovery-key.back` | Return to admin during setup or originating security form; discard staged key if abandoning flow. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.path` | Canonical writable directory; validate permissions and free space; do not overwrite unrelated files. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.auto` | Schedule backup while app is running; missed job on next launch; never promise background backup while closed. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.theme` | Stage light/dark/system preference; preview immediately; persist after setup. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.language` | Stage fa/en, apply direction and translations; persist on commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.browse` | Native folder picker; cancel preserves old path; selection stages path only. | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.next` | Validate this step, retain staged nonsecret values, navigate `review`; invalid stays on page and focuses first | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.back` | Return recovery-key if protected setup, otherwise admin; if key was discarded generate fresh key and require a | partial | ob_action | origin_route | test_onboarding (core) |
+| `backup.cancel` | Navigate `cancel-setup` without commit; clear secrets and pending authorization; confirm dirty setup discard i | partial | ob_action | origin_route | test_onboarding (core) |
+| `review.summary` | Read-only actual staged values or inspected backup metadata; no passwords or keys. | partial | ob_action | origin_route | test_onboarding (core) |
+| `review.ack` | Explicit unchecked acknowledgement; required before destructive or final operation. | partial | ob_action | origin_route | test_onboarding (core) |
+| `review.create` | Require acknowledgement and revalidate entire draft; atomic workspace creation; success only after commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `review.back` | Navigate `backup` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `review.cancel` | Navigate `cancel-setup` without commit; clear secrets and pending authorization; confirm dirty setup discard i | partial | ob_action | origin_route | test_onboarding (core) |
+| `success.start` | Enter dashboard using newly authorized setup session; never bypass existing workspace login. | partial | ob_action | origin_route | test_onboarding (core) |
+| `login.password.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `login.remember` | Persist only selected workspace/user identifiers after successful login; unchecked clears previous preference. | partial | ob_action | origin_route | test_onboarding (core) |
+| `login.submit` | Authenticate selected workspace/account; throttle failures; success creates session and routes dashboard; fail | partial | ob_action | origin_route | test_onboarding (core) |
+| `login.remove` | Open scoped local password removal with account selection preserved; no deletion yet. | partial | ob_action | origin_route | test_onboarding (core) |
+| `login-error.username` | Normalize consistently for lookup; nonempty, unique per workspace; do not alter password. | partial | ob_action | origin_route | test_onboarding (core) |
+| `login-error.password` | Masked secret; verify or stage according to route; do not log or retain on navigation. Clear on cancel or rout | partial | ob_action | origin_route | test_onboarding (core) |
+| `login-error.password.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `login-error.retry` | Return login with username/business retained, secret cleared; throttle still enforced. | partial | ob_action | origin_route | test_onboarding (core) |
+| `login-error.remove` | Open local removal for selected account; no auth bypass. | partial | ob_action | origin_route | test_onboarding (core) |
+| `remove-password.method` | Switch between current password and local emergency key, clear old secret and reset throttle context safely. | partial | ob_action | origin_route | test_onboarding (core) |
+| `remove-password.secret` | Masked route-specific secret; never reuse across login, restore or removal. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `remove-password.secret.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `remove-password.verify` | Verify chosen credential; create short-lived one-shot removal authorization; route confirm-remove only on succ | partial | ob_action | origin_route | test_onboarding (core) |
+| `remove-password.cancel` | Destroy pending authorization and secret; return origin (login or security). | partial | ob_action | origin_route | test_onboarding (core) |
+| `confirm-remove.ack` | Explicit unchecked acknowledgement; required before destructive or final operation. | partial | ob_action | origin_route | test_onboarding (core) |
+| `confirm-remove.remove` | Require acknowledgement and valid authorization; atomic removal of verifier and key, audit without secrets; re | partial | ob_action | origin_route | test_onboarding (core) |
+| `confirm-remove.cancel` | Destroy authorization; preserve old protection; return origin. | partial | ob_action | origin_route | test_onboarding (core) |
+| `removed.continue` | Apply normal startup policy: single unprotected account dashboard, multiuser no-password selection; do not aut | partial | ob_action | origin_route | test_onboarding (core) |
+| `no-password.user` | Select accessible unprotected local account by ID; reject protected or disabled account. | partial | ob_action | origin_route | test_onboarding (core) |
+| `no-password.continue` | Validate account enabled and unprotected; enforce workspace policy; start session. | partial | ob_action | origin_route | test_onboarding (core) |
+| `no-password.exit` | Close application safely; no database or credential mutation; confirm only if unsaved work exists. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.set` | Only for authorized unprotected account; open set-password. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.change` | Only for protected current account; open change-password. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.remove` | Open removal with current account and origin security; require reauthentication. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.rotate` | Protected account only; require current password reauthentication dialog, generate new key; commit only after  | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.lock` | Protected account only; clear session and secrets then login; disabled when unprotected. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.back` | Navigate `dashboard` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.new` | New password: enforce reasonable length (e.g. 12–128 characters), allow paste, no arbitrary composition rules. | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.new.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.confirm` | Must match new password exactly; no trimming. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.confirm.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.save` | Validate new and confirmation, require authenticated current account; stage verifier, generate recovery key; c | partial | ob_action | origin_route | test_onboarding (core) |
+| `set-password.cancel` | Navigate `security` without commit; clear secrets and pending authorization; confirm dirty setup discard if ap | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.current` | Verify current password before any change. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.current.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.new` | New password: enforce reasonable length (e.g. 12–128 characters), allow paste, no arbitrary composition rules. | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.new.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.confirm` | Must match new password exactly; no trimming. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.confirm.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.save` | Verify current password; validate new/confirmation; atomic replace verifier, revoke sessions; retain recovery  | partial | ob_action | origin_route | test_onboarding (core) |
+| `change-password.cancel` | Navigate `security` without commit; clear secrets and pending authorization; confirm dirty setup discard if ap | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore.file` | Native open dialog; read-only inspect; no mutation of source file. | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore.secret` | Masked route-specific secret; never reuse across login, restore or removal. Clear on cancel or route change. | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore.secret.visibility` | Toggle visibility of this exact field only; no value change, logging, submit or navigation; reset on focus los | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore.inspect` | Validate selected file read-only in temp area; parse manifest, integrity and compatibility; show real summary  | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore.back` | Navigate `welcome` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore-review.summary` | Read-only actual staged values or inspected backup metadata; no passwords or keys. | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore-review.ack` | Explicit unchecked acknowledgement; required before destructive or final operation. | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore-review.restore` | Require acknowledgement; safely publish as new workspace; preserve auth, route by restored account protection; | partial | ob_action | origin_route | test_onboarding (core) |
+| `restore-review.back` | Navigate `restore` preserving nonsecret draft or original context; no commit. | partial | ob_action | origin_route | test_onboarding (core) |
+| `cancel-setup.stay` | Dismiss confirmation and restore exact previous step without committing. | partial | ob_action | origin_route | test_onboarding (core) |
+| `cancel-setup.discard` | Clear staged setup and secrets, remove only owned temporary files, return welcome. | partial | ob_action | origin_route | test_onboarding (core) |
+| `dashboard.security` | Navigate `security` with existing authorized context; no business mutation. | partial | ob_action | origin_route | test_onboarding (core) |
+| `dashboard.logout` | Clear session and sensitive UI; route startup policy, not hardcoded login for unprotected account. | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.rotate-auth.current` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.rotate-auth.verify` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `security.rotate-auth.cancel` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `startup-error.retry` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `startup-error.choose` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `startup-error.restore` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `startup-error.exit` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `operation-error.retry` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `operation-error.dismiss` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `shell.window-close` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `shell.window-minimize` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |
+| `shell.window-maximize` | Onboarding spec modal/state control | partial | ob_action | origin_route | test_onboarding (core) |

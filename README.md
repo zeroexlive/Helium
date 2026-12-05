@@ -10,6 +10,14 @@ No webview, Electron, Python or local HTTP server at runtime.
 > Alpha. Not production-ready and not regulatory/tax compliant. Iranian tax
 > integrations and payroll are out of scope. See `docs/LIMITATIONS.md`.
 
+First use opens offline onboarding (welcome -> business -> fiscal ->
+warehouse/cash -> admin -> recovery key if protected -> backup/appearance
+-> review -> atomic create). Protected accounts always log in at startup
+(Argon2id via libsodium when available, PBKDF2 fallback; 160-bit recovery
+key, verifier only); unprotected accounts go straight to the dashboard.
+Restore imports to a new workspace only. See
+`docs/OFFLINE-ONBOARDING-SPEC.md`.
+
 ## Build
 
 Requirements: CMake ≥ 3.20, a C11 compiler, and (for the GUI on Linux) X11

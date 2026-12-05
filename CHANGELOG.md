@@ -1,6 +1,21 @@
 # Changelog
 
 ## Unreleased
+- Offline onboarding + local security (`docs/OFFLINE-ONBOARDING-SPEC.md`,
+  `src/core/auth.c`, `tests/test_onboarding.c`): split-card welcome/
+  setup wizard (business -> fiscal -> warehouse/cash -> admin ->
+  recovery-key -> backup/appearance -> review -> atomic create ->
+  success), login/login-error, security set/change/remove/rotate,
+  restore-to-new, cancel/startup-error states; light+dark, responsive
+  stacking at 720x520, no authenticated navigation before login.
+  Startup: no workspace -> welcome (no DB created), protected -> login
+  (never auto-login), unprotected -> dashboard, corrupt -> error.
+  Argon2id via libsodium (ops=2, mem=16 MiB), PBKDF2 fallback/legacy
+  upgrade; 160-bit grouped recovery key, verifier only, one-shot
+  grants; generic errors + persistent capped throttling. Matrix:
+  944 actions, 106 implemented / 838 partial. ctest 7/7 GUI,
+  core-only and ASan/UBSan (ASan caught and fixed a recovery-key
+  buffer overflow). Screenshots local: `screenshots/onb-*.png`.
 - Fully responsive layout (`src/ui/responsive.h`, tested by
   `tests/test_responsive.c`): breakpoints from effective width
   (viewport/zoom) — wide >=1280, medium >=1024, compact >=760,

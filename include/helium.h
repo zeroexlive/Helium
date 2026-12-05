@@ -276,13 +276,116 @@ int hl_notifications(hl_db *db, hl_notification *out, int cap, int *count);
 int hl_theme_export(hl_db *db, const char *path);
 int hl_theme_import(hl_db *db, const char *path);
 
-/* Local auth: PBKDF2-HMAC-SHA256 via OpenSSL when built with it;
- * otherwise a clear error. Passwords are never stored or logged. */
+/* Local auth (offline onboarding spec): Argon2id password/recovery
+ * verifiers via libsodium when built with it, PBKDF2-HMAC-SHA256 via
+ * OpenSSL as fallback, otherwise a clear error. Never plaintext. */
 int hl_set_user_password(hl_db *db, const char *username, const char *password);
 /* HL_OK if correct (or no password set), HL_ERR_VALIDATION if wrong. */
 int hl_verify_user_password(hl_db *db, const char *username, const char *password);
 int hl_user_has_password(hl_db *db, const char *username);
 int hl_user_role(hl_db *db, const char *username, char *out, size_t cap);
+/* 1 = protected (password verifier present), 0 = unprotected,
+ * -1 = unknown/inactive user. */
+int hl_user_protection(hl_db *db, const char *username);
+/* Active local users: name=username, sub=display/role, archived=protected. */
+int hl_list_local_users(hl_db *db, hl_named *out, int cap, int *count);
+
+enum hl_startup_state {
+    HL_START_WELCOME = 0,  /* no workspace: first-run onboarding */
+    HL_START_LOGIN = 1,    /* protected account: never auto-login */
+    HL_START_DASHBOARD = 2,/* unprotected single/saved session */
+    HL_START_ACCOUNT_SELECT = 3, /* unprotected multi-user, no session */
+    HL_START_ERROR = 4     /* corrupt/inaccessible: never first-run */
+};
+typedef struct {
+    int state;          /* enum hl_startup_state */
+    int configured;
+    int user_count;
+    int protected_count;
+    char business_name[128];
+    char username[128]; /* remembered/selected identifier only */
+    char detail[192];
+} hl_workspace_info;
+/* Inspect a workspace file WITHOUT modifying it (read-only open,
+ * integrity + schema check). Missing/empty file -> HL_START_WELCOME;
+ * unreadable/corrupt -> HL_START_ERROR. */
+int hl_workspace_inspect(const char *path, hl_workspace_info *out);
+/* Startup decision for an opened, configured database. A protected
+ * selected account always routes to login at startup, even when a
+ * previous session record says active. */
+int hl_startup_state(hl_db *db, hl_workspace_info *out);
+
+/* Staged credential verifiers (no plaintext secret inside). */
+typedef struct {
+    char password_verifier[256];
+    char password_salt[64];   /* PBKDF2 fallback only; empty for Argon2id */
+    char recovery_verifier[256];
+    char recovery_salt[64];
+} hl_credential;
+/* Validate password policy (12..128 chars) and prepare Argon2id
+ * password + recovery verifiers; recovery_key receives a grouped
+ * >=128-bit CSPRNG key shown exactly once. Nothing is persisted. */
+int hl_credential_prepare(const char *password, hl_credential *out,
+                          char *recovery_key, size_t recovery_cap);
+int hl_recovery_prepare(hl_credential *out, char *recovery_key,
+                        size_t recovery_cap);
+/* Commit a prepared credential (set-password / setup): marks the
+ * account protected and invalidates any saved session. */
+int hl_credential_commit(hl_db *db, const char *username,
+                         const hl_credential *cred);
+/* Authenticate a protected account. Generic HL_ERR_VALIDATION for
+ * unknown/inactive/unprotected/wrong password; persistent capped
+ * throttling (wait_seconds > 0 when throttled). On success starts a
+ * session and remembers only business/username when remember != 0. */
+int hl_authenticate(hl_db *db, const char *username, const char *password,
+                    int remember, int *wait_seconds);
+int hl_auth_throttle_wait(hl_db *db, const char *username, int *wait_seconds);
+int hl_password_change(hl_db *db, const char *username,
+                       const char *current_password,
+                       const char *new_password);
+/* One-shot, short-lived authorization for op "remove" or "rotate",
+ * verified by method 0=current password, 1=recovery key. Generic
+ * error + throttling on failure. Token is returned once; only its
+ * hash is stored. */
+int hl_auth_grant(hl_db *db, const char *username, const char *op,
+                  int method, const char *secret,
+                  char *token_out, size_t token_cap);
+/* Consume a remove grant: atomically clears password + recovery
+ * verifiers, marks unprotected, invalidates sessions, audits. */
+int hl_password_remove(hl_db *db, const char *username, const char *token);
+/* Consume a rotate grant and replace only the recovery verifier. */
+int hl_recovery_replace_granted(hl_db *db, const char *username,
+                                const char *token,
+                                const hl_credential *cred);
+
+/* Extended first-run setup (onboarding wizard). All values staged by
+ * the UI; secrets arrive only as prepared verifiers. */
+typedef struct {
+    const char *business_name, *owner_name, *tax_id, *phone, *address;
+    const char *currency;       /* ISO base currency, e.g. IRR */
+    const char *currency_display; /* presentation, e.g. تومان */
+    const char *calendar;       /* display calendar preference */
+    const char *fiscal_name, *fiscal_start, *fiscal_end;
+    const char *warehouse_name, *cash_account_name;
+    const char *admin_display_name, *admin_username;
+    int protected_account;
+    const hl_credential *credential; /* required when protected */
+    const char *backup_path;
+    int backup_auto;
+    const char *theme;    /* light/dark/system */
+    const char *language; /* fa/en */
+} hl_setup2;
+/* Create a brand-new workspace at path atomically: build in a temp
+ * file in the same directory, validate, publish without overwriting
+ * an existing file. Refuses when path already exists non-empty. */
+int hl_create_workspace(const char *path, const hl_setup2 *setup);
+/* Restore: inspect a backup read-only on a temporary copy. */
+int hl_restore_inspect(const char *src_path, hl_workspace_info *out);
+/* Import a backup as a NEW workspace at dest_path (must not exist);
+ * never replaces the active database, preserves credentials, and
+ * routes by restored protection (protected -> login state). */
+int hl_restore_to_new(const char *src_path, const char *dest_path,
+                      hl_workspace_info *out);
 
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
 /* Formatting/parsing: Persian digits + thousands separator; parse accepts
