@@ -1,0 +1,109 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux (GCC, Release)
+            os: ubuntu-24.04
+            artifact: helium-linux-x64
+          - name: Windows (MSVC, Release)
+            os: windows-2022
+            artifact: helium-windows-x64
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            libsqlite3-dev libssl-dev libsodium-dev \
+            libpango1.0-dev libcairo2-dev libfontconfig1-dev \
+            libx11-dev
+
+      - name: Cache vcpkg packages
+        if: runner.os == 'Windows'
+        uses: actions/cache@v6
+        with:
+          path: vcpkg_installed
+          key: vcpkg-x64-windows-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-x64-windows-
+
+      - name: Install Windows dependencies (vcpkg manifest)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install `
+            --triplet x64-windows
+          # pkgconf from the manifest, for CMake's FindPkgConfig.
+          "vcpkg_installed\x64-windows\tools\pkgconf" |
+            Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      # HELIUM_REQUIRE_* makes a silently feature-reduced build
+      # (no Argon2id / no PDF) fail instead of shipping.
+      - name: Configure (Linux)
+        if: runner.os == 'Linux'
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          -DHELIUM_REQUIRE_PDF=ON -DHELIUM_REQUIRE_SODIUM=ON
+          -DHELIUM_REQUIRE_OPENSSL=ON
+
+      - name: Configure (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: >
+          cmake -S . -B build -A x64
+          "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT\scripts\buildsystems\vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows
+          -DHELIUM_REQUIRE_PDF=ON -DHELIUM_REQUIRE_SODIUM=ON
+          -DHELIUM_REQUIRE_OPENSSL=ON
+
+      - name: Build
+        run: cmake --build build --config Release --parallel
+
+      - name: Test
+        run: ctest --test-dir build -C Release --output-on-failure
+
+      - name: Install to staging
+        run: cmake --install build --config Release --prefix staging
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: tar -czf ${{ matrix.artifact }}.tar.gz -C staging .
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path staging\* -DestinationPath ${{ matrix.artifact }}.zip
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.artifact }}
+          path: |
+            ${{ matrix.artifact }}.tar.gz
+            ${{ matrix.artifact }}.zip
+          if-no-files-found: error
