@@ -1,6 +1,8 @@
 # Helium feature matrix
 
-Audit against `docs/FUNCTIONAL-UI-SPEC.md` (normative, 50 routes).
+Audit against `docs/FUNCTIONAL-UI-SPEC.md` and `docs/UI-ACTION-CONTRACT-V2.md`
+(821 actions: 103 implemented / 718 partial in `UI_ACTION_MATRIX.md` +
+`ui_actions.json`; partial = real handler, full per-action oracle not run).
 Status meanings: **implemented** = handler + service + persistence work;
 **tested** = covered by an automated test in `tests/test_core.c` /
 `tests/test_text.c`; **partial** = real but incomplete vs spec;
@@ -17,6 +19,8 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Sidebar modules, active highlight | implemented | `sidebar()` groups; gallery nav removed |
 | Sidebar collapse + persisted width/collapsed | implemented | `prefs_save()` `ui.sidebar_*`; appearance slider/switch |
 | Breadcrumbs | partial | text only, not clickable parents |
+| route.action dispatch | implemented, tested | registry `src/ui/action_dispatch.h`, typed payload, unknown = assertion; `tests/test_actions.c` two-record oracles |
+| Dirty guard / destructive confirm | implemented | Stay/Discard/Save-draft dialog; confirm Cancel default, Esc cancels |
 | Back with filters/selection | partial | no history stack; selection IDs retained in App state |
 | Global search contacts/products/documents/commands | implemented, tested (core) | `hl_search_global`, normalized ی/ي ک/ك + Persian/Arabic digits; Enter opens first, Esc dismisses; arrow-key selection missing |
 | Theme toggle persists | implemented | header toggle writes `ui.theme_mode` |
@@ -39,29 +43,29 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 |---|---|---|
 | dashboard | partial | DB KPIs/chart/quick actions, drill-down buttons, refresh, low-stock/overdue; no period selector |
 | contacts | partial | search/filter/sort/export, details/edit/archive/reactivate; type/balance filters missing |
-| contact | partial | scoped ledger + running balance, prefilled sale/purchase/payment; tabs/date filter/statement export missing |
+| contact | partial | scoped tabs (ledger/invoices/payments/returns/info), typed row details, receive/pay direction; date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
 | sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
 | sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, discount/tax recalc, draft/post, due date; availability warning, dirty confirm missing |
 | return-edit | partial | source by document number, core eligibility/original cost; source picker + eligible-lines UI missing |
-| quotation | partial | no stock/accounting effect, draft; validity/convert-to-sale missing |
+| quotation | partial | no settlement controls, validity field, no stock/accounting effect (tested); convert-to-sale missing |
 | invoice-view | partial | correct ID header/lines/paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
-| products | partial | search/filter/export, edit, archive/reactivate, Kardex link; category/type/stock filters missing |
+| products | partial | search/domain filter/export, detail vs Kardex distinct (Kardex scoped), edit, archive/reactivate; category filters missing |
 | product-edit | partial | create + update selected; category/unit management, image, opening-stock flow missing |
 | inventory | partial | DB balances/value, filters/sort/export; scoped actions limited |
-| warehouses | partial | list; create via setup/stock flows, no dedicated editor |
-| stock-ledger | partial | movement ledger; not scoped to selected product |
+| warehouses | partial | list + create editor; edit/archive missing |
+| stock-ledger | partial | movement ledger scoped to selected product (clear-scope button) |
 | stock-adjust / stock-count / stock-transfer | partial | product/warehouse pickers, core posting; multi-line count sheet missing |
 | payments | partial | list + document actions; allocation editor/auto-allocate missing |
 | payment-edit | partial | contact/cash pickers, date; allocation to specific invoice missing in UI (core supports) |
-| cash | partial | balances list; account editor missing |
+| cash | partial | balances list, cash.new master editor, transfer separate (toolbar + per-row); reconcile/archive missing |
 | cash-transfer | partial | from/to cash pickers, core transfer |
 | expenses | partial | list; details link generic |
 | expense-edit | partial | cash/contact pickers, core posting; category picker is free text |
-| cheques | partial | list, due notifications; settle action not in UI (core supports) |
-| cheque-edit | partial | contact picker, due date; status transitions missing |
-| accounts | partial | chart list; account editor missing |
-| journal | partial | list; details opens manual editor, not read-only detail |
+| cheques | partial | list, due notifications, settle lifecycle transition with confirm; bounce/cancel transitions missing |
+| cheque-edit | partial | contact picker, due date; status not editable (derived from transitions) |
+| accounts | partial | chart list + create editor; edit/archive/ledger drill partial |
+| journal | partial | list; details opens read-only journal-detail lines; reversal UI missing |
 | journal-edit | partial | two-line balanced manual journal; multi-line editor missing |
 | reports | partial | hub links to 9 reports |
 | report-contacts/sales/stock/profit/balance/trial/ledger/cash/returns | partial | DB-derived, CSV export; date/as-of controls, drill-down, print missing |
@@ -69,10 +73,10 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | fiscal | partial | rename/close period; create/edit periods, opening wizard, reopen missing |
 | backup | partial | real SQLite backup + last-backup row from settings; schedule/retention/verify/restore UI missing (core restore exists) |
 | audit | partial | append-only list + export; search/filter missing |
-| users | partial | list; create/role matrix/reset/disable UI missing (core password/role helpers exist) |
+| users | partial | list + create user/role/password; role matrix/reset/disable UI missing |
 | print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
-| setup | partial | first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
-| login | partial | password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |
+| setup | partial | authenticated shell/nav hidden; first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
+| login | partial | authenticated shell/nav hidden; password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |
 | appearance | partial | theme light/dark/system, accent presets + custom HEX contrast check, font/table/icon size, scale, density, radius, sidebar width/collapsed, zebra/grid, contrast, motion, live preview, apply/save-close/cancel/reset, theme JSON export/import (validated), persisted `ui.*`; Latin digits + full English LTR are stored/partial only |
 
 ## Core (§4/§6)

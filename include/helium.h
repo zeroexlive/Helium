@@ -232,6 +232,20 @@ int hl_update_product(hl_db *db, int64_t id, const char *name, const char *unit,
 int hl_find_contact_by_code(hl_db *db, const char *code, int64_t *out_id);
 int hl_find_product_by_sku(hl_db *db, const char *sku, int64_t *out_id);
 int hl_find_document_by_number(hl_db *db, const char *number, int64_t *out_id, int *out_kind);
+/* UI Action Contract v2 typed lookups + scoped tables. */
+int hl_find_cheque_by_number(hl_db *db, const char *number, int64_t *out_id);
+int hl_find_cash_by_name(hl_db *db, const char *name, int64_t *out_id);
+int hl_find_warehouse_by_code(hl_db *db, const char *code, int64_t *out_id);
+int hl_find_account_by_code(hl_db *db, const char *code, int64_t *out_id);
+int hl_find_product_by_name(hl_db *db, const char *name, int64_t *out_id);
+int hl_find_journal_by_number(hl_db *db, const char *number, int64_t *out_id);
+int hl_create_account(hl_db *db, const char *code, const char *name,
+                      const char *grp, const char *nature, int64_t *out_id);
+int hl_create_user(hl_db *db, const char *username, const char *role, int64_t *out_id);
+/* tab: 1 invoices, 2 payments, 3 returns — always contact-scoped. */
+int hl_contact_documents_table(hl_db *db, int64_t contact_id, int tab, hl_table *out);
+int hl_journal_lines_table(hl_db *db, int64_t journal_id, hl_table *out);
+int hl_stock_ledger_table(hl_db *db, int64_t product_id, hl_table *out);
 int hl_contact_ledger_table(hl_db *db, int64_t contact_id, hl_table *out);
 int hl_document_lines_table(hl_db *db, int64_t document_id, hl_table *out);
 typedef struct {

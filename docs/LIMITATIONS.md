@@ -34,3 +34,12 @@
 - Windows/MSVC build is untested; verified on Linux with GCC in this VM.
 - First opening shows business setup; sample data is never auto-loaded.
   It exists only in `data/sample.sql` and loads on explicit `--seed`.
+
+## UI Action Contract v2 status
+821 named actions inventoried in `UI_ACTION_MATRIX.md` / `ui_actions.json`:
+103 implemented (registered route.action dispatch or explicit removal),
+718 partial (real handler exists; full per-action oracle — disabled/stale/
+permission/rollback/actual UI event — not yet run per action). Posted
+document correction/revision and backdated recosting remain blocked;
+Windows/MSVC untested; XLSX and direct-to-printer pipeline not implemented
+(CSV + PDF only); full English LTR/Latin digits partial.

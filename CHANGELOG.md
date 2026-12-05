@@ -1,6 +1,30 @@
 # Changelog
 
 ## Unreleased
+- UI Action Contract v2 tranche (docs/UI-ACTION-CONTRACT-V2.md,
+  UI_ACTION_MATRIX.md, ui_actions.json: 821 actions inventoried,
+  103 implemented / 718 partial): stable `route.action` dispatch
+  registry (`src/ui/action_dispatch.h`) with typed payload
+  (entity kind/id, origin route); unknown action = assertion, no
+  silent default. §0 defects fixed: cash.new creates a cash/bank
+  master record (transfer separate, also per-row), invoice-view
+  correction dispatched by actual document kind (posted = revision
+  blocked honestly, never hardwired sale-edit), contact tabs scoped
+  to the contact with typed ledger/document details, journal detail
+  read-only (generated entries never edited), product detail vs
+  Kardex distinct (Kardex scoped to product), typed row details
+  everywhere (no placeholder invoice-view fallback), domain-specific
+  list filters (reports/audit/accounts have no status selector),
+  quotation settlement/payment controls removed (validity only, no
+  financial effect), stock adjust/count/transfer distinct semantics
+  labelled, shield=Backup separate from lock, cheque status from
+  lifecycle transitions (register/settle, no editable dropdown),
+  login/setup hide authenticated shell/nav, print has no action
+  columns. Dirty-navigation guard (Stay/Discard/Save draft),
+  destructive confirm dialog with Cancel default, row/detail actions
+  disabled without a record. New master editors: cash account,
+  chart account, user, warehouse (previously fake/wrong routes).
+  Two-record oracles in tests/test_actions.c (sibling-not-fired).
 - Persisted session: first use shows initial setup only; completing
   setup and every login save an active session (`session.*` settings,
   no password/token stored), so later launches go straight to the

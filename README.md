@@ -4,7 +4,7 @@ Native offline desktop accounting and inventory application, implemented in
 C11 with [CUI](https://github.com/yappologistic/CUI) (pinned v1.5.0) and
 SQLite. Persian-first RTL interface based on the design kit, implementing
 the functional specification in `docs/FUNCTIONAL-UI-SPEC.md` (50 routes
-including Appearance; see `FEATURE_MATRIX.md` for honest status), `assets/tokens.json` palette, 224px right sidebar, 65px header).
+including Appearance; see `FEATURE_MATRIX.md, UI_ACTION_MATRIX.md / ui_actions.json (Action Contract v2)` for honest status), `assets/tokens.json` palette, 224px right sidebar, 65px header).
 No webview, Electron, Python or local HTTP server at runtime.
 
 > Alpha. Not production-ready and not regulatory/tax compliant. Iranian tax

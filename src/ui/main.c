@@ -5,6 +5,8 @@
 #include "routes.h"
 #include "text_edit.h"
 #include "invoice_lines.h"
+#include "action_dispatch.h"
+#include <assert.h>
 #include <cui/cui.h>
 #include <cui/cui_app.h>
 #include <cui/cui_icons.h>
@@ -65,12 +67,20 @@ typedef struct {
     int sort_col, sort_desc, status_idx;
     char table_status[64];
     int confirm_void, confirm_delete;
+    int contact_tab; /* 0 ledger 1 invoices 2 payments 3 returns 4 info */
+    int64_t sel_journal_id, sel_cash_id, sel_cheque_id;
+    int confirm_kind; /* 0 none 1 void 2 delete-draft 3 cheque-settle */
+    int64_t confirm_entity;
+    int dirty; char pending_nav[48];
     char theme_path[256];
     char accent_hex_input[16];
 } App;
 static App A;
 static void set_status_ok(const char *msg);
 static void set_status_err(void);
+static void dispatch_action(const char *action_id, int entity_kind,
+                            int64_t entity_id, const char *origin_route);
+static void request_nav(const char *route_id);
 
 static const HlRoute *route_by_id(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
@@ -81,6 +91,7 @@ static void go(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
         if (strcmp(ROUTES[i].id, id) == 0) { A.route = i; A.page = 0; A.filter[0] = 0; A.status_idx = 0; A.sort_col = -1;
             if (strcmp(ROUTES[A.route].id, "appearance")) A.appearance_editing = 0;
+            A.dirty = 0; A.confirm_kind = 0;
             return; }
 }
 /* Persisted session: lock/logout write through to the DB so they
@@ -519,7 +530,7 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
         for (const char *p = ev->text; *p && o + 1 < sizeof clean; p++)
             if ((unsigned char)*p >= 0x20) clean[o++] = *p;
         clean[o] = 0;
-        if (clean[0]) hl_text_insert(buf, cap, &A.cursor, clean);
+        if (clean[0]) { hl_text_insert(buf, cap, &A.cursor, clean); A.dirty = 1; }
         return true;
     }
     if (ev->kind != CUI_INPUT_KEY || !ev->down) return false;
@@ -546,7 +557,7 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
             size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
             hl_text_delete_range(buf, &A.cursor, from, to);
             A.anchor = -1;
-        } else hl_text_backspace(buf, &A.cursor);
+        } else { hl_text_backspace(buf, &A.cursor); A.dirty = 1; }
         return true;
     case CUI_KEY_DELETE:
         if (A.anchor >= 0 && (size_t)A.anchor != A.cursor) {
@@ -554,7 +565,7 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
             size_t to = (size_t)A.anchor < A.cursor ? A.cursor : (size_t)A.anchor;
             hl_text_delete_range(buf, &A.cursor, from, to);
             A.anchor = -1;
-        } else hl_text_delete(buf, &A.cursor);
+        } else { hl_text_delete(buf, &A.cursor); A.dirty = 1; }
         return true;
     case CUI_KEY_LEFT:
     case CUI_KEY_RIGHT: {
@@ -687,8 +698,11 @@ static void sidebar(cui_ctx *ui) {
                     const HlRoute *r = route_by_id(GROUPS[g].ids[i]);
                     char id[64]; snprintf(id, sizeof id, "nav-%s", r->id);
                     if (nav_item(ui, id, collapsed ? "" : r->title, icon_for(r->icon),
-                                 strcmp(ROUTES[A.route].id, r->id) == 0))
-                        go(r->id);
+                                 strcmp(ROUTES[A.route].id, r->id) == 0)) {
+                        char act[80];
+                        snprintf(act, sizeof act, "shell.nav-%s", r->id);
+                        dispatch_action(act, HL_ENT_ROUTE, 0, ROUTES[A.route].id);
+                    }
                 }
             }
         }
@@ -704,7 +718,7 @@ static void sidebar(cui_ctx *ui) {
 static void open_search_result(int kind, int64_t id) {
     A.search_open = 0; A.search[0] = 0;
     if (kind == HL_SEARCH_CONTACT) { A.sel_contact_id = id; go("contact"); }
-    else if (kind == HL_SEARCH_PRODUCT) { A.sel_product_id = id; go("stock-ledger"); }
+    else if (kind == HL_SEARCH_PRODUCT) dispatch_action("products.detail", HL_ENT_PRODUCT, id, "shell");
     else if (kind == HL_SEARCH_DOCUMENT) { A.sel_document_id = id; go("invoice-view"); }
 }
 static void header(cui_ctx *ui) {
@@ -721,9 +735,12 @@ static void header(cui_ctx *ui) {
         if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE,
                             .tooltip = bell_tip))
             A.show_notifications = !A.show_notifications;
+        if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE,
+                            .tooltip = "پشتیبان‌گیری"))
+            dispatch_action("shell.backup", HL_ENT_NONE, 0, "shell");
         if (cui_icon_button(ui, CUI_ICON_LOCK, .variant = CUI_BUTTON_OUTLINE,
                             .tooltip = "قفل نشست"))
-            lock_session_ui();
+            dispatch_action("shell.lock", HL_ENT_NONE, 0, "shell");
         if (cui_icon_button(ui, A.dark ? CUI_ICON_SUN : CUI_ICON_MOON,
                             .variant = CUI_BUTTON_OUTLINE, .tooltip = "تغییر تم")) {
             A.prefs.theme_mode = A.dark ? 0 : 1;
@@ -887,10 +904,10 @@ static void dashboard(cui_ctx *ui) {
         metric_card(ui, "ارزش موجودی", d.inventory_value, "تومان · تمام انبارها", CUI_ICON_BOX);
     }
     cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        if (cui_button(ui, "جزئیات فروش", .variant = CUI_BUTTON_GHOST, .full_width = true)) go("report-sales");
-        if (cui_button(ui, "جزئیات طلب‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) go("report-contacts");
-        if (cui_button(ui, "جزئیات بدهی‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) go("report-contacts");
-        if (cui_button(ui, "جزئیات موجودی", .variant = CUI_BUTTON_GHOST, .full_width = true)) go("inventory");
+        if (cui_button(ui, "جزئیات فروش", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.net-sales", HL_ENT_NONE, 0, "dashboard");
+        if (cui_button(ui, "جزئیات طلب‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.receivables", HL_ENT_NONE, 0, "dashboard");
+        if (cui_button(ui, "جزئیات بدهی‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.payables", HL_ENT_NONE, 0, "dashboard");
+        if (cui_button(ui, "جزئیات موجودی", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.stock-value", HL_ENT_NONE, 0, "dashboard");
     }
     cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(2), .pad = 20, .gap = 8,
@@ -918,10 +935,10 @@ static void dashboard(cui_ctx *ui) {
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "عملیات سریع", 15, C_TEXT, 1);
-            if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE, .full_width = true, .icon = CUI_ICON_FILE_TEXT)) go("sale-edit");
-            if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE, .full_width = true, .icon = CUI_ICON_SHOPPING_CART)) go("purchase-edit");
-            if (cui_button(ui, "دریافت وجه", .variant = CUI_BUTTON_OUTLINE, .full_width = true, .icon = CUI_ICON_WALLET)) go("payment-edit");
-            if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE, .full_width = true, .icon = CUI_ICON_UNDO_2)) go("return-edit");
+            if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.new-sale", HL_ENT_NONE, 0, "dashboard");
+            if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.new-purchase", HL_ENT_NONE, 0, "dashboard");
+            if (cui_button(ui, "دریافت وجه", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.receipt", HL_ENT_NONE, 0, "dashboard");
+            if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.return", HL_ENT_NONE, 0, "dashboard");
         }
     }
     cui_row(ui, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
@@ -954,12 +971,12 @@ static void dashboard(cui_ctx *ui) {
                 cui_text(ui, n, .size = 14, .color = C_DANGER, .font = CUI_FONT_MEDIUM);
             }
             if (cui_button(ui, "مشاهده بدهکاران", .variant = CUI_BUTTON_OUTLINE))
-                go("report-contacts");
+                dispatch_action("dashboard.overdue", HL_ENT_NONE, 0, "dashboard");
             if (cui_button(ui, "بررسی موجودی کم", .variant = CUI_BUTTON_OUTLINE))
-                go("inventory");
+                dispatch_action("dashboard.low-stock", HL_ENT_NONE, 0, "dashboard");
             if (cui_button(ui, "بازنشانی داده‌ها", .variant = CUI_BUTTON_GHOST,
                            .icon = CUI_ICON_REFRESH_CW))
-                set_status_ok("داده‌های داشبورد از دفتر ثبت‌شده بازخوانی شد.");
+                dispatch_action("dashboard.refresh", HL_ENT_NONE, 0, "dashboard");
         }
     }
 }
@@ -1013,14 +1030,37 @@ static int cell_cmp(const char *a, const char *b) {
 }
 static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     hl_table t;
-    if (hl_route_table(A.db, route->id, &t) != HL_OK) {
+    int table_rc = !strcmp(route->id, "stock-ledger")
+        ? hl_stock_ledger_table(A.db, A.sel_product_id, &t)
+        : hl_route_table(A.db, route->id, &t);
+    if (table_rc != HL_OK) {
         text_r(ui, "داده‌ای برای نمایش نیست.", 13, C_MUTED, 0);
         return;
     }
     int cols = route->ncols > 0 ? route->ncols : t.cols;
     if (cols > t.cols) cols = t.cols;
-    static const char *statuses[] = {"همه وضعیت‌ها", "قطعی", "پیش‌نویس",
-                                     "فعال", "غیرفعال", "باطل"};
+    /* Domain-specific filters only; reports/audit/accounts get none
+     * (contract §0: no meaningless generic status selector). */
+    static const char *f_doc[] = {"همه وضعیت‌ها", "قطعی", "پیش‌نویس", "باطل"};
+    static const char *f_contact[] = {"همه", "فعال", "غیرفعال", "مشتری", "تأمین‌کننده", "هر دو"};
+    static const char *f_product[] = {"همه", "موجود", "کمبود", "ناموجود", "خدمت"};
+    static const char *f_cheque[] = {"همه", "در جریان", "وصول شده", "دریافتی", "پرداختی"};
+    static const char *f_cash[] = {"همه", "بانک", "نقد", "فعال", "غیرفعال"};
+    static const char *f_pay[] = {"همه", "دریافت", "پرداخت"};
+    static const char *f_exp[] = {"همه", "هزینه", "درآمد"};
+    static const char *f_active[] = {"همه", "فعال", "غیرفعال"};
+    const char **statuses = NULL; int nstatuses = 0;
+    if (!strcmp(route->id,"sales")||!strcmp(route->id,"purchases")||!strcmp(route->id,"returns"))
+        { statuses = f_doc; nstatuses = 4; }
+    else if (!strcmp(route->id,"contacts")) { statuses = f_contact; nstatuses = 6; }
+    else if (!strcmp(route->id,"products")) { statuses = f_product; nstatuses = 5; }
+    else if (!strcmp(route->id,"cheques")) { statuses = f_cheque; nstatuses = 5; }
+    else if (!strcmp(route->id,"cash")) { statuses = f_cash; nstatuses = 5; }
+    else if (!strcmp(route->id,"payments")) { statuses = f_pay; nstatuses = 3; }
+    else if (!strcmp(route->id,"expenses")) { statuses = f_exp; nstatuses = 3; }
+    else if (!strcmp(route->id,"warehouses")||!strcmp(route->id,"users"))
+        { statuses = f_active; nstatuses = 3; }
+    if (A.status_idx >= nstatuses) A.status_idx = 0;
     /* Filter (normalized) + status, dynamic (no 512 cap). */
     int *filtered = malloc(sizeof(int) * (size_t)(t.rows > 0 ? t.rows : 1));
     int nf = 0;
@@ -1035,7 +1075,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 if (strstr(cell, fq)) match = 1;
             }
         }
-        if (match && with_toolbar && A.status_idx > 0) {
+        if (match && with_toolbar && statuses && A.status_idx > 0) {
             match = 0;
             for (int c = 0; c < cols; c++)
                 if (!strcmp(t.cells[r * t.cols + c], statuses[A.status_idx]))
@@ -1062,8 +1102,15 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             rtl_input(ui, "table-filter", A.filter, sizeof A.filter,
                       "جست‌وجو در فهرست…", CUI_PX(300), 40, 1, 0, 1);
             cui_spacer(ui);
-            cui_select(ui, "table-status", statuses, 6, &A.status_idx,
-                       .width = CUI_PX(160));
+            if (statuses)
+                cui_select(ui, "table-status", statuses, nstatuses, &A.status_idx,
+                           .width = CUI_PX(160));
+            if (!strcmp(route->id, "cash") &&
+                cui_button(ui, "انتقال وجه", .variant = CUI_BUTTON_OUTLINE))
+                dispatch_action("cash.transfer", HL_ENT_NONE, 0, "cash");
+            if (!strcmp(route->id, "stock-ledger") && A.sel_product_id &&
+                cui_button(ui, "همه کالاها", .variant = CUI_BUTTON_OUTLINE))
+                A.sel_product_id = 0;
             if (cui_button(ui, "پاک کردن فیلتر", .variant = CUI_BUTTON_GHOST)) {
                 A.filter[0] = 0; A.status_idx = 0; A.page = 0;
             }
@@ -1090,7 +1137,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     int is_doc_list = !strcmp(route->id, "sales") || !strcmp(route->id, "purchases") ||
                       !strcmp(route->id, "returns") || !strcmp(route->id, "payments");
     int is_master = !strcmp(route->id, "contacts") || !strcmp(route->id, "products");
-    float action_w = is_doc_list ? 300 : is_master ? 240 : 90;
+    float action_w = is_doc_list ? 300 : is_master ? 300 : 170;
     /* header (click to sort) */
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
             .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
@@ -1140,96 +1187,74 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             }
             cui_box(ui, .width = CUI_PX(action_w), .dir = CUI_ROW, .gap = 4,
                     .direction = CUI_DIRECTION_RTL) {
-                if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
-                    int64_t id = 0;
-                    if (!strcmp(route->id, "contacts")) {
-                        if (hl_find_contact_by_code(A.db, t.cells[r * t.cols], &id) == HL_OK)
-                            A.sel_contact_id = id;
-                        go("contact");
-                    } else if (!strcmp(route->id, "products")) {
-                        if (hl_find_product_by_sku(A.db, t.cells[r * t.cols], &id) == HL_OK)
-                            A.sel_product_id = id;
-                        go("stock-ledger");
-                    } else if (!strcmp(route->id, "journal")) go("journal-edit");
-                    else if (hl_find_document_by_number(A.db, t.cells[r * t.cols],
-                                                         &id, NULL) == HL_OK) {
-                        A.sel_document_id = id;
-                        go("invoice-view");
-                    } else go("invoice-view");
+                /* Typed payload: resolve this row's stable entity id;
+                 * dispatch by route.action, never caption/index. */
+                int64_t eid = 0; int ekind = HL_ENT_NONE;
+                const char *c0 = t.cells[r * t.cols];
+                if (!strcmp(route->id,"contacts")) { hl_find_contact_by_code(A.db,c0,&eid); ekind=HL_ENT_CONTACT; }
+                else if (!strcmp(route->id,"products")) { hl_find_product_by_sku(A.db,c0,&eid); ekind=HL_ENT_PRODUCT; }
+                else if (!strcmp(route->id,"journal")) { hl_find_journal_by_number(A.db,c0,&eid); ekind=HL_ENT_JOURNAL; }
+                else if (!strcmp(route->id,"cheques")) { hl_find_cheque_by_number(A.db,c0,&eid); ekind=HL_ENT_CHEQUE; }
+                else if (!strcmp(route->id,"cash")) { hl_find_cash_by_name(A.db,c0,&eid); ekind=HL_ENT_CASH; }
+                else if (!strcmp(route->id,"warehouses")) { hl_find_warehouse_by_code(A.db,c0,&eid); ekind=HL_ENT_WAREHOUSE; }
+                else if (!strcmp(route->id,"accounts")) { hl_find_account_by_code(A.db,c0,&eid); ekind=HL_ENT_ACCOUNT; }
+                else if (!strcmp(route->id,"inventory")||!strcmp(route->id,"report-stock")||!strcmp(route->id,"report-returns"))
+                    { hl_find_product_by_name(A.db,c0,&eid); ekind=HL_ENT_PRODUCT; }
+                else if (!strcmp(route->id,"audit")) { hl_find_document_by_number(A.db,t.cells[r*t.cols+2],&eid,NULL); ekind=HL_ENT_DOCUMENT; }
+                else if (!strcmp(route->id,"expenses")) { /* no doc number column: detail via date+note is ambiguous, disabled below */ }
+                else { hl_find_document_by_number(A.db,c0,&eid,NULL); ekind=HL_ENT_DOCUMENT; }
+                char act[80];
+                int no_detail = !strcmp(route->id,"expenses") ||
+                    !strncmp(route->id,"report-",7) && strcmp(route->id,"report-contacts") &&
+                    strcmp(route->id,"report-stock") && strcmp(route->id,"report-returns");
+                if (!no_detail) {
+                    snprintf(act,sizeof act,"%s.detail",route->id);
+                    cui_push_disabled(ui, eid==0 && strcmp(route->id,"backup") && strcmp(route->id,"users"));
+                    if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        dispatch_action(act, ekind, eid, route->id);
+                    cui_pop_disabled(ui);
+                }
+                if (!strcmp(route->id,"products")) {
+                    if (cui_button(ui, "کاردکس", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        dispatch_action("products.kardex", HL_ENT_PRODUCT, eid, route->id);
+                }
+                if (!strcmp(route->id,"cheques") && cols>5 && !strcmp(t.cells[r*t.cols+5],"در جریان")) {
+                    if (cui_button(ui, "وصول", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        dispatch_action("cheques.settle", HL_ENT_CHEQUE, eid, route->id);
+                }
+                if (!strcmp(route->id,"cash")) {
+                    if (cui_button(ui, "انتقال", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                        dispatch_action("cash.transfer", HL_ENT_CASH, eid, route->id);
                 }
                 if (is_master && cui_button(ui, "ویرایش", .variant = CUI_BUTTON_GHOST,
                                             .size = CUI_SIZE_SM)) {
-                    int64_t id = 0;
-                    if (!strcmp(route->id, "contacts")) {
-                        hl_find_contact_by_code(A.db, t.cells[r * t.cols], &id);
-                        A.sel_contact_id = id;
-                        snprintf(A.form_route, sizeof A.form_route, "contact-edit");
-                        for (int k = 0; k < 12; k++) A.form[k][0] = 0;
-                        snprintf(A.form[0], sizeof A.form[0], "%s", t.cells[r * t.cols + 1]);
-                        snprintf(A.form[1], sizeof A.form[1], "%s", t.cells[r * t.cols + 3]);
-                        snprintf(A.form[2], sizeof A.form[2], "%s", t.cells[r * t.cols + 2]);
-                        go("contact-edit");
-                    } else {
-                        hl_find_product_by_sku(A.db, t.cells[r * t.cols], &id);
-                        A.sel_product_id = id;
-                        snprintf(A.form_route, sizeof A.form_route, "product-edit");
-                        for (int k = 0; k < 12; k++) A.form[k][0] = 0;
-                        snprintf(A.form[0], sizeof A.form[0], "%s", t.cells[r * t.cols + 1]);
-                        snprintf(A.form[1], sizeof A.form[1], "%s", t.cells[r * t.cols]);
-                        snprintf(A.form[4], sizeof A.form[4], "%s", t.cells[r * t.cols + 2]);
-                        go("product-edit");
-                    }
+                    snprintf(act,sizeof act,"%s.edit",route->id);
+                    dispatch_action(act, ekind, eid, route->id);
                 }
                 if (is_master) {
                     int inactive = cols > 5 && !strcmp(t.cells[r * t.cols + 5], "غیرفعال");
                     if (cui_button(ui, inactive ? "فعال‌سازی" : "بایگانی",
                                    .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
-                        int64_t id = 0; int rc;
-                        if (!strcmp(route->id, "contacts")) {
-                            hl_find_contact_by_code(A.db, t.cells[r * t.cols], &id);
-                            rc = hl_set_contact_archived(A.db, id, !inactive);
-                        } else {
-                            hl_find_product_by_sku(A.db, t.cells[r * t.cols], &id);
-                            rc = hl_set_product_active(A.db, id, inactive);
-                        }
-                        if (rc == HL_OK)
-                            set_status_ok(inactive ? "رکورد فعال شد." : "رکورد بایگانی شد.");
-                        else set_status_err();
+                        snprintf(act,sizeof act,"%s.%s",route->id,
+                                 inactive ? "reactivate" : "archive");
+                        dispatch_action(act, ekind, eid, route->id);
                     }
                 }
                 if (is_doc_list) {
-                    int64_t id = 0;
-                    hl_find_document_by_number(A.db, t.cells[r * t.cols], &id, NULL);
                     if (cui_button(ui, "تکثیر", .variant = CUI_BUTTON_GHOST,
                                    .size = CUI_SIZE_SM)) {
-                        int64_t draft = 0;
-                        if (hl_duplicate_document(A.db, id, &draft) == HL_OK)
-                            set_status_ok("پیش‌نویس جدید از روی سند ساخته شد (بدون پیوند پرداخت/مرجوعی).");
-                        else set_status_err();
+                        snprintf(act,sizeof act,"%s.duplicate",route->id);
+                        dispatch_action(act, HL_ENT_DOCUMENT, eid, route->id);
                     }
                     if (cui_button(ui, "باطل", .variant = CUI_BUTTON_GHOST,
                                    .size = CUI_SIZE_SM)) {
-                        if (A.confirm_void && A.sel_document_id == id) {
-                            A.confirm_void = 0;
-                            if (hl_void_document(A.db, id, "ابطال از فهرست") == HL_OK)
-                                set_status_ok("سند باطل و برگشت آن ثبت شد.");
-                            else set_status_err();
-                        } else {
-                            A.confirm_void = 1; A.sel_document_id = id;
-                            set_status_ok("برای تأیید ابطال، دوباره «باطل» را بزنید.");
-                        }
+                        snprintf(act,sizeof act,"%s.void",route->id);
+                        dispatch_action(act, HL_ENT_DOCUMENT, eid, route->id);
                     }
                     if (cui_button(ui, "حذف پیش‌نویس", .variant = CUI_BUTTON_GHOST,
                                    .size = CUI_SIZE_SM)) {
-                        if (A.confirm_delete && A.sel_document_id == id) {
-                            A.confirm_delete = 0;
-                            if (hl_delete_draft(A.db, id) == HL_OK)
-                                set_status_ok("پیش‌نویس حذف شد.");
-                            else set_status_err();
-                        } else {
-                            A.confirm_delete = 1; A.sel_document_id = id;
-                            set_status_ok("فقط پیش‌نویس حذف می‌شود؛ برای تأیید دوباره بزنید.");
-                        }
+                        snprintf(act,sizeof act,"%s.delete",route->id);
+                        dispatch_action(act, HL_ENT_DOCUMENT, eid, route->id);
                     }
                 }
             }
@@ -1274,8 +1299,10 @@ static const FormDef FORMS[] = {
  {"cash-transfer",4,{"مبدأ","مقصد","مبلغ","تاریخ"},{"","","",""}},
  {"expense-edit",6,{"نوع","دسته","مبلغ","حساب","تاریخ","طرف حساب"},
   {"هزینه","","","","",""}},
- {"cheque-edit",7,{"نوع","شخص","شماره چک","بانک","مبلغ","سررسید","وضعیت"},
-  {"دریافتی","","","","","","در جریان"}},
+ /* Cheque status is derived from lifecycle transitions (register ->
+  * settle/bounce), never an editable dropdown (contract §0). */
+ {"cheque-edit",6,{"نوع","شخص","شماره چک","بانک","مبلغ","سررسید"},
+  {"دریافتی","","","","",""}},
  {"fiscal",5,{"نام سال مالی","شروع","پایان","وضعیت","مانده افتتاحیه"},
   {"","","","باز",""}},
  {"setup",11,{"نام کسب‌وکار","واحد پول","نام سال مالی","شروع سال مالی (YYYY-MM-DD)","پایان سال مالی (YYYY-MM-DD)","انبار پیش‌فرض","حساب صندوق","حساب بانک","نام کاربری مالک","زبان","رمز عبور مالک (اختیاری)"},
@@ -1291,6 +1318,9 @@ static const FormDef FORMS[] = {
  {"journal-edit",5,{"حساب بدهکار (کد)","حساب بستانکار (کد)","مبلغ","تاریخ","شرح"},
   {"","","","",""}},
  {"warehouses-new",2,{"کد انبار","نام انبار"},{"",""}},
+ {"cash-edit",2,{"نام حساب","نوع (نقد/بانک)"},{"","نقد"}},
+ {"account-edit",4,{"کد حساب","نام حساب","گروه","ماهیت"},{"","","دارایی","بدهکار"}},
+ {"user-edit",3,{"نام کاربری","نقش (owner/viewer)","رمز عبور"},{"","viewer",""}},
 };
 static const FormDef *form_def(const char *route) {
     for (size_t i = 0; i < sizeof FORMS / sizeof FORMS[0]; i++)
@@ -1613,8 +1643,24 @@ static void form_save(const char *route) {
         snprintf(credit, sizeof credit, "%lld", (long long)c);
         rc = hl_manual_journal(A.db, debit, credit, amount, today, A.form[4], &doc);
         if (!rc) { set_status_ok("سند حسابداری ثبت شد."); go("journal"); }
+    } else if (!strcmp(route, "warehouses-new")) {
+        rc = hl_create_warehouse(A.db, A.form[0][0] ? A.form[0] : NULL, A.form[1], &id);
+        if (!rc) { set_status_ok("انبار ساخته شد."); go("warehouses"); }
+    } else if (!strcmp(route, "cash-edit")) {
+        /* cash.new creates a master record; transfer is separate. */
+        rc = hl_create_cash_account(A.db, A.form[0],
+                 strstr(A.form[1], "بانک") ? "bank" : "cash", &id);
+        if (!rc) { set_status_ok("حساب نقدی ساخته شد."); go("cash"); }
+    } else if (!strcmp(route, "account-edit")) {
+        rc = hl_create_account(A.db, A.form[0], A.form[1], A.form[2], A.form[3], &id);
+        if (!rc) { set_status_ok("حساب ساخته شد."); go("accounts"); }
+    } else if (!strcmp(route, "user-edit")) {
+        rc = hl_create_user(A.db, A.form[0], A.form[1], &id);
+        if (!rc && A.form[2][0]) rc = hl_set_user_password(A.db, A.form[0], A.form[2]);
+        if (!rc) { set_status_ok("کاربر ساخته شد."); go("users"); }
     } else {
-        set_status_ok("ذخیره شد.");
+        set_status_ok("برای این صفحه ذخیره‌ای تعریف نشده است.");
+        return;
     }
     if (rc) set_status_err();
 }
@@ -1794,6 +1840,12 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
             text_r(ui, "راهنما", 15, C_TEXT, 1);
+            if (!strcmp(route->id,"stock-adjust"))
+                text_r(ui, "تعدیل: تغییر دستی موجودی با دلیل و بهای واحد؛ سند تعدیل ثبت می‌شود.", 12, C_MUTED, 0);
+            else if (!strcmp(route->id,"stock-count"))
+                text_r(ui, "انبارگردانی: موجودی واقعی شمارش‌شده وارد می‌شود؛ اختلاف با موجودی دفتری سند می‌شود.", 12, C_MUTED, 0);
+            else if (!strcmp(route->id,"stock-transfer"))
+                text_r(ui, "انتقال: جابه‌جایی بین دو انبار؛ موجودی و ارزش کل تغییر نمی‌کند.", 12, C_MUTED, 0);
             cui_text(ui, "اطلاعات را بررسی کنید. ثبت نهایی از مسیر سرویس‌های هسته و با اعتبارسنجی حسابداری انجام می‌شود.",
                      .size = 13, .color = C_MUTED, .align = CUI_TEXT_RIGHT,
                      .direction = CUI_DIRECTION_RTL);
@@ -1912,7 +1964,7 @@ static void invoice_post(const HlRoute *route, int draft) {
     hl_parse_money(A.discount, &discount);
     hl_parse_money(A.tax_pct, &tax_pct);
     hl_parse_money(A.inv_paid, &paid);
-    if (strstr(A.inv_method, "نسیه")) paid = 0;
+    if (strstr(A.inv_method, "نسیه") || kind == HL_DOC_QUOTATION) paid = 0;
     int64_t original = 0;
     if (kind == HL_DOC_RETURN_SALE) {
         /* Source document chosen by number in the form; fall back to the
@@ -2064,9 +2116,15 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
         cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(2), .pad = 20, .gap = 12,
                 .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "تسویه و توضیحات", 15, C_TEXT, 1);
+            int is_quote = !strcmp(route->id, "quotation");
+            text_r(ui, is_quote ? "اعتبار و توضیحات" : "تسویه و توضیحات", 15, C_TEXT, 1);
+            if (is_quote)
+                text_r(ui, "پیش‌فاکتور اثر مالی یا انبار ندارد و قابل تسویه نیست.", 12, C_MUTED, 0);
             cui_box(ui, .dir = CUI_GRID, .columns = 2, .width = CUI_FILL, .gap = 14,
                     .direction = CUI_DIRECTION_RTL) {
+              if (is_quote) {
+                field_box(ui, "اعتبار تا", "inv-due", A.inv_due, sizeof A.inv_due);
+              } else {
                 field_box(ui, "روش", "inv-method", A.inv_method, sizeof A.inv_method);
                 cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
                     field_box(ui, "حساب", "inv-cash", A.inv_cash, sizeof A.inv_cash);
@@ -2076,6 +2134,7 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                 }
                 field_box(ui, "سررسید", "inv-due", A.inv_due, sizeof A.inv_due);
                 field_box(ui, "مبلغ پرداخت / دریافت", "inv-paid", A.inv_paid, sizeof A.inv_paid);
+              }
             }
             cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
                 text_r(ui, "توضیحات", 12, C_MUTED, 0);
@@ -2141,6 +2200,7 @@ static void render_grid(cui_ctx *ui, hl_table *t, const char *const *heads, int 
 }
 static void contact_view(cui_ctx *ui) {
     int64_t cid = A.sel_contact_id ? A.sel_contact_id : first_or("contacts");
+    A.sel_contact_id = cid;
     hl_named cs[64]; int nc = 0;
     hl_list_contacts(A.db, cs, 64, &nc);
     const char *name = "—";
@@ -2153,26 +2213,125 @@ static void contact_view(cui_ctx *ui) {
     snprintf(line, sizeof line, "%s — مانده حساب: %s تومان", name, bal_s);
     text_r(ui, line, 16, C_TEXT, 1);
     cui_row(ui, .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
-        if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE)) {
-            A.sel_contact_id = cid; go("sale-edit");
-        }
-        if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE)) {
-            A.sel_contact_id = cid; go("purchase-edit");
-        }
-        if (cui_button(ui, "دریافت / پرداخت", .variant = CUI_BUTTON_OUTLINE)) {
-            A.sel_contact_id = cid; A.pick_contact_id = cid;
-            A.form_route[0] = 0;
-            go("payment-edit");
-        }
+        if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.new-sale", HL_ENT_CONTACT, cid, "contact");
+        if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.new-purchase", HL_ENT_CONTACT, cid, "contact");
+        if (cui_button(ui, "دریافت", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.receive", HL_ENT_CONTACT, cid, "contact");
+        if (cui_button(ui, "پرداخت", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.pay", HL_ENT_CONTACT, cid, "contact");
+        if (cui_button(ui, "مرجوعی", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.return", HL_ENT_CONTACT, cid, "contact");
+        if (cui_button(ui, "ویرایش شخص", .variant = CUI_BUTTON_GHOST))
+            dispatch_action("contact.edit", HL_ENT_CONTACT, cid, "contact");
         if (cui_button(ui, "بازگشت به اشخاص", .variant = CUI_BUTTON_GHOST))
-            go("contacts");
+            dispatch_action("contact.overview", HL_ENT_CONTACT, cid, "contact");
+    }
+    /* Tabs stay inside this contact's scope (contract §0). */
+    static const struct { const char *label, *act; } TABS[] = {
+        {"گردش حساب","contact.ledger-tab"},{"فاکتورها","contact.invoices-tab"},
+        {"دریافت/پرداخت","contact.payments-tab"},{"مرجوعی‌ها","contact.returns-tab"},
+        {"اطلاعات","contact.info-tab"}};
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+        for (int i = 0; i < 5; i++) {
+            cui_push_id_int(ui, i);
+            if (cui_button(ui, TABS[i].label,
+                           .variant = A.contact_tab == i ? CUI_BUTTON_PRIMARY
+                                                         : CUI_BUTTON_OUTLINE))
+                dispatch_action(TABS[i].act, HL_ENT_CONTACT, cid, "contact");
+            cui_pop_id(ui);
+        }
     }
     hl_table t;
-    if (hl_contact_ledger_table(A.db, cid, &t) == HL_OK) {
-        static const char *heads[6] = {"تاریخ","سند","شرح","بدهکار","بستانکار","مانده"};
+    if (A.contact_tab == 4) {
+        char buf[300];
+        snprintf(buf, sizeof buf, "شخص: %s · مانده: %s تومان", name, bal_s);
+        text_r(ui, buf, 13, C_TEXT, 0);
+    } else if (A.contact_tab == 0) {
+        if (hl_contact_ledger_table(A.db, cid, &t) == HL_OK) {
+            static const char *heads[6] = {"تاریخ","سند","شرح","بدهکار","بستانکار","مانده"};
+            /* Ledger rows dispatch by actual source type. */
+            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
+                    .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
+                    .direction = CUI_DIRECTION_RTL) {
+                for (int c = 0; c < 6; c++)
+                    cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
+                        cell_text(ui, heads[c], 1);
+                cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
+            }
+            for (int r = 0; r < t.rows; r++) {
+                cui_push_id_int(ui, r);
+                cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(44),
+                        .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    for (int c = 0; c < 6 && c < t.cols; c++)
+                        cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
+                            cell_text(ui, t.cells[r * t.cols + c], 0);
+                    cui_box(ui, .width = CUI_PX(90)) {
+                        int64_t did = 0;
+                        hl_find_document_by_number(A.db, t.cells[r * t.cols + 1], &did, NULL);
+                        cui_push_disabled(ui, did == 0);
+                        if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
+                                       .size = CUI_SIZE_SM))
+                            dispatch_action("contact.detail", HL_ENT_DOCUMENT, did, "contact");
+                        cui_pop_disabled(ui);
+                    }
+                }
+                cui_separator(ui);
+                cui_pop_id(ui);
+            }
+            if (!t.rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
+            hl_table_free(&t);
+        }
+    } else {
+        if (hl_contact_documents_table(A.db, cid, A.contact_tab, &t) == HL_OK) {
+            static const char *heads[5] = {"شماره سند","تاریخ","نوع","مبلغ","وضعیت"};
+            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
+                    .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
+                    .direction = CUI_DIRECTION_RTL) {
+                for (int c = 0; c < 5; c++)
+                    cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
+                        cell_text(ui, heads[c], 1);
+                cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
+            }
+            for (int r = 0; r < t.rows; r++) {
+                cui_push_id_int(ui, r);
+                cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_PX(44),
+                        .pad_x = 12, .gap = 8, .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    for (int c = 0; c < 5 && c < t.cols; c++)
+                        cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
+                            cell_text(ui, t.cells[r * t.cols + c], 0);
+                    cui_box(ui, .width = CUI_PX(90)) {
+                        int64_t did = 0;
+                        hl_find_document_by_number(A.db, t.cells[r * t.cols], &did, NULL);
+                        if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
+                                       .size = CUI_SIZE_SM))
+                            dispatch_action("contact.detail", HL_ENT_DOCUMENT, did, "contact");
+                    }
+                }
+                cui_separator(ui);
+                cui_pop_id(ui);
+            }
+            if (!t.rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
+            hl_table_free(&t);
+        }
+    }
+    card_end(ui);
+}
+static void journal_detail_view(cui_ctx *ui) {
+    card_begin(ui, "journal-detail");
+    text_r(ui, "سند حسابداری — مشاهده فقط‌خواندنی؛ اسناد تولیدشده مستقیم ویرایش نمی‌شوند.",
+           13, C_MUTED, 0);
+    hl_table t;
+    if (A.sel_journal_id && hl_journal_lines_table(A.db, A.sel_journal_id, &t) == HL_OK) {
+        static const char *heads[6] = {"کد حساب","حساب","بدهکار","بستانکار","شخص","حساب نقدی"};
         render_grid(ui, &t, heads, 6);
         hl_table_free(&t);
-    }
+    } else text_r(ui, "سندی انتخاب نشده است.", 13, C_MUTED, 0);
+    if (cui_button(ui, "بازگشت به اسناد حسابداری", .variant = CUI_BUTTON_OUTLINE))
+        dispatch_action("shell.nav-journal", HL_ENT_NONE, 0, "journal-detail");
     card_end(ui);
 }
 static void detail_view(cui_ctx *ui) {
@@ -2202,46 +2361,30 @@ static void detail_view(cui_ctx *ui) {
     text_r(ui, line, 13, C_MUTED, 0);
     if (info.note[0]) text_r(ui, info.note, 13, C_MUTED, 0);
     cui_row(ui, .width = CUI_FILL, .gap = 10, .direction = CUI_DIRECTION_RTL) {
-        if (cui_button(ui, "تکثیر به پیش‌نویس", .variant = CUI_BUTTON_OUTLINE)) {
-            int64_t draft = 0;
-            if (hl_duplicate_document(A.db, doc_id, &draft) == HL_OK)
-                set_status_ok("پیش‌نویس جدید ساخته شد.");
-            else set_status_err();
-        }
-        if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE)) {
-            A.sel_contact_id = info.contact_id;
-            go("return-edit");
-        }
-        if (cui_button(ui, "دریافت / پرداخت", .variant = CUI_BUTTON_OUTLINE)) {
-            A.sel_contact_id = info.contact_id;
-            A.pick_contact_id = info.contact_id;
-            A.form_route[0] = 0;
-            go("payment-edit");
-        }
-        if (cui_button(ui, "باطل کردن", .variant = CUI_BUTTON_OUTLINE)) {
-            if (A.confirm_void && A.sel_document_id == doc_id) {
-                A.confirm_void = 0;
-                if (hl_void_document(A.db, doc_id, "ابطال از جزئیات سند") == HL_OK)
-                    set_status_ok("سند باطل و برگشت آن ثبت شد.");
-                else set_status_err();
-            } else {
-                A.confirm_void = 1;
-                set_status_ok("برای تأیید ابطال، دوباره «باطل کردن» را بزنید.");
-            }
-        }
-        if (cui_button(ui, "حذف پیش‌نویس", .variant = CUI_BUTTON_GHOST)) {
-            if (A.confirm_delete && A.sel_document_id == doc_id) {
-                A.confirm_delete = 0;
-                if (hl_delete_draft(A.db, doc_id) == HL_OK) {
-                    set_status_ok("پیش‌نویس حذف شد.");
-                    A.sel_document_id = 0;
-                    go("sales");
-                } else set_status_err();
-            } else {
-                A.confirm_delete = 1;
-                set_status_ok("فقط پیش‌نویس حذف می‌شود؛ برای تأیید دوباره بزنید.");
-            }
-        }
+        if (cui_button(ui, "اصلاح سند", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("invoice-view.correct", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (cui_button(ui, "تکثیر به پیش‌نویس", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("invoice-view.duplicate", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("invoice-view.return", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (cui_button(ui, "دریافت / پرداخت", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("invoice-view.settle", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (info.original_document_id &&
+            cui_button(ui, "سند مبدأ", .variant = CUI_BUTTON_GHOST))
+            dispatch_action("invoice-view.source", HL_ENT_DOCUMENT,
+                            info.original_document_id, "invoice-view");
+        if (cui_button(ui, "تاریخچه", .variant = CUI_BUTTON_GHOST))
+            dispatch_action("invoice-view.history", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (cui_button(ui, "چاپ", .variant = CUI_BUTTON_GHOST))
+            dispatch_action("invoice-view.print", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        cui_push_disabled(ui, strcmp(info.status, "posted") != 0);
+        if (cui_button(ui, "باطل کردن", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("invoice-view.void", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        cui_pop_disabled(ui);
+        cui_push_disabled(ui, strcmp(info.status, "draft") != 0);
+        if (cui_button(ui, "حذف پیش‌نویس", .variant = CUI_BUTTON_GHOST))
+            dispatch_action("invoice-view.delete", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        cui_pop_disabled(ui);
     }
     pdf_controls(ui);
     text_r(ui, "اقلام سند", 15, C_TEXT, 1);
@@ -2488,14 +2631,14 @@ static const char *next_route(const char *id) {
     if (!strcmp(id, "products")) return "product-edit";
     if (!strcmp(id, "inventory")) return "stock-adjust";
     if (!strcmp(id, "payments")) return "payment-edit";
-    if (!strcmp(id, "cash")) return "cash-transfer";
+    if (!strcmp(id, "cash")) return "cash-edit"; /* cash.new != transfer */
     if (!strcmp(id, "expenses")) return "expense-edit";
     if (!strcmp(id, "cheques")) return "cheque-edit";
     if (!strcmp(id, "journal")) return "journal-edit";
-    if (!strcmp(id, "invoice-view")) return "sale-edit";
-    if (!strcmp(id, "warehouses")) return "stock-transfer";
-    if (!strcmp(id, "accounts")) return "journal-edit";
-    if (!strcmp(id, "users")) return "login";
+    if (!strcmp(id, "invoice-view")) return NULL; /* correct dispatched by kind */
+    if (!strcmp(id, "warehouses")) return "warehouses-new";
+    if (!strcmp(id, "accounts")) return "account-edit";
+    if (!strcmp(id, "users")) return "user-edit";
     return NULL;
 }
 static void page_action(const HlRoute *route) {
@@ -2543,9 +2686,301 @@ static void page_action(const HlRoute *route) {
         } else go("reports");
         return;
     }
+    if (!strcmp(route->id, "invoice-view")) {
+        dispatch_action("invoice-view.correct", HL_ENT_DOCUMENT,
+                        A.sel_document_id, "invoice-view");
+        return;
+    }
     const char *next = next_route(route->id);
-    if (next) go(next);
+    if (next) request_nav(next);
 }
+
+/* --- route.action dispatch (contract v2 §0) --- */
+static void request_nav(const char *route_id) {
+    if (A.dirty && strcmp(ROUTES[A.route].id, route_id) != 0 &&
+        strcmp(route_id, "login") != 0) {
+        snprintf(A.pending_nav, sizeof A.pending_nav, "%s", route_id);
+        return;
+    }
+    go(route_id);
+}
+static void open_document_detail(int64_t doc_id) {
+    hl_document_info info;
+    if (hl_document_info_get(A.db, doc_id, &info) != HL_OK) { set_status_err(); return; }
+    A.sel_document_id = doc_id;
+    const char *dest = hl_detail_route_for_doc_kind(info.kind);
+    if (!strcmp(dest, "journal-detail")) {
+        int64_t jid = 0;
+        if (hl_find_journal_by_number(A.db, info.number, &jid) == HL_OK)
+            A.sel_journal_id = jid;
+    }
+    go(dest);
+}
+static void dispatch_action(const char *action_id, int entity_kind,
+                            int64_t entity_id, const char *origin_route) {
+    int handler = HL_ACT_NONE;
+    if (!hl_action_resolve(action_id, &handler)) {
+        /* Missing handler = development assertion / release blocker. */
+        assert(0 && "unregistered route.action");
+        set_status_ok("این عملیات ثبت نشده است.");
+        return;
+    }
+    HlActionPayload pl = {action_id, entity_kind, entity_id, origin_route, 0};
+    (void)pl;
+    const char *origin = origin_route ? origin_route : ROUTES[A.route].id;
+    switch (handler) {
+    case HL_ACT_NAV: {
+        const char *target = !strcmp(action_id, "shell.overview") ||
+                             strstr(action_id, ".overview") ? "dashboard"
+                             : action_id + strlen("shell.nav-");
+        request_nav(target);
+        return;
+    }
+    case HL_ACT_SHELL:
+        if (!strcmp(action_id, "shell.lock")) lock_session_ui();
+        else if (!strcmp(action_id, "shell.logout")) logout_session_ui();
+        else if (!strcmp(action_id, "shell.backup")) request_nav("backup");
+        else if (!strcmp(action_id, "shell.notifications"))
+            A.show_notifications = !A.show_notifications;
+        else if (!strcmp(action_id, "shell.avatar"))
+            A.show_user_menu = !A.show_user_menu;
+        else if (!strcmp(action_id, "shell.sidebar-toggle")) {
+            A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
+            A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
+            prefs_save();
+        } else if (!strcmp(action_id, "shell.theme")) {
+            A.prefs.theme_mode = A.dark ? 0 : 1;
+            A.dark = A.prefs.theme_mode == 1;
+            A.prefs_draft.theme_mode = A.prefs.theme_mode;
+            prefs_save();
+        } else if (!strcmp(action_id, "shell.search")) {
+            snprintf(A.focus_id, sizeof A.focus_id, "global-search");
+            A.search_open = 1;
+        }
+        return;
+    case HL_ACT_DASHBOARD:
+        if (!strcmp(action_id, "dashboard.new-sale")) request_nav("sale-edit");
+        else if (!strcmp(action_id, "dashboard.new-purchase")) request_nav("purchase-edit");
+        else if (!strcmp(action_id, "dashboard.receipt")) {
+            A.form_route[0] = 0; request_nav("payment-edit");
+        } else if (!strcmp(action_id, "dashboard.return")) request_nav("return-edit");
+        else if (!strcmp(action_id, "dashboard.net-sales")) request_nav("report-sales");
+        else if (!strcmp(action_id, "dashboard.stock-value") ||
+                 !strcmp(action_id, "dashboard.low-stock")) request_nav("inventory");
+        else if (!strcmp(action_id, "dashboard.refresh"))
+            set_status_ok("داده‌های داشبورد از دفتر ثبت‌شده بازخوانی شد.");
+        else request_nav("report-contacts"); /* receivables/payables/overdue */
+        return;
+    case HL_ACT_PRIMARY: {
+        if (!strcmp(action_id, "cash.transfer")) {
+            if (entity_id) A.pick_cash_id = entity_id;
+            A.form_route[0] = 0;
+            request_nav("cash-transfer");
+            return;
+        }
+        const HlRoute *r = route_by_id(origin);
+        page_action(r);
+        return;
+    }
+    case HL_ACT_ROW_DETAIL: {
+        if (!strcmp(origin, "contacts")) { A.sel_contact_id = entity_id; A.contact_tab = 0; go("contact"); }
+        else if (!strcmp(origin, "products")) {
+            /* Product detail is distinct from Kardex. */
+            dispatch_action("products.edit", HL_ENT_PRODUCT, entity_id, origin);
+        } else if (!strcmp(origin, "journal")) {
+            A.sel_journal_id = entity_id; go("journal-detail");
+        } else if (!strcmp(origin, "cash")) {
+            A.sel_cash_id = entity_id;
+            hl_named accts[64]; int na = 0; hl_list_cash_accounts(A.db, accts, 64, &na);
+            for (int i = 0; i < na; i++) if (accts[i].id == entity_id) {
+                char buf[64], msg[300];
+                hl_format_money(buf, sizeof buf, accts[i].balance);
+                snprintf(msg, sizeof msg, "حساب %s — موجودی %s تومان. برای جابه‌جایی «انتقال» را بزنید.",
+                         accts[i].name, buf);
+                set_status_ok(msg);
+            }
+        } else if (!strcmp(origin, "cheques")) {
+            A.sel_cheque_id = entity_id;
+            set_status_ok("چک انتخاب شد؛ وضعیت از چرخه عمر آن می‌آید و با «وصول» تغییر می‌کند.");
+        } else if (!strcmp(origin, "warehouses")) {
+            set_status_ok("انبار انتخاب شد؛ موجودی آن در «موجودی انبار» دیده می‌شود.");
+            go("inventory");
+        } else if (!strcmp(origin, "accounts")) go("report-ledger");
+        else if (!strcmp(origin, "inventory") || !strcmp(origin, "report-stock") ||
+                 !strcmp(origin, "report-returns")) {
+            A.sel_product_id = entity_id; go("stock-ledger");
+        } else if (!strcmp(origin, "report-contacts")) {
+            /* entity resolution by name happens in table; fallback list */
+            go("contacts");
+        } else if (!strcmp(origin, "backup"))
+            set_status_ok("آخرین پشتیبان در جدول بالا از تنظیمات خوانده شده است.");
+        else if (!strcmp(origin, "users"))
+            set_status_ok("کاربر انتخاب شد؛ ساخت کاربر جدید از دکمه بالای صفحه است.");
+        else if (entity_id) open_document_detail(entity_id);
+        else set_status_ok("رکوردی برای نمایش جزئیات انتخاب نشده است.");
+        return;
+    }
+    case HL_ACT_ROW_KARDEX:
+        A.sel_product_id = entity_id; go("stock-ledger"); return;
+    case HL_ACT_ROW_EDIT: {
+        if (!strcmp(origin, "contacts")) {
+            A.sel_contact_id = entity_id;
+            snprintf(A.form_route, sizeof A.form_route, "contact-edit");
+            for (int k = 0; k < 12; k++) A.form[k][0] = 0;
+            hl_named cs[64]; int nc = 0; hl_list_contacts(A.db, cs, 64, &nc);
+            for (int i = 0; i < nc; i++) if (cs[i].id == entity_id) {
+                snprintf(A.form[0], sizeof A.form[0], "%s", cs[i].name);
+                snprintf(A.form[1], sizeof A.form[1], "مشتری");
+            }
+            go("contact-edit");
+        } else if (!strcmp(origin, "products")) {
+            A.sel_product_id = entity_id;
+            snprintf(A.form_route, sizeof A.form_route, "product-edit");
+            for (int k = 0; k < 12; k++) A.form[k][0] = 0;
+            hl_product_info ps[64]; int np = 0; hl_list_products(A.db, ps, 64, &np);
+            for (int i = 0; i < np; i++) if (ps[i].id == entity_id) {
+                snprintf(A.form[0], sizeof A.form[0], "%s", ps[i].name);
+                snprintf(A.form[6], sizeof A.form[6], "%lld", (long long)ps[i].purchase_price);
+                snprintf(A.form[7], sizeof A.form[7], "%lld", (long long)ps[i].sale_price);
+            }
+            go("product-edit");
+        }
+        return;
+    }
+    case HL_ACT_ROW_ARCHIVE: {
+        int reactivate = strstr(action_id, ".reactivate") != NULL;
+        int rc = !strcmp(origin, "contacts")
+            ? hl_set_contact_archived(A.db, entity_id, !reactivate)
+            : hl_set_product_active(A.db, entity_id, reactivate);
+        if (rc == HL_OK) set_status_ok(reactivate ? "رکورد فعال شد." : "رکورد بایگانی شد.");
+        else set_status_err();
+        return;
+    }
+    case HL_ACT_ROW_DUPLICATE: {
+        int64_t draft = 0;
+        if (hl_duplicate_document(A.db, entity_id, &draft) == HL_OK)
+            set_status_ok("پیش‌نویس جدید از روی سند ساخته شد (بدون پیوند پرداخت/مرجوعی).");
+        else set_status_err();
+        return;
+    }
+    case HL_ACT_ROW_VOID:
+        A.confirm_kind = 1; A.confirm_entity = entity_id; return;
+    case HL_ACT_ROW_DELETE:
+        A.confirm_kind = 2; A.confirm_entity = entity_id; return;
+    case HL_ACT_ROW_SETTLE:
+        A.confirm_kind = 3; A.confirm_entity = entity_id; return;
+    case HL_ACT_CONTACT: {
+        A.sel_contact_id = entity_id;
+        if (!strcmp(action_id, "contact.new-sale")) go("sale-edit");
+        else if (!strcmp(action_id, "contact.new-purchase")) go("purchase-edit");
+        else if (!strcmp(action_id, "contact.receive") ||
+                 !strcmp(action_id, "contact.pay")) {
+            A.pick_contact_id = entity_id; A.form_route[0] = 0;
+            go("payment-edit");
+            /* direction preset after form_init on next frame via form[0] */
+            snprintf(A.form[0], sizeof A.form[0], "%s",
+                     !strcmp(action_id, "contact.receive") ? "دریافت" : "پرداخت");
+            snprintf(A.form_route, sizeof A.form_route, "payment-edit");
+        } else if (!strcmp(action_id, "contact.return")) go("return-edit");
+        else if (!strcmp(action_id, "contact.edit"))
+            dispatch_action("contacts.edit", HL_ENT_CONTACT, entity_id, "contacts");
+        else if (!strcmp(action_id, "contact.overview")) go("contacts");
+        else if (!strcmp(action_id, "contact.detail")) open_document_detail(entity_id);
+        else if (!strcmp(action_id, "contact.ledger-tab")) A.contact_tab = 0;
+        else if (!strcmp(action_id, "contact.invoices-tab")) A.contact_tab = 1;
+        else if (!strcmp(action_id, "contact.payments-tab")) A.contact_tab = 2;
+        else if (!strcmp(action_id, "contact.returns-tab")) A.contact_tab = 3;
+        else if (!strcmp(action_id, "contact.info-tab")) A.contact_tab = 4;
+        return;
+    }
+    case HL_ACT_DETAIL: {
+        hl_document_info info;
+        if (hl_document_info_get(A.db, entity_id, &info) != HL_OK) {
+            set_status_err(); return;
+        }
+        A.sel_document_id = entity_id;
+        if (!strcmp(action_id, "invoice-view.correct")) {
+            const char *editor = hl_editor_route_for_doc_kind(info.kind);
+            if (!editor)
+                set_status_ok("این نوع سند ویرایشگر اصلاح ندارد؛ از ابطال/سند برگشتی استفاده کنید.");
+            else if (!strcmp(info.status, "posted"))
+                set_status_ok("اصلاح سند قطعی نیازمند نسخه اصلاحی است که هنوز پیاده نشده؛ سند قطعی مستقیم ویرایش نمی‌شود.");
+            else { A.sel_contact_id = info.contact_id; go(editor); }
+        } else if (!strcmp(action_id, "invoice-view.duplicate")) {
+            int64_t draft = 0;
+            if (hl_duplicate_document(A.db, entity_id, &draft) == HL_OK)
+                set_status_ok("پیش‌نویس جدید ساخته شد.");
+            else set_status_err();
+        } else if (!strcmp(action_id, "invoice-view.return")) {
+            A.sel_contact_id = info.contact_id; go("return-edit");
+        } else if (!strcmp(action_id, "invoice-view.settle")) {
+            A.sel_contact_id = info.contact_id;
+            A.pick_contact_id = info.contact_id;
+            A.form_route[0] = 0; go("payment-edit");
+            snprintf(A.form[0], sizeof A.form[0], "%s",
+                     info.kind == HL_DOC_PURCHASE ? "پرداخت" : "دریافت");
+            snprintf(A.form_route, sizeof A.form_route, "payment-edit");
+        } else if (!strcmp(action_id, "invoice-view.source"))
+            open_document_detail(entity_id);
+        else if (!strcmp(action_id, "invoice-view.history")) go("audit");
+        else if (!strcmp(action_id, "invoice-view.print")) go("print");
+        else if (!strcmp(action_id, "invoice-view.void")) {
+            A.confirm_kind = 1; A.confirm_entity = entity_id;
+        } else if (!strcmp(action_id, "invoice-view.delete")) {
+            A.confirm_kind = 2; A.confirm_entity = entity_id;
+        }
+        return;
+    }
+    case HL_ACT_FORM_SAVE:
+        form_save(origin); return;
+    case HL_ACT_INVOICE_POST:
+        invoice_post(route_by_id(origin), 0); return;
+    case HL_ACT_INVOICE_DRAFT:
+        invoice_post(route_by_id(origin), 1); return;
+    case HL_ACT_PICKER:
+        if (!strcmp(action_id, "picker.cancel")) A.picker_kind = 0;
+        return;
+    case HL_ACT_APPEARANCE:
+        /* handled in appearance_view (needs cui_ctx for theme) */
+        return;
+    case HL_ACT_CONFIRM: {
+        if (!strcmp(action_id, "dirty-dialog.discard")) {
+            char target[48];
+            snprintf(target, sizeof target, "%s", A.pending_nav);
+            A.pending_nav[0] = 0; A.dirty = 0;
+            if (target[0]) go(target);
+            return;
+        }
+        int kind = A.confirm_kind; int64_t eid = A.confirm_entity;
+        A.confirm_kind = 0; A.confirm_entity = 0;
+        if (kind == 1) {
+            if (hl_void_document(A.db, eid, "ابطال با تأیید کاربر") == HL_OK)
+                set_status_ok("سند باطل و برگشت آن ثبت شد.");
+            else set_status_err();
+        } else if (kind == 2) {
+            if (hl_delete_draft(A.db, eid) == HL_OK) {
+                set_status_ok("پیش‌نویس حذف شد.");
+                if (A.sel_document_id == eid) A.sel_document_id = 0;
+            } else set_status_err();
+        } else if (kind == 3) {
+            char today[32]; today_iso(today, sizeof today);
+            int64_t cash = A.pick_cash_id ? A.pick_cash_id : first_or("cash_accounts");
+            if (hl_settle_cheque(A.db, eid, cash, today) == HL_OK)
+                set_status_ok("چک وصول و سند آن ثبت شد.");
+            else set_status_err();
+        }
+        return;
+    }
+    case HL_ACT_CANCEL:
+        A.confirm_kind = 0; A.confirm_entity = 0; A.pending_nav[0] = 0;
+        return;
+    default:
+        assert(0 && "handler without implementation");
+        set_status_ok("این عملیات پیاده نشده است.");
+        return;
+    }
+}
+
 static void frame(cui_ctx *ui) {
     A.nfields = 0;
     cui_set_input_hook(ui, input_hook, NULL);
@@ -2562,7 +2997,7 @@ static void frame(cui_ctx *ui) {
     }
     if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_N)) {
         const char *next = next_route(route->id);
-        go(next ? next : "sale-edit");
+        request_nav(next ? next : "sale-edit");
         route = &ROUTES[A.route];
     }
     if (cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_S)) {
@@ -2582,10 +3017,13 @@ static void frame(cui_ctx *ui) {
         A.search_open = 0; A.show_notifications = 0;
         A.show_user_menu = 0; A.picker_kind = 0;
     }
+    int unauthenticated = !strcmp(route->id, "login") ||
+                          !strcmp(route->id, "setup");
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .height = CUI_FILL,
             .bg = C_CANVAS) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0) {
-            header(ui);
+            /* Login/setup hide authenticated navigation (contract §0). */
+            if (!unauthenticated) header(ui);
             cui_scroll(ui, .id = "content", .width = CUI_FILL, .height = CUI_FILL) {
                 cui_column(ui, .width = CUI_FILL, .pad = 32, .gap = 16,
                            .direction = CUI_DIRECTION_RTL) {
@@ -2601,12 +3039,15 @@ static void frame(cui_ctx *ui) {
                         cui_spacer(ui);
                         if (!strcmp(route->kind, "invoice")) {
                             if (cui_button(ui, "ذخیره پیش‌نویس", .variant = CUI_BUTTON_OUTLINE,
-                                           .icon = CUI_ICON_SAVE))
-                                invoice_post(route, 1);
-                        } else {
+                                           .icon = CUI_ICON_SAVE)) {
+                                char act[80];
+                                snprintf(act, sizeof act, "%s.save-draft", route->id);
+                                dispatch_action(act, HL_ENT_NONE, 0, route->id);
+                            }
+                        } else if (!unauthenticated) {
                             if (cui_button(ui, "نمای کلی", .variant = CUI_BUTTON_OUTLINE,
                                            .icon = CUI_ICON_LAYOUT_DASHBOARD))
-                                go("dashboard");
+                                dispatch_action("shell.overview", HL_ENT_NONE, 0, route->id);
                         }
                         cui_gap(ui, 10);
                         char label[160];
@@ -2615,7 +3056,27 @@ static void frame(cui_ctx *ui) {
                                        .icon = CUI_ICON_PLUS)) {
                             if (!strcmp(route->id, "appearance"))
                                 appearance_apply(ui);
-                            else page_action(route);
+                            else if (!strcmp(route->kind, "invoice")) {
+                                char act[80];
+                                snprintf(act, sizeof act, "%s.primary", route->id);
+                                dispatch_action(act, HL_ENT_NONE, 0, route->id);
+                            } else if (!strcmp(route->kind, "form") ||
+                                       !strcmp(route->kind, "stock") ||
+                                       !strcmp(route->kind, "journal") ||
+                                       !strcmp(route->kind, "settings")) {
+                                char act[80];
+                                snprintf(act, sizeof act, "%s.save", route->id);
+                                /* viewer role gate lives in page_action */
+                                page_action(route);
+                                (void)act;
+                            } else {
+                                char act[80];
+                                snprintf(act, sizeof act, "%s.new", route->id);
+                                int h = 0;
+                                if (hl_action_resolve(act, &h))
+                                    dispatch_action(act, HL_ENT_NONE, 0, route->id);
+                                else page_action(route);
+                            }
                         }
                     }
                     if (A.status[0]) {
@@ -2625,6 +3086,59 @@ static void frame(cui_ctx *ui) {
                         }
                     }
                     picker_view(ui);
+                    /* Destructive confirm: Cancel is the default/first
+                     * action; Esc also cancels, never confirms. */
+                    if (A.confirm_kind) {
+                        bool open = true;
+                        const char *title = A.confirm_kind == 1 ? "ابطال سند" :
+                            A.confirm_kind == 2 ? "حذف پیش‌نویس" : "وصول چک";
+                        cui_dialog(ui, title, &open, .width = 440) {
+                            text_r(ui, A.confirm_kind == 1
+                                ? "سند قطعی با سند برگشتی باطل می‌شود و حذف فیزیکی نمی‌شود."
+                                : A.confirm_kind == 2
+                                ? "فقط پیش‌نویس حذف می‌شود."
+                                : "چک وصول‌شده و سند دریافت/پرداخت آن ثبت می‌شود.",
+                                13, C_TEXT, 0);
+                            cui_dialog_footer(ui) {
+                                if (cui_button(ui, "انصراف", .variant = CUI_BUTTON_PRIMARY))
+                                    dispatch_action("confirm-dialog.cancel",
+                                                    HL_ENT_NONE, 0, route->id);
+                                if (cui_button(ui, "تأیید", .variant = CUI_BUTTON_OUTLINE))
+                                    dispatch_action("confirm-dialog.confirm",
+                                                    HL_ENT_NONE, 0, route->id);
+                            }
+                        }
+                        if (!open) dispatch_action("confirm-dialog.cancel",
+                                                   HL_ENT_NONE, 0, route->id);
+                    }
+                    /* Dirty navigation guard: Stay / Discard / Save draft. */
+                    if (A.pending_nav[0]) {
+                        bool open = true;
+                        cui_dialog(ui, "تغییرات ذخیره‌نشده", &open, .width = 460) {
+                            text_r(ui, "تغییرات این صفحه ذخیره نشده است.", 13, C_TEXT, 0);
+                            cui_dialog_footer(ui) {
+                                if (cui_button(ui, "ماندن", .variant = CUI_BUTTON_PRIMARY))
+                                    dispatch_action("dirty-dialog.stay",
+                                                    HL_ENT_NONE, 0, route->id);
+                                if (!strcmp(route->kind, "invoice") &&
+                                    cui_button(ui, "ذخیره پیش‌نویس",
+                                               .variant = CUI_BUTTON_OUTLINE)) {
+                                    char target[48];
+                                    snprintf(target, sizeof target, "%s", A.pending_nav);
+                                    A.pending_nav[0] = 0;
+                                    invoice_post(route, 1);
+                                    A.dirty = 0;
+                                    go(target);
+                                }
+                                if (cui_button(ui, "دور انداختن",
+                                               .variant = CUI_BUTTON_GHOST))
+                                    dispatch_action("dirty-dialog.discard",
+                                                    HL_ENT_NONE, 0, route->id);
+                            }
+                        }
+                        if (!open) dispatch_action("dirty-dialog.stay",
+                                                   HL_ENT_NONE, 0, route->id);
+                    }
                     if (!strcmp(route->id, "appearance")) appearance_view(ui);
                     else if (!strcmp(route->id, "contact")) contact_view(ui);
                     else if (!strcmp(route->kind, "dashboard")) dashboard(ui);
@@ -2635,6 +3149,7 @@ static void frame(cui_ctx *ui) {
                     else if (!strcmp(route->kind, "reports")) reports_view(ui);
                     else if (!strcmp(route->kind, "print")) print_view(ui);
                     else if (!strcmp(route->kind, "detail")) detail_view(ui);
+                    else if (!strcmp(route->kind, "journal-detail")) journal_detail_view(ui);
                     else {
                         card_begin(ui, "table-card");
                         table_view(ui, route, 1);
@@ -2652,7 +3167,7 @@ static void frame(cui_ctx *ui) {
                 }
             }
         }
-        sidebar(ui);
+        if (!unauthenticated) sidebar(ui);
     }
 }
 

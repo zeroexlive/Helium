@@ -639,3 +639,89 @@ int hl_user_role(hl_db *db, const char *username, char *out, size_t cap) {
     sqlite3_finalize(st);
     return rc;
 }
+
+/* --- UI Action Contract v2 typed lookups / scoped tables --- */
+int hl_find_cheque_by_number(hl_db *db, const char *number, int64_t *out) {
+    return find_by_text(db, "SELECT id FROM cheques WHERE number=?1 ORDER BY id DESC LIMIT 1", number, out);
+}
+int hl_find_cash_by_name(hl_db *db, const char *name, int64_t *out) {
+    return find_by_text(db, "SELECT id FROM cash_accounts WHERE name=?1", name, out);
+}
+int hl_find_warehouse_by_code(hl_db *db, const char *code, int64_t *out) {
+    return find_by_text(db, "SELECT id FROM warehouses WHERE code=?1", code, out);
+}
+int hl_find_account_by_code(hl_db *db, const char *code, int64_t *out) {
+    return find_by_text(db, "SELECT id FROM accounts WHERE code=?1", code, out);
+}
+int hl_find_product_by_name(hl_db *db, const char *name, int64_t *out) {
+    return find_by_text(db, "SELECT id FROM products WHERE name=?1 ORDER BY id LIMIT 1", name, out);
+}
+int hl_create_account(hl_db *db, const char *code, const char *name,
+                      const char *grp, const char *nature, int64_t *out_id) {
+    if (!code || !*code || !name || !*name)
+        return hl_fail(db, HL_ERR_VALIDATION, "account code and name required");
+    sqlite3_stmt *st = hl_prep(db,
+        "INSERT INTO accounts(code,name,grp,nature) VALUES(?1,?2,?3,?4)");
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, code, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, grp && *grp ? grp : "دارایی", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, nature && *nature ? nature : "بدهکار", -1, SQLITE_TRANSIENT);
+    int rc = hl_step_done(db, st);
+    if (rc == HL_OK && out_id) *out_id = sqlite3_last_insert_rowid(db->sq);
+    return rc;
+}
+int hl_create_user(hl_db *db, const char *username, const char *role, int64_t *out_id) {
+    if (!username || !*username)
+        return hl_fail(db, HL_ERR_VALIDATION, "username required");
+    sqlite3_stmt *st = hl_prep(db,
+        "INSERT INTO users(username,role,active) VALUES(?1,?2,1)");
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, role && *role ? role : "viewer", -1, SQLITE_TRANSIENT);
+    int rc = hl_step_done(db, st);
+    if (rc == HL_OK && out_id) *out_id = sqlite3_last_insert_rowid(db->sq);
+    return rc;
+}
+/* Contact-scoped document tabs: tab 1=invoices(sale/purchase/quote),
+ * 2=payments, 3=returns. Never falls back to global lists. */
+int hl_contact_documents_table(hl_db *db, int64_t contact_id, int tab, hl_table *out) {
+    const char *kinds = tab == 2 ? "6" : tab == 3 ? "3,4" : "1,2,5";
+    char sql[640];
+    snprintf(sql, sizeof sql,
+        "SELECT d.number,d.date,CASE d.kind WHEN 1 THEN 'فروش' WHEN 2 THEN 'خرید' "
+        "WHEN 3 THEN 'مرجوعی فروش' WHEN 4 THEN 'مرجوعی خرید' WHEN 5 THEN 'پیش‌فاکتور' "
+        "WHEN 6 THEN 'دریافت/پرداخت' ELSE 'سند' END,d.total,"
+        "CASE d.status WHEN 'posted' THEN 'قطعی' WHEN 'draft' THEN 'پیش‌نویس' ELSE 'باطل' END "
+        "FROM documents d WHERE d.contact_id=?1 AND d.kind IN (%s) ORDER BY d.id DESC", kinds);
+    return table_from(db, sql, contact_id, "sjsms", out);
+}
+/* Read-only journal detail lines by journal entry id. */
+int hl_journal_lines_table(hl_db *db, int64_t journal_id, hl_table *out) {
+    return table_from(db,
+        "SELECT a.code,a.name,l.debit,l.credit,COALESCE(c.name,'—'),COALESCE(ca.name,'—') "
+        "FROM journal_lines l JOIN accounts a ON a.id=l.account_id "
+        "LEFT JOIN contacts c ON c.id=l.contact_id "
+        "LEFT JOIN cash_accounts ca ON ca.id=l.cash_account_id "
+        "WHERE l.journal_id=?1 ORDER BY l.id", journal_id, "ssmmss", out);
+}
+int hl_find_journal_by_number(hl_db *db, const char *number, int64_t *out) {
+    if (number && number[0] == 'J' && number[1] == '-') {
+        *out = atoll(number + 2);
+        return *out > 0 ? HL_OK : hl_fail(db, HL_ERR_NOT_FOUND, "record not found");
+    }
+    return find_by_text(db,
+        "SELECT j.id FROM journal_entries j JOIN documents d ON d.id=j.document_id "
+        "WHERE d.number=?1 ORDER BY j.id DESC LIMIT 1", number, out);
+}
+/* Kardex scoped to one product (0 = all products). */
+int hl_stock_ledger_table(hl_db *db, int64_t product_id, hl_table *out) {
+    return table_from(db,
+        "SELECT m.date,COALESCE(d.number,m.kind),"
+        "CASE WHEN m.qty_delta_milli>0 THEN m.qty_delta_milli ELSE 0 END,"
+        "CASE WHEN m.qty_delta_milli<0 THEN -m.qty_delta_milli ELSE 0 END,"
+        "SUM(m.qty_delta_milli) OVER (ORDER BY m.id),"
+        "CASE WHEN m.qty_delta_milli<>0 THEN ABS(m.value_delta)*1000/ABS(m.qty_delta_milli) ELSE 0 END "
+        "FROM stock_movements m LEFT JOIN documents d ON d.id=m.document_id "
+        "WHERE (?1=0 OR m.product_id=?1) ORDER BY m.id", product_id, "jsqqqm", out);
+}
