@@ -118,6 +118,7 @@ static void set_status_ok(const char *msg);
 static void set_status_err(void);
 static void dispatch_action(const char *action_id, int entity_kind,
                             int64_t entity_id, const char *origin_route);
+static cui_texture ob_mark_texture(cui_ctx *ui); /* provided logo, below */
 static void request_nav(const char *route_id);
 static void ob_action(const char *action_id);
 static int is_onboarding_route(const char *id);
@@ -487,6 +488,49 @@ static void card_begin(cui_ctx *ui, const char *id) {
         .direction = CUI_DIRECTION_RTL});
 }
 static void card_end(cui_ctx *ui) { cui_box_end(ui); }
+/* Branded invoice header (print preview + invoice detail): the actual
+ * provided helium-mark logo on a white tile (readable in dark mode),
+ * the user's business name from DB, and "Helium · هلیوم". Painted on
+ * a canvas for exact RTL placement; scales with zoom. */
+typedef struct { char biz[128]; } BrandPaint;
+static void invoice_brand_paint(cui_ctx *ui, cui_rect r, void *user) {
+    BrandPaint *b = user;
+    float z = zoom_factor();
+    cui_push_clip(ui, r);
+    float tile = 54 * z;
+    if (tile > r.h) tile = r.h;
+    cui_rect tr = {r.x + r.w - tile, r.y + (r.h - tile) / 2, tile, tile};
+    cui_draw_rect(ui, tr, CUI_CORNERS(12 * z), CUI_RGB(0xffffff));
+    cui_texture tex = ob_mark_texture(ui);
+    if (tex) {
+        float pad = 5 * z, box = tile - 2 * pad;
+        float ih = box, iw = box * 192.0f / 200.0f;
+        cui_draw_image(ui, tex,
+                       (cui_rect){tr.x + (tile - iw) / 2, tr.y + pad, iw, ih},
+                       (cui_rect){0, 0, 1, 1}, CUI_CORNERS(0),
+                       CUI_RGB(0xffffff));
+    }
+    float tx = tr.x - 12 * z; /* right edge of the text block */
+    float fs = 18 * z;
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, b->biz, -1);
+    cui_draw_text(ui, CUI_FONT_MEDIUM, fs,
+                  (cui_vec2){tx - m.width, r.y + 4 * z}, C_TEXT, b->biz, -1);
+    const char *brand = "Helium · هلیوم";
+    fs = 13 * z;
+    m = cui_measure_text(ui, CUI_FONT_BODY, fs, brand, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, fs,
+                  (cui_vec2){tx - m.width, r.y + 32 * z}, C_ACCENT, brand, -1);
+    cui_pop_clip(ui);
+}
+static void invoice_brand_header(cui_ctx *ui) {
+    BrandPaint bp;
+    memset(&bp, 0, sizeof bp);
+    hl_get_setting(A.db, "business_name", bp.biz, sizeof bp.biz);
+    if (!bp.biz[0]) snprintf(bp.biz, sizeof bp.biz, "کسب‌وکار");
+    cui_canvas(ui, "invoice-brand", CUI_FILL, CUI_PX(zpx_min(58, 48)),
+               invoice_brand_paint, &bp, sizeof bp);
+}
+
 
 /* --- sidebar nav item painted on canvas for exact RTL placement --- */
 typedef struct { char label[96]; const char *icon; int selected; } NavPaint;
@@ -2711,6 +2755,7 @@ static void detail_view(cui_ctx *ui) {
         return;
     }
     A.sel_document_id = doc_id;
+    invoice_brand_header(ui);
     char line[420], total[64], paid[64], rem[64], date_fa[64];
     hl_format_money(total, sizeof total, info.total);
     hl_format_money(paid, sizeof paid, info.paid);
@@ -3014,9 +3059,7 @@ static void reports_view(cui_ctx *ui) {
 }
 static void print_view(cui_ctx *ui) {
     card_begin(ui, "print-card");
-    char biz[128] = "";
-    hl_get_setting(A.db, "business_name", biz, sizeof biz);
-    text_r(ui, biz[0] ? biz : "کسب‌وکار", 20, C_TEXT, 1);
+    invoice_brand_header(ui);
     char line[420];
     int64_t doc_id = A.sel_document_id;
     if (!doc_id) hl_latest_invoice_id(A.db, &doc_id);
@@ -3955,7 +3998,7 @@ int ob_clipboard_pending = 0;
  * mark tile 96px white radius22 padding10 with the provided
  * helium-mark.png embedded (helium_mark_asset.h), Helium 43px,
  * illustration.svg drawn from its exact shapes, offline pill. */
-#include "helium_mark_asset.h"
+#include "../helium_mark_asset.h"
 static cui_texture ob_mark_texture(cui_ctx *ui) {
     static cui_texture tex = 0;
     static int tried = 0;

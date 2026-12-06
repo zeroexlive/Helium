@@ -221,6 +221,7 @@ static int backup_restore_and_format(void) {
 }
 static int pdf_export(void) {
     hl_db *db = fresh();
+    CHECK(hl_set_setting(db, "business_name", "کسب‌وکار تست") == HL_OK);
     int64_t contact, product, wh;
     CHECK(hl_create_contact(db, "T2", "مشتری تست", "customer", "", 0, &contact) == HL_OK);
     CHECK(hl_create_product(db, "T-2", "کالای تست", "عدد", 0, 1000, 2000, 0, &product) == HL_OK);
@@ -263,6 +264,11 @@ static int pdf_export(void) {
         for (long i = 0; i + 9 <= size; i++)
             if (memcmp(data + i, "Vazirmatn", 9) == 0) font_found = 1;
         CHECK(font_found);
+        /* Provided Helium logo embedded as an image XObject. */
+        int image_found = 0;
+        for (long i = 0; i + 6 <= size; i++)
+            if (memcmp(data + i, "/Image", 6) == 0) image_found = 1;
+        CHECK(image_found);
         free(data);
         remove(paths[i]);
     }

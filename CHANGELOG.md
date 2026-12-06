@@ -23,7 +23,7 @@
   brand panel, eyebrow/heading chip/steps/notice/bottom actions/
   footer, kit light+dark palette) using the provided assets:
   `helium-mark.png` embedded as base64 text
-  (`src/ui/helium_mark_asset.h`, 192x200 palette PNG) and decoded at
+  (`src/helium_mark_asset.h`, 192x200 palette PNG) and decoded at
   runtime, `illustration.svg`/`background.svg` drawn shape-for-shape,
   kit SVG icons + tokens copied to `assets/onboarding/` with install
   rules. Screenshots local: `screenshots/ref-*.png`.

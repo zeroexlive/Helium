@@ -29,6 +29,7 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
 #include <pango/pangocairo.h>
 #include <fontconfig/fontconfig.h>
 #include <math.h>
+#include "../helium_mark_asset.h"
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -184,7 +185,6 @@ static const Color C_MUTED = {0x64 / 255.0, 0x77 / 255.0, 0x78 / 255.0};
 static const Color C_ACCENT = {0x08 / 255.0, 0x7f / 255.0, 0x70 / 255.0};
 static const Color C_BORDER = {0xe2 / 255.0, 0xe8 / 255.0, 0xe7 / 255.0};
 static const Color C_SOFT = {0xf0 / 255.0, 0xf4 / 255.0, 0xf4 / 255.0};
-static const Color C_WHITE = {1, 1, 1};
 
 typedef struct {
     cairo_t *cr;
@@ -218,12 +218,91 @@ static double draw_text(Pdf *p, const char *text, double x, double y,
     return ph > 0 ? ph : size * p->scale * 1.4;
 }
 
+/* Pixel width of one shaped line (for mixed-direction brand text,
+ * where Pango alignment alone does not right-align as expected). */
+static double text_width(Pdf *p, const char *text, double size, int bold) {
+    PangoLayout *layout = pango_cairo_create_layout(p->cr);
+    char desc[64];
+    snprintf(desc, sizeof desc, "Vazirmatn %s %.1f",
+             bold ? "Bold" : "Regular", size * p->scale);
+    PangoFontDescription *fd = pango_font_description_from_string(desc);
+    pango_layout_set_font_description(layout, fd);
+    pango_font_description_free(fd);
+    pango_layout_set_text(layout, text, -1);
+    int pw = 0, ph = 0;
+    pango_layout_get_pixel_size(layout, &pw, &ph);
+    g_object_unref(layout);
+    return pw;
+}
+
 static void hline(Pdf *p, double x, double y, double w, Color color) {
     cairo_set_source_rgb(p->cr, color.r, color.g, color.b);
     cairo_set_line_width(p->cr, 0.7);
     cairo_move_to(p->cr, x, y);
     cairo_line_to(p->cr, x + w, y);
     cairo_stroke(p->cr);
+}
+
+/* Provided helium-mark logo (shared embedded asset, src/helium_mark_asset.h).
+ * Decoded from base64 in memory and handed to Cairo as a PNG stream;
+ * any failure returns NULL so the invoice still renders with the
+ * Helium text branding alone. */
+typedef struct { const unsigned char *data; size_t len, pos; } PngReader;
+static cairo_status_t png_read(void *closure, unsigned char *data,
+                               unsigned int length) {
+    PngReader *r = closure;
+    if (r->pos + length > r->len) return CAIRO_STATUS_READ_ERROR;
+    memcpy(data, r->data + r->pos, length);
+    r->pos += length;
+    return CAIRO_STATUS_SUCCESS;
+}
+static cairo_surface_t *helium_logo_surface(void) {
+    size_t cap = strlen(HL_HELIUM_MARK_PNG_B64) * 3 / 4 + 4;
+    unsigned char *png = malloc(cap);
+    if (!png) return NULL;
+    size_t out = 0;
+    int val = 0, bits = -8;
+    for (const char *c = HL_HELIUM_MARK_PNG_B64; *c; c++) {
+        int d;
+        if (*c >= 'A' && *c <= 'Z') d = *c - 'A';
+        else if (*c >= 'a' && *c <= 'z') d = *c - 'a' + 26;
+        else if (*c >= '0' && *c <= '9') d = *c - '0' + 52;
+        else if (*c == '+') d = 62;
+        else if (*c == '/') d = 63;
+        else if (*c == '=') break;
+        else continue;
+        val = (val << 6) | d; bits += 6;
+        if (bits >= 0) {
+            png[out++] = (unsigned char)(val >> bits);
+            val &= (1 << bits) - 1; bits -= 8;
+        }
+    }
+    PngReader r = {png, out, 0};
+    cairo_surface_t *img =
+        cairo_image_surface_create_from_png_stream(png_read, &r);
+    free(png);
+    if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS ||
+        cairo_image_surface_get_width(img) <= 0 ||
+        cairo_image_surface_get_height(img) <= 0) {
+        cairo_surface_destroy(img);
+        return NULL;
+    }
+    return img;
+}
+/* Draw the logo inside (x,y,w,h), preserving aspect ratio. */
+static void draw_logo(Pdf *p, cairo_surface_t *img,
+                      double x, double y, double w, double h) {
+    if (!img) return;
+    double iw = cairo_image_surface_get_width(img);
+    double ih = cairo_image_surface_get_height(img);
+    double sc = w / iw < h / ih ? w / iw : h / ih;
+    double dw = iw * sc, dh = ih * sc;
+    cairo_save(p->cr);
+    cairo_translate(p->cr, x + (w - dw) / 2, y + (h - dh) / 2);
+    cairo_scale(p->cr, sc, sc);
+    cairo_set_source_surface(p->cr, img, 0, 0);
+    cairo_paint(p->cr);
+    cairo_restore(p->cr);
 }
 
 static void footer(Pdf *p) {
@@ -273,7 +352,7 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     if (page_size == HL_PAGE_A5)      { W = 420.94; H = 595.28; margin = 36; scale = 0.92; }
     else if (thermal) {
         W = 226.77; margin = 14; scale = 0.85;
-        H = 340 + d.nlines * 24 + 220; /* receipt-length page */
+        H = 430 + d.nlines * 24 + 220; /* receipt-length page */
     } else                            { W = 595.28; H = 841.89; margin = 48; scale = 1.0; }
 
     cairo_surface_t *surface = cairo_pdf_surface_create(path, W, H);
@@ -292,41 +371,51 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     double right = W - margin;
     double y = margin;
 
-    /* Header: logo mark + title/business on the right, number/date left. */
-    double logo = 40 * scale;
-    cairo_set_source_rgb(p.cr, C_ACCENT.r, C_ACCENT.g, C_ACCENT.b);
-    double lx = right - logo, ly = y;
-    double r = 9 * scale;
-    cairo_new_sub_path(p.cr);
-    cairo_arc(p.cr, lx + logo - r, ly + r, r, -M_PI / 2, 0);
-    cairo_arc(p.cr, lx + logo - r, ly + logo - r, r, 0, M_PI / 2);
-    cairo_arc(p.cr, lx + r, ly + logo - r, r, M_PI / 2, M_PI);
-    cairo_arc(p.cr, lx + r, ly + r, r, M_PI, 3 * M_PI / 2);
-    cairo_close_path(p.cr);
-    cairo_fill(p.cr);
-    cairo_set_source_rgb(p.cr, C_WHITE.r, C_WHITE.g, C_WHITE.b);
-    cairo_rectangle(p.cr, lx + logo * 0.22, ly + logo * 0.22,
-                    logo * 0.17, logo * 0.56);
-    cairo_rectangle(p.cr, lx + logo * 0.52, ly + logo * 0.22,
-                    logo * 0.26, logo * 0.24);
-    cairo_rectangle(p.cr, lx + logo * 0.52, ly + logo * 0.54,
-                    logo * 0.26, logo * 0.24);
-    cairo_fill(p.cr);
-
-    double title_w = cw * 0.55;
-    draw_text(&p, kind_title(d.kind), right - logo - 12 - title_w, y - 2,
-              title_w, 20, 1, C_TEXT, PANGO_ALIGN_RIGHT);
-    draw_text(&p, d.business[0] ? d.business : "کسب‌وکار",
-              right - logo - 12 - title_w, y + 28 * scale,
-              title_w, 11, 0, C_MUTED, PANGO_ALIGN_RIGHT);
+    /* Header: provided Helium logo + "Helium · هلیوم" + the user's
+     * business name (from DB) + invoice title. A4/A5: logo/text on
+     * the right (RTL), number/date on the left. Thermal: stacked and
+     * centered so nothing overlaps on the narrow receipt. */
+    cairo_surface_t *logo_img = helium_logo_surface();
     char buf[768], date_fa[64];
     hl_fmt_date_fa(date_fa, sizeof date_fa, d.date);
-    snprintf(buf, sizeof buf, "شماره: %s", d.number);
-    draw_text(&p, buf, margin, y, cw * 0.34, 11, 0, C_TEXT, PANGO_ALIGN_LEFT);
-    snprintf(buf, sizeof buf, "تاریخ: %s", date_fa);
-    draw_text(&p, buf, margin, y + 18 * scale, cw * 0.34, 11, 0, C_TEXT,
-              PANGO_ALIGN_LEFT);
-    y += logo + 14 * scale;
+    const char *biz = d.business[0] ? d.business : "کسب‌وکار";
+    if (thermal) {
+        double logo_h = 54 * scale, logo_w = logo_h * 192.0 / 200.0;
+        draw_logo(&p, logo_img, margin + (cw - logo_w) / 2, y, logo_w, logo_h);
+        y += logo_h + 4 * scale;
+        y += draw_text(&p, "Helium · هلیوم", margin, y, cw, 13, 1,
+                       C_ACCENT, PANGO_ALIGN_CENTER) + 2 * scale;
+        y += draw_text(&p, biz, margin, y, cw, 15, 1,
+                       C_TEXT, PANGO_ALIGN_CENTER) + 2 * scale;
+        y += draw_text(&p, kind_title(d.kind), margin, y, cw, 17, 1,
+                       C_TEXT, PANGO_ALIGN_CENTER) + 4 * scale;
+        snprintf(buf, sizeof buf, "شماره: %s · تاریخ: %s", d.number, date_fa);
+        y += draw_text(&p, buf, margin, y, cw, 11, 0,
+                       C_MUTED, PANGO_ALIGN_CENTER) + 8 * scale;
+    } else {
+        double logo_h = 58 * scale, logo_w = logo_h * 192.0 / 200.0;
+        double meta_w = cw * 0.30;
+        double title_w = cw - logo_w - 12 * scale - meta_w - 8 * scale;
+        double tx = right - logo_w - 12 * scale - title_w;
+        draw_logo(&p, logo_img, right - logo_w, y, logo_w, logo_h);
+        draw_text(&p, kind_title(d.kind), tx, y - 2,
+                  title_w, 20, 1, C_TEXT, PANGO_ALIGN_RIGHT);
+        draw_text(&p, biz, tx, y + 29 * scale,
+                  title_w, 13, 1, C_TEXT, PANGO_ALIGN_RIGHT);
+        {
+            double bw = text_width(&p, "Helium · هلیوم", 11, 0);
+            draw_text(&p, "Helium · هلیوم",
+                      right - logo_w - 12 * scale - bw, y + 48 * scale,
+                      bw + 2, 11, 0, C_ACCENT, PANGO_ALIGN_LEFT);
+        }
+        snprintf(buf, sizeof buf, "شماره: %s", d.number);
+        draw_text(&p, buf, margin, y, meta_w, 11, 0, C_TEXT, PANGO_ALIGN_LEFT);
+        snprintf(buf, sizeof buf, "تاریخ: %s", date_fa);
+        draw_text(&p, buf, margin, y + 18 * scale, meta_w, 11, 0, C_TEXT,
+                  PANGO_ALIGN_LEFT);
+        y += logo_h + 14 * scale;
+    }
+    if (logo_img) cairo_surface_destroy(logo_img);
     hline(&p, margin, y, cw, C_BORDER);
     y += 12 * scale;
 
@@ -345,7 +434,10 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     y += draw_text(&p, buf, margin, y, cw, 11, 0, C_MUTED, PANGO_ALIGN_RIGHT) + 12 * scale;
 
     /* Lines table, RTL columns: شرح | تعداد | قیمت واحد | جمع */
-    double col_total = cw * 0.22, col_unit = cw * 0.20, col_qty = cw * 0.14;
+    double col_total = cw * (thermal ? 0.25 : 0.22);
+    double col_unit = cw * (thermal ? 0.25 : 0.20);
+    double col_qty = cw * (thermal ? 0.12 : 0.14);
+    double cell_size = thermal ? 10 : 12;
     double col_desc = cw - col_total - col_unit - col_qty;
     double x_desc = right - col_desc;
     double x_qty = x_desc - col_qty;
@@ -356,10 +448,10 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     #define TABLE_HEADER() do { \
         cairo_set_source_rgb(p.cr, C_SOFT.r, C_SOFT.g, C_SOFT.b); \
         cairo_rectangle(p.cr, margin, y, cw, row_h); cairo_fill(p.cr); \
-        draw_text(&p, "شرح", x_desc + 4, y + 4 * scale, col_desc - 8, 11, 0, C_MUTED, PANGO_ALIGN_RIGHT); \
-        draw_text(&p, "تعداد", x_qty + 2, y + 4 * scale, col_qty - 4, 11, 0, C_MUTED, PANGO_ALIGN_CENTER); \
-        draw_text(&p, "قیمت واحد", x_unit + 4, y + 4 * scale, col_unit - 8, 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
-        draw_text(&p, "جمع", x_total + 4, y + 4 * scale, col_total - 8, 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
+        draw_text(&p, "شرح", x_desc + 4, y + 4 * scale, col_desc - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_RIGHT); \
+        draw_text(&p, "تعداد", x_qty + 2, y + 4 * scale, col_qty - 4, thermal ? 9 : 11, 0, C_MUTED, PANGO_ALIGN_CENTER); \
+        draw_text(&p, thermal ? "قیمت" : "قیمت واحد", x_unit + 4, y + 4 * scale, col_unit - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
+        draw_text(&p, "جمع", x_total + 4, y + 4 * scale, col_total - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
         y += row_h; \
     } while (0)
     TABLE_HEADER();
@@ -377,13 +469,13 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
         hl_format_money(unit, sizeof unit, l->unit_price);
         hl_format_money(tot, sizeof tot, l->line_total);
         snprintf(desc, sizeof desc, "%s", l->name);
-        draw_text(&p, desc, x_desc + 4, y + 4 * scale, col_desc - 8, 12, 0,
+        draw_text(&p, desc, x_desc + 4, y + 4 * scale, col_desc - 8, thermal ? 9.5 : 12, 0,
                   C_TEXT, PANGO_ALIGN_RIGHT);
-        draw_text(&p, qty, x_qty + 2, y + 4 * scale, col_qty - 4, 12, 0,
+        draw_text(&p, qty, x_qty + 2, y + 4 * scale, col_qty - 4, cell_size, 0,
                   C_TEXT, PANGO_ALIGN_CENTER);
-        draw_text(&p, unit, x_unit + 4, y + 4 * scale, col_unit - 8, 12, 0,
+        draw_text(&p, unit, x_unit + 4, y + 4 * scale, col_unit - 8, cell_size, 0,
                   C_TEXT, PANGO_ALIGN_LEFT);
-        draw_text(&p, tot, x_total + 4, y + 4 * scale, col_total - 8, 12, 0,
+        draw_text(&p, tot, x_total + 4, y + 4 * scale, col_total - 8, cell_size, 0,
                   C_TEXT, PANGO_ALIGN_LEFT);
         y += row_h;
         hline(&p, margin, y, cw, C_BORDER);
@@ -414,11 +506,11 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
         else
             snprintf(buf, sizeof buf, "%s", val);
         draw_text(&p, rows[i].label, margin + cw * 0.45, y, cw * 0.55,
-                  rows[i].bold ? 14 : 12, rows[i].bold, rows[i].color,
-                  PANGO_ALIGN_RIGHT);
-        draw_text(&p, buf, margin, y, cw * 0.42,
-                  rows[i].bold ? 15 : 12, rows[i].bold, rows[i].color,
-                  PANGO_ALIGN_LEFT);
+                  rows[i].bold ? (thermal ? 12 : 14) : (thermal ? 11 : 12),
+                  rows[i].bold, rows[i].color, PANGO_ALIGN_RIGHT);
+        draw_text(&p, buf, margin, y, cw * (thermal ? 0.48 : 0.42),
+                  rows[i].bold ? (thermal ? 12 : 15) : (thermal ? 11 : 12),
+                  rows[i].bold, rows[i].color, PANGO_ALIGN_LEFT);
         y += row_h;
         if (i + 1 < nr) hline(&p, margin, y - 4 * scale, cw, C_BORDER);
     }

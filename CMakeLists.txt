@@ -284,7 +284,7 @@ if(NOT HELIUM_CORE_ONLY)
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium)
   # Provided onboarding kit assets (SVG icons/illustration/background
   # + tokens); the logo PNG is embedded as text in
-  # src/ui/helium_mark_asset.h so it ships in text snapshots.
+  # src/helium_mark_asset.h so it ships in text snapshots.
   file(GLOB HELIUM_ONBOARDING_ASSETS assets/onboarding/*.svg
        assets/onboarding/tokens.json)
   install(FILES ${HELIUM_ONBOARDING_ASSETS}
