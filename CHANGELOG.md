@@ -15,6 +15,14 @@
   strengthen border on hover. Screenshot-only mouse injection
   (`HELIUM_SHOT_MOUSE`, inert without `--screenshot`) for deterministic
   hover/pressed captures.
+- Affiliates create licenses for their own clients («مجوزهای من» tab:
+  plan/duration/activation limit/client note/sale price, code shown
+  once hash-only, auto-assigned to the creating affiliate, commission
+  on client activation; own-license list with status/expiry/commission
+  and disable/enable/revoke/extend, strict scoping). Admin per-affiliate
+  limits (max duration, allowed plans, minimum price, monthly creation
+  cap) enforced server-side and audited; admin licenses tab shows the
+  creator (مدیر/affiliate) with creator/affiliate filter.
 - Affiliate (sales partner) system: admin «همکاران فروش» tab registers
   affiliates with commission rate + referral code and shows the
   generated username/password once to send manually (PBKDF2 hash only,

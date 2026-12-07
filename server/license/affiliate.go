@@ -22,9 +22,13 @@ const affiliateCookie = "helium_affiliate_session"
 const sessionScopeAffiliate = "affiliate"
 
 var (
-	errUsernameTaken = errors.New("username_taken")
-	errCodeTaken     = errors.New("referral_code_taken")
-	errHasRecords    = errors.New("has_records")
+	errUsernameTaken  = errors.New("username_taken")
+	errCodeTaken      = errors.New("referral_code_taken")
+	errHasRecords     = errors.New("has_records")
+	errDurationLimit  = errors.New("duration_limit")
+	errPlanNotAllowed = errors.New("plan_not_allowed")
+	errPriceBelowMin  = errors.New("price_below_minimum")
+	errMonthlyCap     = errors.New("monthly_cap_reached")
 )
 
 func findAffiliateByID(d *storeData, id string) *Affiliate {
@@ -182,7 +186,7 @@ func createCommissionLocked(d *storeData, now int64, lic *License, act *Activati
 
 // cancelPendingCommissionsLocked runs when a license is revoked:
 // pending entries are cancelled, paid entries stay (with a note).
-func cancelPendingCommissionsLocked(d *storeData, now int64, licenseID string) {
+func cancelPendingCommissionsLocked(d *storeData, now int64, licenseID, actor string) {
 	for _, c := range d.Commissions {
 		if c.LicenseID != licenseID {
 			continue
@@ -192,7 +196,7 @@ func cancelPendingCommissionsLocked(d *storeData, now int64, licenseID string) {
 			c.Status = "cancelled"
 			c.Note = "مجوز لغو شد"
 			c.UpdatedAt = now
-			auditLocked(d, now, "admin", "commission.cancel",
+			auditLocked(d, now, actor, "commission.cancel",
 				"commission="+c.ID+" license="+licenseID+" reason=revoke")
 		case "paid":
 			if !strings.Contains(c.Note, "لغو") {
@@ -252,18 +256,23 @@ func affiliateTotalsFor(d *storeData, affiliateID string, now int64) affiliateTo
 }
 
 type affiliateOut struct {
-	ID            string          `json:"id"`
-	Name          string          `json:"name"`
-	Username      string          `json:"username"`
-	Email         string          `json:"email,omitempty"`
-	Phone         string          `json:"phone,omitempty"`
-	CommissionBps int             `json:"commission_bps"`
-	ReferralCode  string          `json:"referral_code"`
-	Active        bool            `json:"active"`
-	CreatedAt     int64           `json:"created_at"`
-	UpdatedAt     int64           `json:"updated_at"`
-	LastLoginAt   int64           `json:"last_login_at,omitempty"`
-	Totals        affiliateTotals `json:"totals"`
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Username      string `json:"username"`
+	Email         string `json:"email,omitempty"`
+	Phone         string `json:"phone,omitempty"`
+	CommissionBps int    `json:"commission_bps"`
+	ReferralCode  string `json:"referral_code"`
+	Active        bool   `json:"active"`
+	// License-creation limits (0/empty = unlimited/all plans).
+	MaxDurationDays   int             `json:"max_duration_days"`
+	AllowedPlans      []string        `json:"allowed_plans"`
+	MinPriceMinor     int64           `json:"min_price_minor"`
+	MonthlyLicenseCap int             `json:"monthly_license_cap"`
+	CreatedAt         int64           `json:"created_at"`
+	UpdatedAt         int64           `json:"updated_at"`
+	LastLoginAt       int64           `json:"last_login_at,omitempty"`
+	Totals            affiliateTotals `json:"totals"`
 }
 
 func affiliateView(d *storeData, a *Affiliate, now int64) affiliateOut {
@@ -271,7 +280,11 @@ func affiliateView(d *storeData, a *Affiliate, now int64) affiliateOut {
 		ID: a.ID, Name: a.Name, Username: a.Username, Email: a.Email,
 		Phone: a.Phone, CommissionBps: a.CommissionBps,
 		ReferralCode: a.ReferralCode, Active: a.Active,
-		CreatedAt: a.CreatedAt, UpdatedAt: a.UpdatedAt,
+		MaxDurationDays:   a.MaxDurationDays,
+		AllowedPlans:      append([]string{}, a.AllowedPlans...),
+		MinPriceMinor:     a.MinPriceMinor,
+		MonthlyLicenseCap: a.MonthlyLicenseCap,
+		CreatedAt:         a.CreatedAt, UpdatedAt: a.UpdatedAt,
 		LastLoginAt: a.LastLoginAt,
 		Totals:      affiliateTotalsFor(d, a.ID, now),
 	}
@@ -287,6 +300,12 @@ type affiliateRequest struct {
 	CommissionBps int    `json:"commission_bps"`
 	ReferralCode  string `json:"referral_code"`
 	Active        *bool  `json:"active"`
+	// Pointers so an update that omits limits (e.g. active toggle)
+	// preserves the stored limits instead of resetting them.
+	MaxDurationDays   *int      `json:"max_duration_days"`
+	AllowedPlans      *[]string `json:"allowed_plans"`
+	MinPriceMinor     *int64    `json:"min_price_minor"`
+	MonthlyLicenseCap *int      `json:"monthly_license_cap"`
 }
 
 func validateAffiliateFields(req *affiliateRequest, creating bool) bool {
@@ -308,7 +327,64 @@ func validateAffiliateFields(req *affiliateRequest, creating bool) bool {
 	if req.ReferralCode != "" && !validReferralCode(req.ReferralCode) {
 		return false
 	}
+	if req.MaxDurationDays != nil &&
+		(*req.MaxDurationDays < 0 || *req.MaxDurationDays > 36500) {
+		return false
+	}
+	if req.MonthlyLicenseCap != nil &&
+		(*req.MonthlyLicenseCap < 0 || *req.MonthlyLicenseCap > 100000) {
+		return false
+	}
+	if req.MinPriceMinor != nil &&
+		(*req.MinPriceMinor < 0 || *req.MinPriceMinor > 1_000_000_000_000_000) {
+		return false
+	}
+	if req.AllowedPlans != nil {
+		plans := *req.AllowedPlans
+		if len(plans) > 50 {
+			return false
+		}
+		seen := map[string]bool{}
+		out := []string{}
+		for _, p := range plans {
+			p = strings.TrimSpace(p)
+			if p == "" || len(p) > 64 {
+				return false
+			}
+			if !seen[strings.ToLower(p)] {
+				seen[strings.ToLower(p)] = true
+				out = append(out, p)
+			}
+		}
+		*req.AllowedPlans = out
+	}
 	return true
+}
+
+// applyAffiliateLimitsLocked copies non-nil limit fields from req onto
+// the affiliate and reports whether any limit changed.
+func applyAffiliateLimitsLocked(a *Affiliate, req *affiliateRequest) bool {
+	changed := false
+	if req.MaxDurationDays != nil && *req.MaxDurationDays != a.MaxDurationDays {
+		a.MaxDurationDays = *req.MaxDurationDays
+		changed = true
+	}
+	if req.MonthlyLicenseCap != nil && *req.MonthlyLicenseCap != a.MonthlyLicenseCap {
+		a.MonthlyLicenseCap = *req.MonthlyLicenseCap
+		changed = true
+	}
+	if req.MinPriceMinor != nil && *req.MinPriceMinor != a.MinPriceMinor {
+		a.MinPriceMinor = *req.MinPriceMinor
+		changed = true
+	}
+	if req.AllowedPlans != nil {
+		plans := append([]string{}, (*req.AllowedPlans)...)
+		if strings.Join(plans, ",") != strings.Join(a.AllowedPlans, ",") {
+			a.AllowedPlans = plans
+			changed = true
+		}
+	}
+	return changed
 }
 
 func (s *server) adminAffiliates(w http.ResponseWriter, r *http.Request) {
@@ -371,6 +447,7 @@ func (s *server) adminCreateAffiliate(w http.ResponseWriter, r *http.Request) {
 			PasswordHash: hash, Active: active,
 			SessionVersion: 1, CreatedAt: now, UpdatedAt: now,
 		}
+		applyAffiliateLimitsLocked(a, &req)
 		d.Affiliates = append(d.Affiliates, a)
 		auditLocked(d, now, "admin", "affiliate.create",
 			"affiliate="+a.ID+" username="+a.Username)
@@ -425,6 +502,7 @@ func (s *server) adminAffiliateAction(w http.ResponseWriter, r *http.Request, id
 			rateChanged := a.CommissionBps != req.CommissionBps
 			a.Name, a.Email, a.Phone = req.Name, req.Email, req.Phone
 			a.CommissionBps = req.CommissionBps
+			limitsChanged := applyAffiliateLimitsLocked(a, &req)
 			if req.Active != nil && *req.Active != a.Active {
 				a.Active = *req.Active
 				if !a.Active {
@@ -435,6 +513,12 @@ func (s *server) adminAffiliateAction(w http.ResponseWriter, r *http.Request, id
 			detail := "affiliate=" + a.ID
 			if rateChanged {
 				detail += " rate_bps=" + itoa(req.CommissionBps)
+			}
+			if limitsChanged {
+				detail += " limits max_days=" + itoa(a.MaxDurationDays) +
+					" plans=" + strings.Join(a.AllowedPlans, ",") +
+					" min_price=" + itoa(int(a.MinPriceMinor)) +
+					" monthly_cap=" + itoa(a.MonthlyLicenseCap)
 			}
 			auditLocked(d, now, "admin", "affiliate.update", detail)
 			updated = affiliateView(d, a, now)
@@ -828,9 +912,16 @@ func (s *server) handleAffiliateAPI(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/affiliate/api/")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
 	switch {
 	case path == "overview" && r.Method == http.MethodGet:
 		s.affiliateOverview(w, r, a)
+	case path == "licenses" && r.Method == http.MethodGet:
+		s.affiliateLicenses(w, r, a)
+	case path == "licenses" && r.Method == http.MethodPost:
+		s.affiliateCreateLicense(w, r, a)
+	case len(parts) == 3 && parts[0] == "licenses" && r.Method == http.MethodPost:
+		s.affiliateLicenseAction(w, r, a, parts[1], parts[2])
 	case path == "change-password" && r.Method == http.MethodPost:
 		s.affiliateChangePassword(w, r, a)
 	default:
@@ -881,6 +972,243 @@ func (s *server) affiliateChangePassword(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "csrf_token": csrf})
+}
+
+// --- affiliate-created licenses for their own clients ---
+
+type affiliateLicenseOut struct {
+	ID                    string `json:"id"`
+	Note                  string `json:"note,omitempty"` // client/buyer name or note
+	Plan                  string `json:"plan"`
+	DurationDays          int    `json:"duration_days"`
+	MaxActivations        int    `json:"max_activations"`
+	PriceMinor            int64  `json:"price_minor"`
+	CodeHint              string `json:"code_hint,omitempty"`
+	Status                string `json:"status"` // active|unused|revoked|disabled|expired
+	ActivationsCount      int    `json:"activations_count"`
+	LatestExpiresAt       int64  `json:"latest_expires_at,omitempty"`
+	CommissionEarnedMinor int64  `json:"commission_earned_minor"`
+	CreatedAt             int64  `json:"created_at"`
+	UpdatedAt             int64  `json:"updated_at"`
+}
+
+func affiliateLicenseView(d *storeData, lic *License, now int64) affiliateLicenseOut {
+	acts := activationsForLicense(d, lic.ID)
+	var latest int64
+	for _, act := range acts {
+		if act.ExpiresAt > latest {
+			latest = act.ExpiresAt
+		}
+	}
+	status := lic.Status
+	if status == "active" {
+		switch {
+		case len(acts) == 0:
+			status = "unused"
+		case latest <= now:
+			status = "expired"
+		}
+	}
+	var earned int64
+	for _, c := range d.Commissions {
+		if c.LicenseID == lic.ID && c.AffiliateID == lic.CreatedByAffiliateID &&
+			c.Status != "cancelled" {
+			earned += c.AmountMinor
+		}
+	}
+	return affiliateLicenseOut{
+		ID: lic.ID, Note: lic.Note, Plan: lic.Plan,
+		DurationDays: lic.DurationDays, MaxActivations: lic.MaxActivations,
+		PriceMinor: lic.PriceMinor, CodeHint: lic.CodeHint, Status: status,
+		ActivationsCount: len(acts), LatestExpiresAt: latest,
+		CommissionEarnedMinor: earned,
+		CreatedAt:             lic.CreatedAt, UpdatedAt: lic.UpdatedAt,
+	}
+}
+
+// affiliateLicenses lists ONLY licenses this affiliate created.
+func (s *server) affiliateLicenses(w http.ResponseWriter, r *http.Request, a *Affiliate) {
+	now := s.now()
+	out := []affiliateLicenseOut{}
+	s.store.view(func(d *storeData) {
+		for _, lic := range d.Licenses {
+			if lic.CreatedByAffiliateID == a.ID {
+				out = append(out, affiliateLicenseView(d, lic, now))
+			}
+		}
+	})
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "total": len(out), "licenses": out,
+	})
+}
+
+func writeAffiliateLimitError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, errDurationLimit):
+		writeError(w, http.StatusBadRequest, "duration_limit")
+	case errors.Is(err, errPlanNotAllowed):
+		writeError(w, http.StatusBadRequest, "plan_not_allowed")
+	case errors.Is(err, errPriceBelowMin):
+		writeError(w, http.StatusBadRequest, "price_below_minimum")
+	case errors.Is(err, errMonthlyCap):
+		writeError(w, http.StatusBadRequest, "monthly_cap_reached")
+	default:
+		return false
+	}
+	return true
+}
+
+// affiliateCreateLicense lets an affiliate create a paid license code
+// for their own client. The code is shown once (hash-only stored), the
+// license is assigned to the creating affiliate, and admin-set limits
+// (duration/plans/price floor/monthly cap) are enforced server-side.
+func (s *server) affiliateCreateLicense(w http.ResponseWriter, r *http.Request, a *Affiliate) {
+	var req createLicenseRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	req.AffiliateID = "" // always the creating affiliate; never client-chosen
+	if !normalizeCreateLicenseRequest(&req) {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	code, err := generateLicenseCode()
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	now := s.now()
+	var created affiliateLicenseOut
+	err = s.store.mutate(func(d *storeData) error {
+		cur := findAffiliateByID(d, a.ID)
+		if cur == nil || !cur.Active {
+			return errInvalidRequest
+		}
+		if cur.MaxDurationDays > 0 && req.DurationDays > cur.MaxDurationDays {
+			return errDurationLimit
+		}
+		if len(cur.AllowedPlans) > 0 {
+			allowed := false
+			for _, p := range cur.AllowedPlans {
+				if strings.EqualFold(p, req.Plan) {
+					allowed = true
+				}
+			}
+			if !allowed {
+				return errPlanNotAllowed
+			}
+		}
+		if req.PriceMinor < cur.MinPriceMinor {
+			return errPriceBelowMin
+		}
+		if cur.MonthlyLicenseCap > 0 {
+			t := time.Unix(now, 0).UTC()
+			monthStart := time.Date(t.Year(), t.Month(), 1, 0, 0, 0, 0, time.UTC).Unix()
+			monthEnd := time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, time.UTC).Unix()
+			count := 0
+			for _, lic := range d.Licenses {
+				if lic.CreatedByAffiliateID == cur.ID &&
+					lic.CreatedAt >= monthStart && lic.CreatedAt < monthEnd {
+					count++
+				}
+			}
+			if count >= cur.MonthlyLicenseCap {
+				return errMonthlyCap
+			}
+		}
+		lic := &License{
+			ID:                   nextID(d, "lic"),
+			CodeHash:             hashCode(code),
+			CodeHint:             code[len(code)-4:],
+			Plan:                 req.Plan,
+			Kind:                 "paid",
+			DurationDays:         req.DurationDays,
+			MaxActivations:       req.MaxActivations,
+			Status:               "active",
+			Note:                 strings.TrimSpace(req.Note),
+			AffiliateID:          cur.ID,
+			PriceMinor:           req.PriceMinor,
+			CreatedByAffiliateID: cur.ID,
+			CreatedAt:            now,
+			UpdatedAt:            now,
+		}
+		d.Licenses = append(d.Licenses, lic)
+		auditLocked(d, now, "affiliate:"+cur.ID, "license.create",
+			"license="+lic.ID+" plan="+lic.Plan+" affiliate="+cur.ID)
+		created = affiliateLicenseView(d, lic, now)
+		return nil
+	})
+	if writeAffiliateLimitError(w, err) {
+		return
+	}
+	if errors.Is(err, errInvalidRequest) {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	// Plaintext code returned exactly once for the affiliate to give
+	// to their client; only its hash is stored.
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "license": created, "code": code,
+	})
+}
+
+// affiliateLicenseAction acts on OWN created licenses only; admin and
+// other affiliates' licenses are indistinguishable from missing (404).
+func (s *server) affiliateLicenseAction(w http.ResponseWriter, r *http.Request, a *Affiliate, id, action string) {
+	var req extendRequest
+	if r.ContentLength > 0 {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+	}
+	now := s.now()
+	var updated affiliateLicenseOut
+	err := s.store.mutate(func(d *storeData) error {
+		lic := findLicenseByID(d, id)
+		if lic == nil || lic.CreatedByAffiliateID != a.ID {
+			return errNotFound
+		}
+		if action == "extend" {
+			if req.Days < 1 || req.Days > 36500 {
+				return errInvalidRequest
+			}
+			if cur := findAffiliateByID(d, a.ID); cur != nil && cur.MaxDurationDays > 0 {
+				if len(activationsForLicense(d, lic.ID)) == 0 {
+					if lic.DurationDays+req.Days > cur.MaxDurationDays {
+						return errDurationLimit
+					}
+				} else if req.Days > cur.MaxDurationDays {
+					return errDurationLimit
+				}
+			}
+		}
+		if err := applyLicenseActionLocked(d, now, lic, action, req.Days, "affiliate:"+a.ID); err != nil {
+			return err
+		}
+		updated = affiliateLicenseView(d, lic, now)
+		return nil
+	})
+	if writeAffiliateLimitError(w, err) {
+		return
+	}
+	if errors.Is(err, errNotFound) {
+		writeError(w, http.StatusNotFound, "not_found")
+		return
+	}
+	if errors.Is(err, errInvalidRequest) {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal_error")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "license": updated})
 }
 
 // affiliateOverview returns ONLY the affiliate's own scoped data:

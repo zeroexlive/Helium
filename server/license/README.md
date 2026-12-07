@@ -289,9 +289,30 @@ Affiliates sign in at `/affiliate` (separate session cookie, CSRF, rate
 limit; admin and affiliate sessions cannot call each other's APIs) and
 see only their own data: referral code, rate, earned/pending/paid
 totals, referred businesses (name/status/plan/expiry/commission — no
-license codes, no contact details), commission ledger, and payout
-history, in the same Persian design system. They can change their own
-password.
+contact details), commission ledger, and payout history, in the same
+Persian design system. They can change their own password.
+
+Affiliates create licenses for their own clients in the «مجوزهای من»
+tab: plan, duration, activation limit, client/buyer note, and sale
+price (تومان). The generated code is shown **once** (copyable) for the
+affiliate to give to the client; only its hash is stored. The license
+is automatically assigned to the creating affiliate
+(`created_by_affiliate_id` recorded and audited), and client activation
+creates the usual commission (price × rate snapshot; price 0 earns
+zero, warned in the UI). Affiliates list and act on (disable/enable/
+revoke/extend) **only licenses they created** — admin and other
+affiliates' licenses return 404. The admin retains full control and
+sees the creator (مدیر / affiliate name) in the licenses tab, with a
+creator/affiliate filter.
+
+The admin can set per-affiliate license-creation limits (in the
+affiliate form, audited on change): maximum duration days, allowed
+plans (empty = all), minimum sale price floor (تومان), and a monthly
+license-creation cap (UTC calendar month; 0 = unlimited). Limits are
+enforced server-side with Persian errors (`duration_limit`,
+`plan_not_allowed`, `price_below_minimum`, `monthly_cap_reached`); the
+duration cap also bounds affiliate extends. Disabled affiliates
+cannot log in or create licenses.
 
 Attribution and commissions:
 
@@ -314,14 +335,19 @@ Admin API additions:
 
 ```
 GET  /admin/api/affiliates
-POST /admin/api/affiliates {name,username,email,phone,commission_bps,referral_code,active}
+POST /admin/api/affiliates {name,username,email,phone,commission_bps,referral_code,active,
+     max_duration_days,allowed_plans,min_price_minor,monthly_license_cap}
 POST /admin/api/affiliates/{id}/update|reset-password|delete
 GET  /admin/api/commissions?affiliate_id=
 POST /admin/api/commissions/{id}/approve|paid|cancel
 POST /admin/api/businesses/{id}/affiliate {affiliate_id}
 POST /admin/api/licenses {..., affiliate_id, price_minor}
+GET  /admin/api/licenses?creator=admin|affiliate&affiliate_id=
 POST /affiliate/login {username,password}
 GET  /affiliate/api/overview
+GET  /affiliate/api/licenses
+POST /affiliate/api/licenses {plan,duration_days,max_activations,note,price_minor}
+POST /affiliate/api/licenses/{id}/disable|enable|revoke|extend
 POST /affiliate/api/change-password {current_password,new_password}
 ```
 

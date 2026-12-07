@@ -573,8 +573,12 @@ func (s *server) adminBusinessDetail(w http.ResponseWriter, r *http.Request, id 
 
 type licenseOut struct {
 	License
-	ActivationsCount int   `json:"activations_count"`
-	LatestExpiresAt  int64 `json:"latest_expires_at,omitempty"`
+	ActivationsCount int    `json:"activations_count"`
+	LatestExpiresAt  int64  `json:"latest_expires_at,omitempty"`
+	AffiliateName    string `json:"affiliate_name,omitempty"`
+	// CreatorType: "admin" | "affiliate" | "system" (trial).
+	CreatorType string `json:"creator_type"`
+	CreatorName string `json:"creator_name"`
 }
 
 func licenseViews(d *storeData) []licenseOut {
@@ -589,7 +593,25 @@ func licenseViews(d *storeData) []licenseOut {
 				latest = a.ExpiresAt
 			}
 		}
-		out = append(out, licenseOut{License: cp, ActivationsCount: len(acts), LatestExpiresAt: latest})
+		v := licenseOut{License: cp, ActivationsCount: len(acts), LatestExpiresAt: latest}
+		if a := findAffiliateByID(d, l.AffiliateID); a != nil {
+			v.AffiliateName = a.Name
+		}
+		switch {
+		case l.CreatedByAffiliateID != "":
+			v.CreatorType = "affiliate"
+			v.CreatorName = "همکار فروش"
+			if a := findAffiliateByID(d, l.CreatedByAffiliateID); a != nil {
+				v.CreatorName = a.Name
+			}
+		case l.Kind == "trial":
+			v.CreatorType = "system"
+			v.CreatorName = "سامانه"
+		default:
+			v.CreatorType = "admin"
+			v.CreatorName = "مدیر"
+		}
+		out = append(out, v)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt > out[j].CreatedAt })
 	return out
@@ -597,8 +619,24 @@ func licenseViews(d *storeData) []licenseOut {
 
 func (s *server) adminLicenses(w http.ResponseWriter, r *http.Request) {
 	limit, offset := pagination(r)
+	affiliateID := strings.TrimSpace(r.URL.Query().Get("affiliate_id"))
+	creator := strings.TrimSpace(r.URL.Query().Get("creator"))
 	var all []licenseOut
-	s.store.view(func(d *storeData) { all = licenseViews(d) })
+	s.store.view(func(d *storeData) {
+		for _, v := range licenseViews(d) {
+			if affiliateID != "" && v.AffiliateID != affiliateID &&
+				v.CreatedByAffiliateID != affiliateID {
+				continue
+			}
+			if creator != "" && v.CreatorType != creator {
+				continue
+			}
+			all = append(all, v)
+		}
+	})
+	if all == nil {
+		all = []licenseOut{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "total": len(all), "licenses": pageSlice(all, limit, offset),
 	})
@@ -613,35 +651,41 @@ type createLicenseRequest struct {
 	PriceMinor     int64  `json:"price_minor"`
 }
 
-func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
-	var req createLicenseRequest
-	if !decodeJSON(w, r, &req) {
-		return
-	}
+// normalizeCreateLicenseRequest applies the shared admin/affiliate
+// license-creation defaults and bounds. Note is the client/buyer note.
+func normalizeCreateLicenseRequest(req *createLicenseRequest) bool {
 	req.Plan = strings.TrimSpace(req.Plan)
 	if req.Plan == "" {
 		req.Plan = "pro"
 	}
 	if len(req.Plan) > 64 || len(req.Note) > 500 {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
+		return false
 	}
 	if req.DurationDays == 0 {
 		req.DurationDays = 365
 	}
 	if req.DurationDays < 1 || req.DurationDays > 36500 {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
+		return false
 	}
 	if req.MaxActivations == 0 {
 		req.MaxActivations = 1
 	}
 	if req.MaxActivations < 1 || req.MaxActivations > 10000 {
-		writeError(w, http.StatusBadRequest, "invalid_request")
-		return
+		return false
 	}
 	req.AffiliateID = strings.TrimSpace(req.AffiliateID)
 	if req.PriceMinor < 0 || req.PriceMinor > 1_000_000_000_000_000 {
+		return false
+	}
+	return true
+}
+
+func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
+	var req createLicenseRequest
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !normalizeCreateLicenseRequest(&req) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
@@ -697,6 +741,41 @@ type extendRequest struct {
 	Days int `json:"days"`
 }
 
+// applyLicenseActionLocked performs revoke/disable/enable/extend for
+// admin and affiliate actors alike (revoke cancels pending commissions).
+func applyLicenseActionLocked(d *storeData, now int64, lic *License, action string, days int, actor string) error {
+	switch action {
+	case "revoke":
+		lic.Status = "revoked"
+		cancelPendingCommissionsLocked(d, now, lic.ID, actor)
+	case "disable":
+		if lic.Status != "revoked" {
+			lic.Status = "disabled"
+		}
+	case "enable":
+		if lic.Status == "disabled" {
+			lic.Status = "active"
+		}
+	case "extend":
+		if days < 1 || days > 36500 {
+			return errInvalidRequest
+		}
+		acts := activationsForLicense(d, lic.ID)
+		if len(acts) == 0 {
+			lic.DurationDays += days
+		} else {
+			for _, a := range acts {
+				a.ExpiresAt += int64(days) * 86400
+			}
+		}
+	default:
+		return errNotFound
+	}
+	lic.UpdatedAt = now
+	auditLocked(d, now, actor, "license."+action, "license="+lic.ID)
+	return nil
+}
+
 func (s *server) adminLicenseAction(w http.ResponseWriter, r *http.Request, id, action string) {
 	var req extendRequest
 	// Body is optional for revoke/disable/enable.
@@ -712,35 +791,9 @@ func (s *server) adminLicenseAction(w http.ResponseWriter, r *http.Request, id, 
 		if lic == nil {
 			return errNotFound
 		}
-		switch action {
-		case "revoke":
-			lic.Status = "revoked"
-			cancelPendingCommissionsLocked(d, now, lic.ID)
-		case "disable":
-			if lic.Status != "revoked" {
-				lic.Status = "disabled"
-			}
-		case "enable":
-			if lic.Status == "disabled" {
-				lic.Status = "active"
-			}
-		case "extend":
-			if req.Days < 1 || req.Days > 36500 {
-				return errInvalidRequest
-			}
-			acts := activationsForLicense(d, lic.ID)
-			if len(acts) == 0 {
-				lic.DurationDays += req.Days
-			} else {
-				for _, a := range acts {
-					a.ExpiresAt += int64(req.Days) * 86400
-				}
-			}
-		default:
-			return errNotFound
+		if err := applyLicenseActionLocked(d, now, lic, action, req.Days, "admin"); err != nil {
+			return err
 		}
-		lic.UpdatedAt = now
-		auditLocked(d, now, "admin", "license."+action, "license="+lic.ID)
 		updated = *lic
 		updated.CodeHash = ""
 		return nil

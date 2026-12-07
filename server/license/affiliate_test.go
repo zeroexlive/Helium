@@ -344,6 +344,7 @@ func TestAffiliateDashboardPersianOnly(t *testing.T) {
 	for _, want := range []string{
 		`lang="fa"`, `dir="rtl"`, "داشبورد همکار فروش", "نمای کلی",
 		"کسب‌وکارهای من", "کمیسیون‌ها و پرداخت‌ها", "کد معرف شما",
+		"مجوزهای من", "ساخت مجوز برای مشتری", "کمیسیون این مجوز صفر",
 		"نرخ کمیسیون", "تاریخچه پرداخت‌ها", "#16A34A", "#064E3B",
 		"data:image/png;base64,",
 	} {
@@ -368,6 +369,7 @@ func TestAffiliateDashboardPersianOnly(t *testing.T) {
 	raw2, _ := io.ReadAll(resp2.Body)
 	for _, want := range []string{
 		"همکاران فروش", "ثبت همکار فروش", "نرخ کمیسیون", "کد معرف",
+		"محدودیت ساخت مجوز", "سقف ساخت مجوز در ماه", "سازنده",
 		"دفتر کمیسیون‌ها", "در انتظار", "تأییدشده", "پرداخت‌شده",
 	} {
 		if !strings.Contains(string(raw2), want) {
@@ -389,5 +391,252 @@ func TestAffiliateOldStoreLoads(t *testing.T) {
 	}
 	if st.data.Affiliates == nil || st.data.Commissions == nil {
 		t.Fatal("old store must load with empty affiliate collections")
+	}
+}
+
+func TestAffiliateCreatesLicenseForClient(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.login()
+	aff, pw := e.createAffiliate("seller", 1500, "SELLER") // 15%
+	_, cookie, csrf := e.affiliateLogin("seller", pw)
+
+	status, body := e.affiliateAPI("POST", "/affiliate/api/licenses", cookie, csrf,
+		map[string]any{
+			"plan": "pro", "duration_days": 365, "max_activations": 1,
+			"note": "مشتری نمونه", "price_minor": 2_000_000,
+		})
+	if status != 200 {
+		t.Fatalf("affiliate create license: %d %v", status, body)
+	}
+	code, _ := body["code"].(string)
+	lic, _ := body["license"].(map[string]any)
+	if !strings.HasPrefix(code, "HELIUM-") || lic == nil ||
+		lic["status"] != "unused" || lic["note"] != "مشتری نمونه" ||
+		lic["price_minor"] != float64(2_000_000) {
+		t.Fatalf("affiliate license response: %v", body)
+	}
+	licID := lic["id"].(string)
+	// Code is hash-only in the store, never plaintext.
+	raw, err := os.ReadFile(filepath.Join(e.dir, "store.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), code) {
+		t.Fatal("plaintext license code in store")
+	}
+	// Own list shows it as unused.
+	status, list := e.affiliateAPI("GET", "/affiliate/api/licenses", cookie, csrf, nil)
+	if status != 200 || list["total"] != float64(1) ||
+		list["licenses"].([]any)[0].(map[string]any)["status"] != "unused" {
+		t.Fatalf("affiliate license list: %d %v", status, list)
+	}
+	// Client activates the code the affiliate gave them; commission
+	// 15% of 2,000,000 = 300,000 is created for the affiliate.
+	status, resp, _ := e.do("POST", "/api/v1/license/activate",
+		activateBody(code, "dev-client", "fp-client"), nil)
+	if status != 200 {
+		t.Fatalf("client activate affiliate license: %d %v", status, resp)
+	}
+	_, comms := e.admin("GET", "/admin/api/commissions?affiliate_id="+aff["id"].(string), nil)
+	clist := comms["commissions"].([]any)
+	if len(clist) != 1 ||
+		clist[0].(map[string]any)["amount_minor"] != float64(300_000) ||
+		clist[0].(map[string]any)["license_id"] != licID {
+		t.Fatalf("commission from affiliate-created license: %v", comms)
+	}
+	// List now shows active, one activation, commission earned, expiry.
+	_, list = e.affiliateAPI("GET", "/affiliate/api/licenses", cookie, csrf, nil)
+	l0 := list["licenses"].([]any)[0].(map[string]any)
+	if l0["status"] != "active" || l0["activations_count"] != float64(1) ||
+		l0["commission_earned_minor"] != float64(300_000) ||
+		l0["latest_expires_at"] == float64(0) {
+		t.Fatalf("affiliate license after activation: %v", l0)
+	}
+	expiresBefore := l0["latest_expires_at"].(float64)
+	// Admin sees the creator and can filter by creator/affiliate.
+	_, adminList := e.admin("GET", "/admin/api/licenses?creator=affiliate", nil)
+	al := adminList["licenses"].([]any)
+	if len(al) != 1 ||
+		al[0].(map[string]any)["creator_type"] != "affiliate" ||
+		al[0].(map[string]any)["created_by_affiliate_id"] != aff["id"] ||
+		!strings.Contains(al[0].(map[string]any)["creator_name"].(string), "seller") {
+		t.Fatalf("admin creator view: %v", adminList)
+	}
+	_, adminList = e.admin("GET", "/admin/api/licenses?affiliate_id="+aff["id"].(string), nil)
+	if adminList["total"] != float64(1) {
+		t.Fatalf("admin affiliate filter: %v", adminList)
+	}
+	_, adminList = e.admin("GET", "/admin/api/licenses?creator=admin", nil)
+	if adminList["total"] != float64(0) {
+		t.Fatalf("admin creator filter: %v", adminList)
+	}
+	// Own actions: extend, disable, enable, revoke (cancels pending).
+	status, body = e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+licID+"/extend", cookie, csrf,
+		map[string]any{"days": 30})
+	if status != 200 ||
+		body["license"].(map[string]any)["latest_expires_at"].(float64) <= expiresBefore {
+		t.Fatalf("affiliate extend own license: %d %v", status, body)
+	}
+	status, body = e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+licID+"/disable", cookie, csrf, map[string]any{})
+	if status != 200 || body["license"].(map[string]any)["status"] != "disabled" {
+		t.Fatalf("affiliate disable own license: %d %v", status, body)
+	}
+	status, body = e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+licID+"/enable", cookie, csrf, map[string]any{})
+	if status != 200 || body["license"].(map[string]any)["status"] != "active" {
+		t.Fatalf("affiliate enable own license: %d %v", status, body)
+	}
+	status, body = e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+licID+"/revoke", cookie, csrf, map[string]any{})
+	if status != 200 || body["license"].(map[string]any)["status"] != "revoked" {
+		t.Fatalf("affiliate revoke own license: %d %v", status, body)
+	}
+	_, comms = e.admin("GET", "/admin/api/commissions?affiliate_id="+aff["id"].(string), nil)
+	if comms["commissions"].([]any)[0].(map[string]any)["status"] != "cancelled" {
+		t.Fatalf("revoke must cancel pending commission: %v", comms)
+	}
+	// Audit records the affiliate as license creator.
+	_, audit := e.admin("GET", "/admin/api/audit?limit=100", nil)
+	found := false
+	for _, entry := range audit["audit"].([]any) {
+		em := entry.(map[string]any)
+		if em["action"] == "license.create" &&
+			em["actor"] == "affiliate:"+aff["id"].(string) {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("audit missing affiliate license.create: %v", audit)
+	}
+}
+
+func TestAffiliateLicenseLimitsAndIsolation(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.login()
+	status, body := e.admin("POST", "/admin/api/affiliates", map[string]any{
+		"name": "همکار محدود", "username": "limited", "commission_bps": 1000,
+		"referral_code": "LIMITED", "active": true,
+		"max_duration_days": 90, "allowed_plans": []string{"pro"},
+		"min_price_minor": 500_000, "monthly_license_cap": 2,
+	})
+	if status != 200 {
+		t.Fatalf("create limited affiliate: %d %v", status, body)
+	}
+	aff := body["affiliate"].(map[string]any)
+	if aff["max_duration_days"] != float64(90) ||
+		aff["min_price_minor"] != float64(500_000) ||
+		aff["monthly_license_cap"] != float64(2) ||
+		len(aff["allowed_plans"].([]any)) != 1 {
+		t.Fatalf("affiliate limits in response: %v", aff)
+	}
+	pw := body["password_once"].(string)
+	_, cookie, csrf := e.affiliateLogin("limited", pw)
+	create := func(plan string, days int, price int64) (int, map[string]any) {
+		return e.affiliateAPI("POST", "/affiliate/api/licenses", cookie, csrf,
+			map[string]any{"plan": plan, "duration_days": days,
+				"max_activations": 1, "note": "مشتری", "price_minor": price})
+	}
+	if status, body := create("pro", 365, 600_000); status != 400 ||
+		body["error"] != "duration_limit" {
+		t.Fatalf("duration limit: %d %v", status, body)
+	}
+	if status, body := create("basic", 90, 600_000); status != 400 ||
+		body["error"] != "plan_not_allowed" {
+		t.Fatalf("plan limit: %d %v", status, body)
+	}
+	if status, body := create("pro", 90, 100_000); status != 400 ||
+		body["error"] != "price_below_minimum" {
+		t.Fatalf("price floor: %d %v", status, body)
+	}
+	var ownID string
+	for i := 0; i < 2; i++ {
+		status, body := create("pro", 90, 600_000)
+		if status != 200 {
+			t.Fatalf("create within limits %d: %d %v", i, status, body)
+		}
+		ownID = body["license"].(map[string]any)["id"].(string)
+	}
+	if status, body := create("pro", 90, 600_000); status != 400 ||
+		body["error"] != "monthly_cap_reached" {
+		t.Fatalf("monthly cap: %d %v", status, body)
+	}
+	// Extend beyond the duration cap is refused too.
+	if status, body := e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+ownID+"/extend", cookie, csrf,
+		map[string]any{"days": 30}); status != 400 ||
+		body["error"] != "duration_limit" {
+		t.Fatalf("extend duration limit: %d %v", status, body)
+	}
+	// Admin raises the cap (audited); creation works again. An update
+	// omitting limits preserves them.
+	status, _ = e.admin("POST", "/admin/api/affiliates/"+aff["id"].(string)+"/update",
+		map[string]any{"name": "همکار محدود", "commission_bps": 1000,
+			"referral_code": "LIMITED", "active": true,
+			"max_duration_days": 90, "allowed_plans": []string{"pro"},
+			"min_price_minor": 500_000, "monthly_license_cap": 3})
+	if status != 200 {
+		t.Fatalf("raise monthly cap: %d", status)
+	}
+	if status, body := create("pro", 90, 600_000); status != 200 {
+		t.Fatalf("create after cap raise: %d %v", status, body)
+	}
+	status, _ = e.admin("POST", "/admin/api/affiliates/"+aff["id"].(string)+"/update",
+		map[string]any{"name": "همکار محدود", "commission_bps": 1000,
+			"referral_code": "LIMITED", "active": true})
+	if status != 200 {
+		t.Fatalf("update omitting limits: %d", status)
+	}
+	_, affs := e.admin("GET", "/admin/api/affiliates", nil)
+	a0 := affs["affiliates"].([]any)[0].(map[string]any)
+	if a0["monthly_license_cap"] != float64(3) ||
+		a0["max_duration_days"] != float64(90) {
+		t.Fatalf("limits must survive omitted update: %v", a0)
+	}
+	_, audit := e.admin("GET", "/admin/api/audit?limit=100", nil)
+	foundLimits := false
+	for _, entry := range audit["audit"].([]any) {
+		detail, _ := entry.(map[string]any)["detail"].(string)
+		if strings.Contains(detail, "monthly_cap=3") {
+			foundLimits = true
+		}
+	}
+	if !foundLimits {
+		t.Fatal("audit missing limit change")
+	}
+	// Isolation: another affiliate sees none of these and cannot act
+	// on them; admin-created licenses are equally invisible (404).
+	_, pwOther := e.createAffiliate("other", 1000, "OTHER")
+	_, cookieOther, csrfOther := e.affiliateLogin("other", pwOther)
+	status, list := e.affiliateAPI("GET", "/affiliate/api/licenses",
+		cookieOther, csrfOther, nil)
+	if status != 200 || list["total"] != float64(0) {
+		t.Fatalf("other affiliate license list: %d %v", status, list)
+	}
+	if status, _ := e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+ownID+"/disable",
+		cookieOther, csrfOther, map[string]any{}); status != 404 {
+		t.Fatalf("other affiliate action on license: %d", status)
+	}
+	_, adminLicID := e.createLicense("pro", 365, 1)
+	if status, _ := e.affiliateAPI("POST",
+		"/affiliate/api/licenses/"+adminLicID+"/revoke",
+		cookie, csrf, map[string]any{}); status != 404 {
+		t.Fatalf("affiliate action on admin license: %d", status)
+	}
+	_, list = e.affiliateAPI("GET", "/affiliate/api/licenses", cookie, csrf, nil)
+	if list["total"] != float64(3) {
+		t.Fatalf("affiliate list must exclude admin licenses: %v", list)
+	}
+	// Disabled affiliate cannot create (session invalidated too).
+	status, _ = e.admin("POST", "/admin/api/affiliates/"+aff["id"].(string)+"/update",
+		map[string]any{"name": "همکار محدود", "commission_bps": 1000,
+			"referral_code": "LIMITED", "active": false})
+	if status != 200 {
+		t.Fatalf("disable affiliate: %d", status)
+	}
+	if status, _ := create("pro", 90, 600_000); status != 401 {
+		t.Fatalf("disabled affiliate create license: %d", status)
 	}
 }

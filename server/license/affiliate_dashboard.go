@@ -81,6 +81,7 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 .kv{display:grid;grid-template-columns:200px 1fr;gap:8px 16px;font-size:14px}
 .kv dt{color:var(--muted);font-weight:600}.kv dd{margin:0;word-break:break-word}
 .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.actions button{white-space:nowrap}
 .actions input{width:84px}
 /* ورود */
 #login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
@@ -173,6 +174,7 @@ nav button.active .ic{background:rgba(255,255,255,.22);color:#fff}
 .pill.approved{background:#E0F2FE;color:#075985}
 .pill.paid{background:var(--mint);color:var(--dark)}
 .pill.cancelled{background:#E5E7EB;color:#374151}
+.pill.unused{background:#E0F2FE;color:#075985}
 </style>
 </head>
 <body>
@@ -180,7 +182,7 @@ nav button.active .ic{background:rgba(255,255,255,.22);color:#fff}
   <div class="login-card">
     <img src="data:image/png;base64,` + heliumLogoPNGBase64 + `" alt="هلیوم">
     <h1>داشبورد همکار فروش هلیوم</h1>
-    <p class="sub">مشاهده کسب‌وکارهای معرفی‌شده و کمیسیون‌های شما</p>
+    <p class="sub">ساخت مجوز برای مشتریان و مشاهده کمیسیون‌های شما</p>
     <label for="username">نام کاربری</label>
     <input id="username" autocomplete="username" dir="ltr">
     <label for="password">رمز عبور</label>
@@ -199,6 +201,7 @@ nav button.active .ic{background:rgba(255,255,255,.22);color:#fff}
     <nav id="tabs">
       <button data-tab="overview" class="active"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg></span>نمای کلی</button>
       <button data-tab="businesses"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span>کسب‌وکارهای من</button>
+      <button data-tab="licenses"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18M7 15h4"/></svg></span>مجوزهای من</button>
       <button data-tab="commissions"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span>کمیسیون‌ها و پرداخت‌ها</button>
       <button data-tab="settings"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19 12a7 7 0 0 0-.1-1.2l2-1.6-2-3.4-2.4 1a7 7 0 0 0-2-1.2L14 3h-4l-.5 2.6a7 7 0 0 0-2 1.2l-2.4-1-2 3.4 2 1.6A7 7 0 0 0 5 12c0 .4 0 .8.1 1.2l-2 1.6 2 3.4 2.4-1a7 7 0 0 0 2 1.2L10 21h4l.5-2.6a7 7 0 0 0 2-1.2l2.4 1 2-3.4-2-1.6c.1-.4.1-.8.1-1.2z"/></svg></span>تنظیمات حساب</button>
     </nav>
@@ -230,12 +233,13 @@ let DATA = null;
 const TAB_TITLES = {
   "overview": ["داشبورد همکار فروش", "کسب‌وکارهای معرفی‌شده، مجوزها و کمیسیون‌های شما در یک نگاه"],
   "businesses": ["کسب‌وکارهای من", "کسب‌وکارهایی که با کد معرف شما ثبت شده‌اند"],
+  "licenses": ["مجوزهای من", "مجوز بسازید و کد آن را به مشتری یا خریدار خود بدهید"],
   "commissions": ["کمیسیون‌ها و پرداخت‌ها", "دفتر کمیسیون و تاریخچه پرداخت‌های شما"],
   "settings": ["تنظیمات حساب", "تغییر رمز عبور حساب همکار"]
 };
 const STATUS_FA = {
   active: "فعال", trial: "آزمایشی", revoked: "لغوشده", disabled: "غیرفعال",
-  expired: "منقضی‌شده", unknown: "نامشخص", none: "بدون مجوز",
+  expired: "منقضی‌شده", unknown: "نامشخص", none: "بدون مجوز", unused: "استفاده‌نشده",
   pending: "در انتظار", approved: "تأییدشده", paid: "پرداخت‌شده", cancelled: "لغوشده"
 };
 const ERROR_FA = {
@@ -243,6 +247,11 @@ const ERROR_FA = {
   rate_limited: "تلاش‌های زیادی انجام شده است؛ کمی صبر کنید و دوباره تلاش کنید.",
   unauthorized: "نشست شما پایان یافته است؛ دوباره وارد شوید.",
   invalid_request: "درخواست نامعتبر است؛ ورودی‌ها را بررسی کنید.",
+  not_found: "موردی یافت نشد.",
+  duration_limit: "مدت اعتبار از سقف تعیین‌شده برای شما بیشتر است.",
+  plan_not_allowed: "این طرح برای شما مجاز نیست.",
+  price_below_minimum: "قیمت فروش از حداقل تعیین‌شده کمتر است.",
+  monthly_cap_reached: "سقف ساخت مجوز این ماه شما تمام شده است.",
   csrf_failed: "درخواست رد شد؛ صفحه را تازه‌سازی کنید."
 };
 function el(tag, text, cls) {
@@ -470,6 +479,7 @@ async function render() {
     if (!DATA) await loadData();
     if (currentTab === "overview") viewHome(view);
     else if (currentTab === "businesses") viewBiz(view);
+    else if (currentTab === "licenses") await viewLicenses(view);
     else if (currentTab === "commissions") viewComms(view);
     else if (currentTab === "settings") viewSettings(view);
   } catch (e) { showErr(e.message); }
@@ -558,6 +568,146 @@ function viewBiz(view) {
         faMoney(b.commission_earned_minor), fmtTime(b.first_seen)]))));
   }
   view.appendChild(card);
+}
+async function viewLicenses(view) {
+  const a = DATA.affiliate || {};
+  const form = el("div", null, "card");
+  form.appendChild(el("h2", "ساخت مجوز برای مشتری"));
+  form.appendChild(el("p",
+    "کد مجوز فقط یک بار نمایش داده می‌شود؛ آن را کپی کنید و به مشتری یا خریدار خود بدهید. " +
+    "با فعال‌سازی مجوز توسط مشتری، کمیسیون شما از قیمت فروش محاسبه می‌شود.",
+    "muted"));
+  const limits = [];
+  if (a.max_duration_days) limits.push("بیشترین مدت: " + faNum(a.max_duration_days) + " روز");
+  if (a.allowed_plans && a.allowed_plans.length) {
+    limits.push("طرح‌های مجاز: " + a.allowed_plans.join("، "));
+  }
+  if (a.min_price_minor) limits.push("حداقل قیمت: " + faMoney(a.min_price_minor));
+  if (a.monthly_license_cap) {
+    limits.push("سقف ساخت ماهانه: " + faNum(a.monthly_license_cap) + " مجوز");
+  }
+  if (limits.length) {
+    form.appendChild(el("p", "محدودیت‌های تعیین‌شده برای شما: " + limits.join("؛ "), "muted"));
+  }
+  const r = el("div", null, "row");
+  let plan;
+  if (a.allowed_plans && a.allowed_plans.length) {
+    plan = el("select");
+    a.allowed_plans.forEach(p => {
+      const o = el("option", p); o.value = p; plan.appendChild(o);
+    });
+  } else {
+    plan = el("input"); plan.value = "pro"; plan.dir = "ltr";
+  }
+  const days = el("input"); days.type = "number"; days.min = "1";
+  days.value = String(a.max_duration_days && a.max_duration_days < 365
+    ? a.max_duration_days : 365);
+  const max = el("input"); max.type = "number"; max.value = "1"; max.min = "1";
+  const note = el("input"); note.placeholder = "نام مشتری یا خریدار (اختیاری)";
+  const price = el("input"); price.type = "number"; price.min = "0";
+  price.placeholder = "قیمت فروش (تومان)";
+  r.appendChild(field("طرح", plan));
+  r.appendChild(field("مدت اعتبار (روز)", days));
+  r.appendChild(field("بیشترین تعداد فعال‌سازی", max));
+  r.appendChild(field("مشتری / خریدار", note));
+  r.appendChild(field("قیمت فروش (تومان)", price));
+  const btnWrap = el("div", null, "shrink");
+  btnWrap.appendChild(actionBtn("ساخت مجوز", "primary", async () => {
+    const priceVal = parseInt(price.value, 10) || 0;
+    if (priceVal === 0 &&
+        !confirm("قیمت فروش صفر است؛ کمیسیون این مجوز صفر خواهد بود. ادامه می‌دهید؟")) {
+      return;
+    }
+    const data = await api("/affiliate/api/licenses", {method: "POST", body: {
+      plan: plan.value, duration_days: parseInt(days.value, 10) || 365,
+      max_activations: parseInt(max.value, 10) || 1, note: note.value,
+      price_minor: priceVal
+    }});
+    const banner = el("div", null, "banner");
+    banner.appendChild(el("div",
+      "کد مجوز فقط همین یک بار نمایش داده می‌شود؛ همین حالا آن را کپی کنید و به مشتری بدهید:",
+      "muted"));
+    banner.appendChild(el("div", data.code, "code mono"));
+    banner.appendChild(actionBtn("کپی کردن کد", "", async () => {
+      if (navigator.clipboard) await navigator.clipboard.writeText(data.code);
+    }));
+    form.insertBefore(banner, form.children[2]);
+    DATA = null;
+    await refreshAffiliateLicenseTable(view);
+  }));
+  r.appendChild(btnWrap);
+  form.appendChild(r);
+  form.appendChild(el("p",
+    "اگر قیمت فروش را صفر بگذارید، کمیسیون این مجوز صفر خواهد بود.", "muted"));
+  view.appendChild(form);
+  const holder = el("div"); holder.id = "affiliate-license-table";
+  view.appendChild(holder);
+  await refreshAffiliateLicenseTable(view);
+}
+async function refreshAffiliateLicenseTable(view) {
+  const holder = view.querySelector("#affiliate-license-table");
+  if (!holder) return;
+  holder.textContent = "";
+  const data = await api("/affiliate/api/licenses");
+  const card = el("div", null, "card");
+  card.appendChild(el("h2", "مجوزهای ساخته‌شده توسط شما (" + faNum(data.total) + ")"));
+  if (!data.licenses.length) {
+    card.appendChild(el("div",
+      "هنوز مجوزی نساخته‌اید؛ از فرم بالا برای مشتری خود مجوز بسازید.", "empty"));
+  } else {
+    const rows = data.licenses.map(l => {
+      const extendDays = el("input");
+      extendDays.type = "number"; extendDays.value = "365"; extendDays.min = "1";
+      extendDays.title = "تمدید به تعداد روز";
+      const acts = [
+        actionBtn("تمدید", "", async () => {
+          await api("/affiliate/api/licenses/" + l.id + "/extend",
+            {method: "POST", body: {days: parseInt(extendDays.value, 10) || 0}});
+          DATA = null;
+          await refreshAffiliateLicenseTable(view);
+        }),
+        extendDays
+      ];
+      if (l.status === "active" || l.status === "unused" || l.status === "expired") {
+        acts.push(actionBtn("غیرفعال‌سازی", "", async () => {
+          await api("/affiliate/api/licenses/" + l.id + "/disable",
+            {method: "POST", body: {}});
+          DATA = null;
+          await refreshAffiliateLicenseTable(view);
+        }));
+        acts.push(actionBtn("لغو مجوز", "danger", async () => {
+          if (!confirm("مجوز مشتری «" + (l.note || l.id) +
+              "» لغو شود؟ مشتری در مراجعه بعدی دسترسی نوشتن را از دست می‌دهد و کمیسیون در انتظار آن لغو می‌شود.")) return;
+          await api("/affiliate/api/licenses/" + l.id + "/revoke",
+            {method: "POST", body: {}});
+          DATA = null;
+          await refreshAffiliateLicenseTable(view);
+        }));
+      } else if (l.status === "disabled") {
+        acts.push(actionBtn("فعال‌سازی", "", async () => {
+          await api("/affiliate/api/licenses/" + l.id + "/enable",
+            {method: "POST", body: {}});
+          DATA = null;
+          await refreshAffiliateLicenseTable(view);
+        }));
+      }
+      const actsWrap = el("div", null, "actions");
+      acts.forEach(x => actsWrap.appendChild(x));
+      const hint = el("span", l.code_hint ? "…" + l.code_hint : "—", "mono");
+      return row([
+        l.note || "—", l.plan, pill(l.status), hint,
+        faNum(l.activations_count) + " از " + faNum(l.max_activations),
+        faNum(l.duration_days) + " روز",
+        l.price_minor ? faMoney(l.price_minor) : "—",
+        l.latest_expires_at ? fmtTime(l.latest_expires_at) : "هنوز فعال نشده است",
+        faMoney(l.commission_earned_minor), actsWrap
+      ]);
+    });
+    card.appendChild(table(
+      ["مشتری / خریدار", "طرح", "وضعیت", "کد", "فعال‌سازی‌ها", "مدت", "قیمت",
+       "پایان اعتبار", "کمیسیون کسب‌شده", "عملیات"], rows));
+  }
+  holder.appendChild(card);
 }
 function viewComms(view) {
   const card = el("div", null, "card");

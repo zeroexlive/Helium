@@ -124,7 +124,17 @@ commission rate and referral code; the generated username/password is
 shown once for the admin to send manually (no email/SMS sending).
 Affiliates sign in at `/affiliate` and see only their own referred
 businesses, commission ledger, and payouts (Persian dashboard, separate
-session; no license codes or customer contact details).
+session; no customer contact details).
+
+Affiliates create licenses for their own clients in the «مجوزهای من»
+tab (plan/duration/activation limit/client note/sale price); the code
+is shown once for the affiliate to give to the client, hash-only
+stored, automatically assigned to the creating affiliate. They can
+disable/enable/revoke/extend only licenses they created. The admin
+sets optional per-affiliate limits (max duration, allowed plans,
+minimum price, monthly creation cap), enforced server-side, sees the
+license creator in the admin licenses tab with a creator/affiliate
+filter, and retains full control over affiliate-created licenses.
 
 The desktop app has an optional «کد معرف» field in the setup license
 section and in Settings → مجوز و اشتراک, persisted locally in the

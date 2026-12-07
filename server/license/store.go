@@ -77,8 +77,12 @@ type License struct {
 	// for commission computation. Existing licenses have price 0.
 	AffiliateID string `json:"affiliate_id,omitempty"`
 	PriceMinor  int64  `json:"price_minor,omitempty"`
-	CreatedAt   int64  `json:"created_at"`
-	UpdatedAt   int64  `json:"updated_at"`
+	// CreatedByAffiliateID is set when an affiliate created this
+	// license for their own client; empty means admin-created (paid)
+	// or system-created (trial).
+	CreatedByAffiliateID string `json:"created_by_affiliate_id,omitempty"`
+	CreatedAt            int64  `json:"created_at"`
+	UpdatedAt            int64  `json:"updated_at"`
 }
 
 type Activation struct {
@@ -121,6 +125,12 @@ type Affiliate struct {
 	ReferralCode  string `json:"referral_code"`
 	PasswordHash  string `json:"password_hash"`
 	Active        bool   `json:"active"`
+	// Admin-set limits for licenses this affiliate creates for their
+	// own clients. Zero/empty means unlimited/all plans.
+	MaxDurationDays   int      `json:"max_duration_days,omitempty"`
+	AllowedPlans      []string `json:"allowed_plans,omitempty"`
+	MinPriceMinor     int64    `json:"min_price_minor,omitempty"`
+	MonthlyLicenseCap int      `json:"monthly_license_cap,omitempty"`
 	// SessionVersion invalidates affiliate sessions on password
 	// reset/change or disable.
 	SessionVersion int64 `json:"session_version"`

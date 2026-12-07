@@ -66,9 +66,10 @@ main{padding:26px 28px 60px;max-width:1240px;width:100%;margin:0 auto}
 .stat .n{font-size:28px;font-weight:800;color:var(--dark);line-height:1.3}
 .stat .l{color:var(--muted);font-size:12px;font-weight:600}
 .table-wrap{overflow-x:auto}
-table{width:100%;border-collapse:collapse;font-size:13px;min-width:640px}
+table{width:100%;border-collapse:collapse;font-size:13px;min-width:900px}
 th,td{text-align:right;padding:10px 10px;border-bottom:1px solid var(--border);vertical-align:top;word-break:break-word}
 th{color:var(--muted);font-weight:700;background:var(--mint2);white-space:nowrap}
+td:first-child{min-width:96px}
 tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 .row{display:flex;gap:12px;flex-wrap:wrap;align-items:end}.row>*{flex:1;min-width:150px}.row>.shrink{flex:0 0 auto}
 .pill{display:inline-block;padding:1px 10px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap}
@@ -83,6 +84,7 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 .kv{display:grid;grid-template-columns:200px 1fr;gap:8px 16px;font-size:14px}
 .kv dt{color:var(--muted);font-weight:600}.kv dd{margin:0;word-break:break-word}
 .actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.actions button{white-space:nowrap}
 .actions input{width:84px}
 /* ورود */
 #login-wrap{min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px;
@@ -314,7 +316,11 @@ const ERROR_FA = {
   csrf_failed: "درخواست رد شد؛ صفحه را تازه‌سازی کنید.",
   username_taken: "این نام کاربری قبلاً ثبت شده است.",
   referral_code_taken: "این کد معرف قبلاً ثبت شده است.",
-  has_records: "این همکار سابقه کمیسیون یا کسب‌وکار دارد؛ به‌جای حذف، او را غیرفعال کنید."
+  has_records: "این همکار سابقه کمیسیون یا کسب‌وکار دارد؛ به‌جای حذف، او را غیرفعال کنید.",
+  duration_limit: "مدت اعتبار از سقف تعیین‌شده بیشتر است.",
+  plan_not_allowed: "این طرح برای همکار مجاز نیست.",
+  price_below_minimum: "قیمت فروش از حداقل تعیین‌شده کمتر است.",
+  monthly_cap_reached: "سقف ساخت مجوز این ماه تمام شده است."
 };
 
 function el(tag, text, cls) {
@@ -866,9 +872,11 @@ async function viewLics(view) {
   const affSel = el("select");
   const noneOpt = el("option", "بدون همکار"); noneOpt.value = "";
   affSel.appendChild(noneOpt);
+  let affiliateList = [];
   try {
     const affs = await api("/admin/api/affiliates");
-    affs.affiliates.forEach(a => {
+    affiliateList = affs.affiliates || [];
+    affiliateList.forEach(a => {
       const o = el("option", a.name + " (" + a.referral_code + ")");
       o.value = a.id; affSel.appendChild(o);
     });
@@ -898,6 +906,24 @@ async function viewLics(view) {
   r.appendChild(btnWrap);
   form.appendChild(r);
   view.appendChild(form);
+  const filterCard = el("div", null, "card");
+  const filterRow = el("div", null, "row");
+  const filterSel = el("select"); filterSel.id = "license-filter";
+  [["", "همه مجوزها"], ["creator:admin", "فقط ساخته مدیر"],
+   ["creator:affiliate", "ساخته همکاران فروش"]].forEach(pair => {
+    const o = el("option", pair[1]); o.value = pair[0];
+    filterSel.appendChild(o);
+  });
+  affiliateList.forEach(a => {
+    const o = el("option", "همکار: " + a.name);
+    o.value = "aff:" + a.id; filterSel.appendChild(o);
+  });
+  filterSel.addEventListener("change", async () => {
+    try { await refreshLicenseTable(view); } catch (e) { showErr(e.message); }
+  });
+  filterRow.appendChild(field("پالایه بر اساس سازنده / همکار", filterSel));
+  filterCard.appendChild(filterRow);
+  view.appendChild(filterCard);
   const holder = el("div"); holder.id = "license-table";
   view.appendChild(holder);
   await refreshLicenseTable(view);
@@ -907,7 +933,15 @@ async function refreshLicenseTable(view) {
   const holder = view.querySelector("#license-table");
   if (!holder) return;
   holder.textContent = "";
-  const data = await api("/admin/api/licenses?limit=200");
+  let query = "/admin/api/licenses?limit=200";
+  const filterSel = view.querySelector("#license-filter");
+  const fv = filterSel ? filterSel.value : "";
+  if (fv.indexOf("creator:") === 0) {
+    query += "&creator=" + encodeURIComponent(fv.slice(8));
+  } else if (fv.indexOf("aff:") === 0) {
+    query += "&affiliate_id=" + encodeURIComponent(fv.slice(4));
+  }
+  const data = await api(query);
   const card = el("div", null, "card");
   card.appendChild(el("h2", "مجوزها (" + faNum(data.total) + ")"));
   const rows = data.licenses.map(l => {
@@ -939,7 +973,8 @@ async function refreshLicenseTable(view) {
       }));
     }
     return row([
-      monoCell(l.id), l.plan === "trial" ? "آزمایشی" : l.plan, KIND_FA[l.kind] || l.kind, pill(l.status),
+      monoCell(l.id), l.plan === "trial" ? "آزمایشی" : l.plan, KIND_FA[l.kind] || l.kind,
+      l.creator_name || "مدیر", pill(l.status),
       monoCell(l.code_hint ? "…" + l.code_hint : "—"),
       faNum(l.activations_count) + " از " + faNum(l.max_activations),
       faNum(l.duration_days) + " روز",
@@ -949,7 +984,7 @@ async function refreshLicenseTable(view) {
     ]);
   });
   card.appendChild(table(
-    ["شناسه", "طرح", "نوع", "وضعیت", "کد", "فعال‌سازی‌ها", "مدت", "قیمت", "پایان اعتبار", "یادداشت", "عملیات"], rows));
+    ["شناسه", "طرح", "نوع", "سازنده", "وضعیت", "کد", "فعال‌سازی‌ها", "مدت", "قیمت", "پایان اعتبار", "یادداشت", "عملیات"], rows));
   holder.appendChild(card);
 }
 
@@ -973,6 +1008,22 @@ async function viewAffiliates(view) {
   r.appendChild(field("نرخ کمیسیون (درصد)", rate));
   r.appendChild(field("کد معرف", code));
   form.appendChild(r);
+  form.appendChild(el("p",
+    "همکار می‌تواند در داشبورد خود برای مشتریانش مجوز بسازد. محدودیت‌های زیر اختیاری‌اند؛ صفر یا خالی یعنی بدون محدودیت.",
+    "muted"));
+  const r2 = el("div", null, "row");
+  const maxDays = el("input"); maxDays.type = "number"; maxDays.min = "0";
+  maxDays.placeholder = "۰ = نامحدود";
+  const plans = el("input"); plans.placeholder = "خالی = همه طرح‌ها"; plans.dir = "ltr";
+  const minPrice = el("input"); minPrice.type = "number"; minPrice.min = "0";
+  minPrice.placeholder = "۰ = بدون حداقل";
+  const monthlyCap = el("input"); monthlyCap.type = "number"; monthlyCap.min = "0";
+  monthlyCap.placeholder = "۰ = نامحدود";
+  r2.appendChild(field("بیشترین مدت مجوز همکار (روز)", maxDays));
+  r2.appendChild(field("طرح‌های مجاز (با ویرگول)", plans));
+  r2.appendChild(field("حداقل قیمت فروش (تومان)", minPrice));
+  r2.appendChild(field("سقف ساخت مجوز در ماه", monthlyCap));
+  form.appendChild(r2);
   const activeWrap = el("div");
   const active = el("input"); active.type = "checkbox"; active.checked = true;
   active.style.width = "auto";
@@ -987,6 +1038,10 @@ async function viewAffiliates(view) {
     email.value = a.email || ""; phone.value = a.phone || "";
     rate.value = String(a.commission_bps / 100);
     code.value = a.referral_code; active.checked = a.active;
+    maxDays.value = a.max_duration_days || "";
+    plans.value = (a.allowed_plans || []).join(", ");
+    minPrice.value = a.min_price_minor || "";
+    monthlyCap.value = a.monthly_license_cap || "";
     submitBtn.textContent = "ذخیره ویرایش همکار";
     window.scrollTo(0, 0);
   };
@@ -995,7 +1050,11 @@ async function viewAffiliates(view) {
     if (bps === null) { showErr("نرخ کمیسیون باید عددی بین ۰ تا ۱۰۰ درصد باشد."); return; }
     const body = {name: name.value, username: username.value, email: email.value,
       phone: phone.value, commission_bps: bps, referral_code: code.value,
-      active: active.checked};
+      active: active.checked,
+      max_duration_days: parseInt(maxDays.value, 10) || 0,
+      allowed_plans: plans.value.split(",").map(s => s.trim()).filter(s => s),
+      min_price_minor: parseInt(minPrice.value, 10) || 0,
+      monthly_license_cap: parseInt(monthlyCap.value, 10) || 0};
     if (editingId) {
       await api("/admin/api/affiliates/" + editingId + "/update",
         {method: "POST", body});
@@ -1061,7 +1120,11 @@ async function refreshAffiliateTables(view, onEdit) {
         await api("/admin/api/affiliates/" + a.id + "/update", {method: "POST", body: {
           name: a.name, email: a.email || "", phone: a.phone || "",
           commission_bps: a.commission_bps, referral_code: a.referral_code,
-          active: !a.active}});
+          active: !a.active,
+          max_duration_days: a.max_duration_days || 0,
+          allowed_plans: a.allowed_plans || [],
+          min_price_minor: a.min_price_minor || 0,
+          monthly_license_cap: a.monthly_license_cap || 0}});
         await render();
       }));
       acts.push(actionBtn("حذف", "danger", async () => {
@@ -1070,8 +1133,18 @@ async function refreshAffiliateTables(view, onEdit) {
           {method: "POST", body: {}});
         await render();
       }));
+      const limitParts = [];
+      if (a.max_duration_days) limitParts.push("مدت ≤ " + faNum(a.max_duration_days) + " روز");
+      if (a.allowed_plans && a.allowed_plans.length) {
+        limitParts.push("طرح: " + a.allowed_plans.join("، "));
+      }
+      if (a.min_price_minor) limitParts.push("حداقل قیمت " + faMoney(a.min_price_minor));
+      if (a.monthly_license_cap) {
+        limitParts.push("سقف ماهانه " + faNum(a.monthly_license_cap));
+      }
       return row([
         a.name, monoCell(a.username), monoCell(a.referral_code), rateFa(a.commission_bps),
+        limitParts.length ? limitParts.join("؛ ") : "بدون محدودیت",
         a.active ? pill("active") : pill("disabled"),
         faNum(a.totals.businesses), faNum(a.totals.active_licenses),
         faMoney(a.totals.earned_minor),
@@ -1080,7 +1153,7 @@ async function refreshAffiliateTables(view, onEdit) {
       ]);
     });
     card.appendChild(table(
-      ["نام", "نام کاربری", "کد معرف", "نرخ کمیسیون", "وضعیت", "کسب‌وکارها",
+      ["نام", "نام کاربری", "کد معرف", "نرخ کمیسیون", "محدودیت ساخت مجوز", "وضعیت", "کسب‌وکارها",
        "مجوزهای فعال", "کسب‌شده", "در انتظار پرداخت", "پرداخت‌شده", "عملیات"], rows));
   }
   holder.appendChild(card);
