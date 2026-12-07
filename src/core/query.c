@@ -596,7 +596,7 @@ int hl_dashboard_home_data(hl_db *db, int range_mode, hl_dashboard_home *out) {
     memset(out, 0, sizeof *out);
     time_t now = time(NULL);
     struct tm lt;
-    localtime_r(&now, &lt);
+    hl_plat_localtime(&now, &lt);
     char today[16], yesterday[16], today_tmp[32];
     snprintf(today_tmp, sizeof today_tmp, "%04d-%02d-%02d",
              lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);

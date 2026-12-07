@@ -4,6 +4,7 @@
 #ifndef HL_PLATFORM_H
 #define HL_PLATFORM_H
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -114,6 +115,93 @@ static inline void hl_plat_gmtime(const time_t *t, struct tm *out) {
 #else
     gmtime_r(t, out);
 #endif
+}
+
+/* Portable 128-bit multiply-divide for int64 money/quantities.
+ * MSVC has no __int128 (error C4235 in CI run #18: db.c/posting.c),
+ * so the __int128 sites must not be used unconditionally.
+ * hl_plat_mul_div_i64(a, b, d, out) computes trunc(a*b/d); the _round
+ * variant rounds half away from zero, as hl_mul_qty_price needs.
+ * Returns 0 on success, 1 on divisor 0 or a result outside int64.
+ * On GCC/Clang this uses unsigned __int128; elsewhere it uses a
+ * 32-bit-limb product plus bit-by-bit 128/64 division, so the result
+ * is bit-identical on every compiler. */
+static inline int hl_plat_mul_div_mag(uint64_t a, uint64_t b, uint64_t d,
+                                      uint64_t *q, uint64_t *r) {
+#if defined(__SIZEOF_INT128__)
+    unsigned __int128 prod = (unsigned __int128)a * b;
+    unsigned __int128 qq = prod / d;
+    if (qq > (unsigned __int128)UINT64_MAX) return 1;
+    *q = (uint64_t)qq;
+    *r = (uint64_t)(prod % d);
+    return 0;
+#else
+    uint32_t al[2] = {(uint32_t)a, (uint32_t)(a >> 32)};
+    uint32_t bl[2] = {(uint32_t)b, (uint32_t)(b >> 32)};
+    uint32_t p[4] = {0, 0, 0, 0};
+    for (int i = 0; i < 2; i++) {
+        uint64_t carry = 0;
+        for (int j = 0; j < 2; j++) {
+            uint64_t cur =
+                (uint64_t)p[i + j] + (uint64_t)al[i] * bl[j] + carry;
+            p[i + j] = (uint32_t)cur;
+            carry = cur >> 32;
+        }
+        int k = i + 2;
+        while (carry) {
+            uint64_t cur = (uint64_t)p[k] + carry;
+            p[k] = (uint32_t)cur;
+            carry = cur >> 32;
+            k++;
+        }
+    }
+    uint32_t qq[4] = {0, 0, 0, 0};
+    uint64_t rem = 0;
+    for (int bit = 127; bit >= 0; bit--) {
+        rem = (rem << 1) |
+              (uint64_t)((p[bit / 32] >> (bit % 32)) & 1u);
+        if (rem >= d) {
+            rem -= d;
+            qq[bit / 32] |= (uint32_t)1u << (bit % 32);
+        }
+    }
+    if (qq[2] || qq[3]) return 1;
+    *q = ((uint64_t)qq[1] << 32) | qq[0];
+    *r = rem;
+    return 0;
+#endif
+}
+
+static inline int hl_plat_mul_div_i64_round(int64_t a, int64_t b, int64_t d,
+                                            int64_t *out, int round) {
+    if (d == 0 || !out) return 1;
+    if (a == 0 || b == 0) {
+        *out = 0;
+        return 0;
+    }
+    int neg = (a < 0) ^ (b < 0) ^ (d < 0);
+    uint64_t ua = a == INT64_MIN ? (uint64_t)INT64_MAX + 1
+                                 : (uint64_t)(a < 0 ? -a : a);
+    uint64_t ub = b == INT64_MIN ? (uint64_t)INT64_MAX + 1
+                                 : (uint64_t)(b < 0 ? -b : b);
+    uint64_t ud = d == INT64_MIN ? (uint64_t)INT64_MAX + 1
+                                 : (uint64_t)(d < 0 ? -d : d);
+    uint64_t q = 0, r = 0;
+    if (hl_plat_mul_div_mag(ua, ub, ud, &q, &r)) return 1;
+    if (round && r >= ud - r) {
+        if (q == UINT64_MAX) return 1;
+        q++;
+    }
+    uint64_t limit = neg ? (uint64_t)INT64_MAX + 1 : (uint64_t)INT64_MAX;
+    if (q > limit) return 1;
+    if (neg && q == (uint64_t)INT64_MAX + 1) *out = INT64_MIN;
+    else *out = neg ? -(int64_t)q : (int64_t)q;
+    return 0;
+}
+
+static inline int hl_plat_mul_div_i64(int64_t a, int64_t b, int64_t d,
+                                      int64_t *out) {
+    return hl_plat_mul_div_i64_round(a, b, d, out, 0);
 }
 
 static inline int hl_plat_chmod_private(const char *path) {

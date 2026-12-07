@@ -1528,7 +1528,11 @@ static int dashboard_home(void) {
     char today[16];
     time_t now = time(NULL);
     struct tm lt;
+#if defined(_WIN32)
+    localtime_s(&lt, &now);
+#else
     localtime_r(&now, &lt);
+#endif
     snprintf(today, sizeof today, "%04d-%02d-%02d", lt.tm_year + 1900,
              lt.tm_mon + 1, lt.tm_mday);
     CHECK(hl_opening_stock(db, product, wh, 100000, 60000, today, &doc) == HL_OK);

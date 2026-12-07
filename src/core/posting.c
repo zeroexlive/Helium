@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "platform.h"
 
 int hl_check_open_period(hl_db *db, const char *date) {
     if (!date) return hl_fail(db, HL_ERR_VALIDATION, "date required");
@@ -151,13 +152,8 @@ int hl_stock_out(hl_db *db, int64_t product_id, int64_t wh, hl_qty qty, hl_money
     if (qty > q) return hl_fail(db, HL_ERR_NEGATIVE_STOCK, "insufficient stock");
     hl_money out;
     if (qty == q) out = v; /* residual rounding: emptying takes all value */
-    else {
-#if defined(__SIZEOF_INT128__)
-        out = (hl_money)((__int128)v * qty / q);
-#else
-        out = v / q * qty;
-#endif
-    }
+    else if (hl_plat_mul_div_i64(v, qty, q, &out))
+        return hl_fail(db, HL_ERR_OVERFLOW, "cost overflow");
     *value_out = out;
     return balance_set(db, product_id, wh, q - qty, v - out);
 }
@@ -353,7 +349,11 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
                 hl_money orig_cost; hl_qty orig_qty;
                 rc = return_original(db, inv, ln, &orig_lines[i], &orig_cost, &orig_qty);
                 if (rc) return rc;
-                line_costs[i] = orig_qty ? (hl_money)((__int128)orig_cost * ln->qty_milli / orig_qty) : 0;
+                if (orig_qty) {
+                    if (hl_plat_mul_div_i64(orig_cost, ln->qty_milli,
+                                            orig_qty, &line_costs[i]))
+                        return hl_fail(db, HL_ERR_OVERFLOW, "cost overflow");
+                } else line_costs[i] = 0;
                 rc = hl_stock_in(db, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i]);
                 if (!rc) rc = hl_stock_move(db, doc_id, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i], inv->date, "return_sale");
             } else if (inv->kind == HL_DOC_RETURN_PURCHASE) {
