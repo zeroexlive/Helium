@@ -349,6 +349,10 @@ if(NOT HELIUM_CORE_ONLY)
   endif()
   add_executable(helium src/ui/main.c src/ui/camera.c)
   target_link_libraries(helium PRIVATE helium-core cui::cui)
+  if(WIN32)
+    # Media Foundation camera capture for barcode scanning.
+    target_link_libraries(helium PRIVATE mf mfplat mfreadwrite mfuuid ole32)
+  endif()
   target_compile_definitions(helium PRIVATE
     HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     HELIUM_INSTALL_DATA_DIR="${CMAKE_INSTALL_FULL_DATADIR}/helium"

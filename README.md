@@ -39,8 +39,10 @@ decodes locally with ZXing-C++ when found at build time
 Windows vcpkg manifest includes `zxing-cpp`; set
 `HELIUM_REQUIRE_BARCODE=ON` to fail configure without it). Without
 ZXing the scan dialog shows an honest unavailable state and manual /
-USB keyboard-wedge entry still works. Live camera capture is Linux
-V4L2 only; on Windows use the PNG/JPEG image-file or manual fallback. SQLite is taken from the system package
+USB keyboard-wedge entry still works. Live camera capture works on
+Linux (V4L2) and Windows (Media Foundation, RGB32/NV12/YUY2; allow
+desktop apps camera access in Windows Settings > Privacy & security
+> Camera). SQLite is taken from the system package
 when available; otherwise a pinned SQLite 3.46.1 amalgamation is downloaded
 from sqlite.org and hash-verified. CUI is fetched at a pinned commit, or use
 a local checkout with `-DHELIUM_CUI_DIR=/path/to/CUI`.

@@ -1,5 +1,18 @@
 # Changelog
 ## Unreleased
+- Windows camera support for barcode scanning: the scan dialog now
+  captures live video on Windows via Media Foundation
+  (IMFSourceReader worker thread, device enumeration with friendly
+  names in the selector, RGB32/NV12/YUY2 conversion to the same
+  preview/decode path, Persian errors for no device, privacy-denied
+  with Settings hint, device busy/preempted and unsupported format;
+  clean stop via Flush + bounded join). Linux V4L2 path unchanged.
+  Frame conversion (stride/bottom-up RGB32, NV12, YUY2) is unit
+  tested in `tests/test_scan.cpp`; the Windows translation unit
+  cross-compiles and links with zig x86_64-windows-gnu against
+  mf/mfplat/mfreadwrite/mfuuid/ole32. No real Windows camera or
+  MSVC/hosted CI run yet, so live Windows capture is unverified on
+  hardware.
 - Camera QR/barcode invoice item adding: «اسکن بارکد» in the sale,
   purchase, return, quotation and draft editors opens a scan dialog
   with live Linux V4L2 camera preview (worker thread, YUYV/MJPEG/
@@ -14,9 +27,8 @@
   assigning the barcode to an existing product via the picker.
   PNG/JPEG image-file decoding («افزودن از تصویر»), manual entry and
   USB keyboard-wedge scanners work without a camera; without ZXing
-  the dialog shows an honest Persian unavailable state. Windows
-  camera capture is not implemented (honest stub; image/manual
-  fallback). Product barcode is stored (migration v8, unique among
+  the dialog shows an honest Persian unavailable state. (Windows
+  live camera capture was added later; see above.) Product barcode is stored (migration v8, unique among
   active products, empty allowed), editable in the product form
   («بارکد»), shown in the product list, and looked up by exact
   barcode with SKU fallback (Persian/Arabic digits normalized).

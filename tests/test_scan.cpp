@@ -4,6 +4,7 @@
  * EAN-13 and Code128 images. Generic test fixtures only. */
 #include "helium.h"
 #include "../src/ui/invoice_lines.h"
+#include "../src/ui/camera_convert.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,7 +54,64 @@ static int roundtrip(ZXing::BarcodeFormat format, const char *contents,
 }
 #endif
 
+/* Windows camera frame conversion (shared header): RGB32 BGRA with
+ * padded/negative stride, NV12 and YUY2 BT.601 limited range, and
+ * invalid-input rejection. Runs on every platform. */
+static int camera_convert_tests() {
+    unsigned char *rgba = nullptr, *gray = nullptr;
+    /* RGB32 2x2, stride 12 (4 bytes padding), bottom-up (negative):
+     * memory row 0 is the image bottom row. */
+    unsigned char rgb32[] = {
+        30, 20, 10, 0,   60, 50, 40, 0,   99, 99, 99, 99, /* bottom */
+        3, 2, 1, 0,      6, 5, 4, 0,      99, 99, 99, 99  /* top */
+    };
+    CHECK(hl_cam_convert(HL_CAM_FMT_RGB32, rgb32, sizeof rgb32,
+                         2, 2, -12, &rgba, &gray));
+    CHECK(rgba[0] == 1 && rgba[1] == 2 && rgba[2] == 3 && rgba[3] == 255);
+    CHECK(rgba[4] == 4 && rgba[5] == 5 && rgba[6] == 6);
+    CHECK(rgba[8] == 10 && rgba[9] == 20 && rgba[10] == 30);
+    CHECK(rgba[12] == 40 && rgba[13] == 50 && rgba[14] == 60);
+    CHECK(gray[0] == (1 * 299 + 2 * 587 + 3 * 114) / 1000);
+    std::free(rgba); std::free(gray); rgba = gray = nullptr;
+    /* NV12 4x2, stride 6 (padding). Chroma shared per 2x2 block:
+     * cols 0-1 neutral (black over white), cols 2-3 red. */
+    unsigned char nv12b[] = {
+        16, 16, 81, 81, 0, 0,
+        235, 235, 81, 81, 0, 0,
+        128, 128, 90, 240, 0, 0
+    };
+    CHECK(hl_cam_convert(HL_CAM_FMT_NV12, nv12b, sizeof nv12b,
+                         4, 2, 6, &rgba, &gray));
+    CHECK(rgba[0] == 0 && rgba[1] == 0 && rgba[2] == 0 && gray[0] == 0);
+    CHECK(rgba[16] == 254 && rgba[17] == 254 && rgba[18] == 254);
+    CHECK(gray[4] == 254); /* (235-16)*1164/1000 */
+    /* Red block: Y=81,U=90,V=240 -> approx (253,0,0), gray 75. */
+    CHECK(rgba[8] == 253 && rgba[9] == 0 && rgba[10] == 0);
+    CHECK(gray[2] == 75);
+    std::free(rgba); std::free(gray); rgba = gray = nullptr;
+    /* YUY2 2x1 tightly packed, neutral chroma: Y 16 -> 0, 235 -> 255. */
+    unsigned char yuy2[] = {16, 128, 235, 128};
+    CHECK(hl_cam_convert(HL_CAM_FMT_YUY2, yuy2, sizeof yuy2,
+                         2, 1, 0, &rgba, &gray) == 0); /* height < 2 */
+    unsigned char yuy2b[] = {16, 128, 235, 128, 128, 128, 128, 128};
+    CHECK(hl_cam_convert(HL_CAM_FMT_YUY2, yuy2b, sizeof yuy2b,
+                         2, 2, 0, &rgba, &gray));
+    CHECK(gray[0] == 0 && gray[1] == 254 && gray[2] == 130);
+    CHECK(rgba[8] == 130 && rgba[9] == 130 && rgba[10] == 130);
+    std::free(rgba); std::free(gray); rgba = gray = nullptr;
+    /* Invalid: truncated buffer, bad stride, null data. */
+    CHECK(!hl_cam_convert(HL_CAM_FMT_NV12, nv12b, 10, 4, 2, 6,
+                          &rgba, &gray));
+    CHECK(!hl_cam_convert(HL_CAM_FMT_RGB32, rgb32, sizeof rgb32,
+                          2, 2, 4, &rgba, &gray));
+    CHECK(!hl_cam_convert(HL_CAM_FMT_YUY2, nullptr, 0, 2, 2, 0,
+                          &rgba, &gray));
+    CHECK(rgba == nullptr && gray == nullptr);
+    return 0;
+}
+
 int main() {
+    if (camera_convert_tests()) return 1;
     char err[256] = "";
     db = hl_open(":memory:", err, sizeof err);
     CHECK(db != nullptr);

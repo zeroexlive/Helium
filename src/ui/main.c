@@ -93,6 +93,7 @@ typedef struct {
         HlCamera *cam;
         char device[64];
         char devices[8][64];
+        char device_labels[8][64];
         int ndevices, device_idx;
         char manual[128];
         char status[320];
@@ -3651,7 +3652,8 @@ static void field_box(cui_ctx *ui, const char *label, const char *id, char *buf,
     }
 }
 /* --- barcode/QR scanning (invoice editor) -------------------------
- * Camera (Linux V4L2) or image file decoded locally with ZXing-C++
+ * Camera (Linux V4L2 / Windows Media Foundation) or image file
+ * decoded locally with ZXing-C++
  * when built in; manual/USB-scanner entry always works. Each scan
  * adds one unit, merging into the existing line (price and per-item
  * discount of that line are kept). */
@@ -3757,7 +3759,8 @@ static void scan_open(void) {
     A.scan.added_count = 0;
     A.scan.have_frame = 0;
     A.scan.frame_seq = 0;
-    A.scan.ndevices = hl_camera_list(A.scan.devices, 8);
+    A.scan.ndevices = hl_camera_list(A.scan.devices,
+                                     A.scan.device_labels, 8);
     if (A.scan.device_idx >= A.scan.ndevices) A.scan.device_idx = 0;
     if (!hl_barcode_decoder_available()) {
         snprintf(A.scan.status, sizeof A.scan.status,
@@ -3944,7 +3947,7 @@ static void scan_view(cui_ctx *ui) {
                     char scope[64];
                     snprintf(scope, sizeof scope, "scan-dev-%d", i);
                     cui_push_id(ui, scope);
-                    if (cui_button(ui, A.scan.devices[i],
+                    if (cui_button(ui, A.scan.device_labels[i],
                                    .variant = i == A.scan.device_idx
                                                   ? CUI_BUTTON_PRIMARY
                                                   : CUI_BUTTON_GHOST,
