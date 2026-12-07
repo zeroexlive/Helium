@@ -1,1 +1,17 @@
-{"$schema":"https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json","builtin-baseline":"9eec002df1cd109f8f104cd966a763daf9751489","dependencies":["openssl","libsodium","sqlite3","pango","cairo","fontconfig","pkgconf"],"description":"Helium offline accounting desktop (Windows dependency manifest; Linux uses system packages)","name":"helium","version-string":"0.1.0"}
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "builtin-baseline": "9eec002df1cd109f8f104cd966a763daf9751489",
+  "dependencies": [
+    "openssl",
+    "libsodium",
+    "sqlite3",
+    "pango",
+    "cairo",
+    "fontconfig",
+    "pkgconf",
+    "zxing-cpp"
+  ],
+  "description": "Helium offline accounting desktop (Windows dependency manifest; Linux uses system packages)",
+  "name": "helium",
+  "version-string": "0.1.0"
+}

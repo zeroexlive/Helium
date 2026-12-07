@@ -119,6 +119,99 @@ int hl_find_contact_by_code(hl_db *db, const char *code, int64_t *out) {
 int hl_find_product_by_sku(hl_db *db, const char *sku, int64_t *out) {
     return find_by_text(db, "SELECT id FROM products WHERE sku=?1", sku, out);
 }
+/* Trim ASCII whitespace and Persian/Arabic digits to Latin so a code
+ * typed/scanned with Persian digits still matches the stored barcode. */
+static void barcode_normalize(const char *in, char *out, size_t cap) {
+    size_t o = 0;
+    const unsigned char *p = (const unsigned char *)(in ? in : "");
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    size_t len = strlen((const char *)p);
+    while (len && (p[len-1] == ' ' || p[len-1] == '\t' ||
+                   p[len-1] == '\r' || p[len-1] == '\n')) len--;
+    for (size_t i = 0; i < len && o + 1 < cap;) {
+        unsigned cp; int n;
+        if (p[i] < 0x80) { cp = p[i]; n = 1; }
+        else if ((p[i] & 0xE0) == 0xC0) { cp = p[i] & 0x1F; n = 2; }
+        else if ((p[i] & 0xF0) == 0xE0) { cp = p[i] & 0x0F; n = 3; }
+        else { cp = p[i] & 0x07; n = 4; }
+        for (int k = 1; k < n && i + (size_t)k < len; k++)
+            cp = (cp << 6) | (p[i + k] & 0x3F);
+        if (cp >= 0x06F0 && cp <= 0x06F9) out[o++] = (char)('0' + cp - 0x06F0);
+        else if (cp >= 0x0660 && cp <= 0x0669) out[o++] = (char)('0' + cp - 0x0660);
+        else {
+            for (int k = 0; k < n && i + (size_t)k < len && o + 1 < cap; k++)
+                out[o++] = (char)p[i + k];
+        }
+        i += (size_t)n;
+    }
+    out[o] = 0;
+}
+static int product_info_query(hl_db *db, const char *sql, const char *code,
+                              hl_product_info *out) {
+    sqlite3_stmt *st = hl_prep(db, sql);
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, code, -1, SQLITE_TRANSIENT);
+    int rc = HL_ERR_NOT_FOUND;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        memset(out, 0, sizeof *out);
+        out->id = sqlite3_column_int64(st, 0);
+        copy_text(out->name, sizeof out->name, st, 1);
+        copy_text(out->sku, sizeof out->sku, st, 2);
+        copy_text(out->barcode, sizeof out->barcode, st, 3);
+        out->sale_price = sqlite3_column_int64(st, 4);
+        out->purchase_price = sqlite3_column_int64(st, 5);
+        out->stock_milli = sqlite3_column_int64(st, 6);
+        rc = HL_OK;
+    }
+    sqlite3_finalize(st);
+    return rc;
+}
+#define HL_PRODUCT_INFO_COLS \
+    "SELECT p.id,p.name,p.sku,p.barcode,p.sale_price,p.purchase_price," \
+    "COALESCE((SELECT SUM(qty_milli) FROM stock_balances " \
+    "WHERE product_id=p.id),0) FROM products p "
+int hl_product_by_barcode(hl_db *db, const char *code, hl_product_info *out) {
+    if (!out) return hl_fail(db, HL_ERR_VALIDATION, "product out required");
+    char norm[128];
+    barcode_normalize(code, norm, sizeof norm);
+    if (!norm[0]) return hl_fail(db, HL_ERR_VALIDATION, "barcode required");
+    int rc = product_info_query(db,
+        HL_PRODUCT_INFO_COLS "WHERE p.active=1 AND p.barcode=?1", norm, out);
+    if (rc == HL_ERR_NOT_FOUND)
+        rc = product_info_query(db,
+            HL_PRODUCT_INFO_COLS "WHERE p.active=1 AND p.sku=?1", norm, out);
+    if (rc != HL_OK) hl_fail(db, rc, "barcode not found");
+    return rc;
+}
+int hl_set_product_barcode(hl_db *db, int64_t product_id,
+                           const char *barcode) {
+    char norm[128];
+    barcode_normalize(barcode, norm, sizeof norm);
+    if (strlen(norm) >= 64)
+        return hl_fail(db, HL_ERR_VALIDATION, "barcode too long");
+    if (norm[0]) {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT id FROM products WHERE active=1 AND barcode=?1 AND id<>?2");
+        if (!st) return HL_ERR;
+        sqlite3_bind_text(st, 1, norm, -1, SQLITE_TRANSIENT);
+        sqlite3_bind_int64(st, 2, product_id);
+        int dup = sqlite3_step(st) == SQLITE_ROW;
+        sqlite3_finalize(st);
+        if (dup)
+            return hl_fail(db, HL_ERR_VALIDATION,
+                           "barcode already assigned to another product");
+    }
+    sqlite3_stmt *st = hl_prep(db,
+        "UPDATE products SET barcode=?1 WHERE id=?2");
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, norm, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 2, product_id);
+    int rc = hl_step_done(db, st);
+    if (rc == HL_OK && sqlite3_changes(db->sq) == 0)
+        return hl_fail(db, HL_ERR_NOT_FOUND, "product not found");
+    if (rc == HL_OK) hl_audit(db, "ثبت بارکد کالا", 0, norm);
+    return rc;
+}
 int hl_find_document_by_number(hl_db *db, const char *number, int64_t *out, int *kind) {
     sqlite3_stmt *st = hl_prep(db,
         "SELECT id,kind FROM documents WHERE number=?1 ORDER BY id DESC LIMIT 1");

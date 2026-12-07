@@ -119,8 +119,10 @@ static inline int hl_col_priority(const char *route, int col) {
         {"returns",   {0, 4, 1, 2, 5, 3}},
         /* کد، نام شخص، شماره تماس، نوع، مانده حساب، وضعیت */
         {"contacts",  {3, 0, 5, 4, 1, 2}},
-        /* کد کالا، نام کالا، واحد، موجودی، قیمت فروش، وضعیت */
-        {"products",  {3, 0, 5, 1, 2, 4}},
+        /* کد کالا، بارکد، نام کالا، واحد، موجودی، قیمت فروش، وضعیت
+         * (7 columns: rank array holds the first 6; col 6 handled
+         * below) */
+        {"products",  {3, 4, 0, 6, 1, 2}},
         /* کالا، انبار، موجودی، حداقل، بهای واحد، ارزش موجودی */
         {"inventory", {0, 4, 1, 5, 3, 2}},
         /* کد، نام انبار، نوع، تعداد اقلام، وضعیت */
@@ -155,6 +157,7 @@ static inline int hl_col_priority(const char *route, int col) {
         {"report-ledger", {3, 0, 1, 2, 4, 5}},
     };
     if (col < 0) return 99;
+    if (route && !strcmp(route, "products") && col == 6) return 5;
     if (col > 5) return col;
     if (route) {
         for (size_t i = 0; i < sizeof P / sizeof P[0]; i++)

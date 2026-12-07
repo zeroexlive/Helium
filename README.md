@@ -30,8 +30,17 @@ default endpoint is `http://127.0.0.1:8090`.
 
 ## Build
 
-Requirements: CMake ≥ 3.21, a C11 compiler, and (for the GUI on Linux) X11
-development libraries used by CUI. SQLite is taken from the system package
+Requirements: CMake ≥ 3.21, a C11 compiler (plus a C++ compiler for
+the optional ZXing-C++ barcode decoder wrapper and its test), and
+(for the GUI on Linux) X11 development libraries used by CUI.
+Barcode/QR invoice scanning («اسکن بارکد» in the invoice editors)
+decodes locally with ZXing-C++ when found at build time
+(`HELIUM_BARCODE`, default on; Debian/Ubuntu: `libzxing-dev`;
+Windows vcpkg manifest includes `zxing-cpp`; set
+`HELIUM_REQUIRE_BARCODE=ON` to fail configure without it). Without
+ZXing the scan dialog shows an honest unavailable state and manual /
+USB keyboard-wedge entry still works. Live camera capture is Linux
+V4L2 only; on Windows use the PNG/JPEG image-file or manual fallback. SQLite is taken from the system package
 when available; otherwise a pinned SQLite 3.46.1 amalgamation is downloaded
 from sqlite.org and hash-verified. CUI is fetched at a pinned commit, or use
 a local checkout with `-DHELIUM_CUI_DIR=/path/to/CUI`.

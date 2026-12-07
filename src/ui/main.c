@@ -10,6 +10,7 @@
 #include "action_dispatch.h"
 #include "zoom.h"
 #include "responsive.h"
+#include "camera.h"
 #include <assert.h>
 #include <cui/cui.h>
 #include <cui/cui_app.h>
@@ -86,6 +87,34 @@ typedef struct {
     int picker_kind; /* 0 none 1 contact 2 product 3 warehouse 4 cash 5 assignee */
     int picker_target; /* form field index or invoice line or -1 invoice */
     char picker_search[128];
+    /* barcode/QR scan dialog (invoice editor) */
+    struct {
+        int open;
+        HlCamera *cam;
+        char device[64];
+        char devices[8][64];
+        int ndevices, device_idx;
+        char manual[128];
+        char status[320];
+        char last_code[128], last_format[32], last_product[160];
+        char unknown_code[128];
+        char last_seen_code[128];
+        double last_seen_at; /* monotonic seconds, debounce */
+        double last_decode_at;
+        uint64_t frame_seq;
+        unsigned char *rgba, *gray;
+        size_t rgba_cap, gray_cap;
+        int frame_w, frame_h, have_frame;
+        cui_texture tex;
+        int tex_w, tex_h;
+        int added_count;
+        char preset_image[1024]; /* dev/screenshot preset */
+        char preset_code[128];
+        int preset_done;
+        char return_route[48]; /* invoice editor to resume after
+                                  creating a product for a scan */
+        char return_code[128];
+    } scan;
     int sort_col, sort_desc, status_idx;
     char table_status[64];
     int confirm_void, confirm_delete;
@@ -190,6 +219,7 @@ static int attachment_add_from_path(int64_t document_id,
                                     int64_t payment_document_id,
                                     const char *path, const char *caption);
 static void license_view(cui_ctx *ui);
+static int scan_add_code(const char *code, const char *format);
 
 static const HlRoute *route_by_id(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
@@ -969,8 +999,8 @@ static void export_report_pdf_ui(const HlRoute *route) {
         if (!cui_app_file_dialog(NULL, &opts, path, sizeof path))
             return; /* user cancelled */
     }
-    const char *headers[6];
-    for (int c = 0; c < 6; c++) headers[c] = route->cols[c];
+    const char *headers[8];
+    for (int c = 0; c < 8; c++) headers[c] = route->cols[c];
     if (hl_export_report_pdf(A.db, route->id, route->title, headers,
                              route->ncols, A.report_from_iso,
                              A.report_to_iso, path) == HL_OK) {
@@ -2332,7 +2362,7 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 for (int i = 0; i < nf; i++)
                     for (int c = 0; c < cols; c++)
                         out.cells[i * cols + c] = t.cells[filtered[i] * t.cols + c];
-                const char *headers[6];
+                const char *headers[8];
                 for (int c = 0; c < cols; c++) headers[c] = route->cols[c];
                 if (hl_export_table_csv(&out, headers, cols, path) == HL_OK) {
                     char msg[240];
@@ -2663,6 +2693,10 @@ static void set_status_err(void) {
         {"record not found", "رکورد یافت نشد."},
         {"contact not found", "شخص یافت نشد."},
         {"product not found", "کالا یافت نشد."},
+        {"barcode already assigned to another product",
+         "این بارکد قبلاً برای کالای دیگری ثبت شده است."},
+        {"barcode too long", "بارکد بیش از حد طولانی است."},
+        {"barcode not found", "کالایی با این بارکد یافت نشد."},
         {"account not found", "حساب یافت نشد."},
         {"cheque not found", "چک یافت نشد."},
         {"cheque not open", "این چک باز نیست."},
@@ -2873,14 +2907,37 @@ static void form_save(const char *route) {
         hl_money buy = 0, sell = 0, low = 0;
         hl_parse_money(A.form[6], &buy); hl_parse_money(A.form[7], &sell);
         hl_parse_money(A.form[8], &low);
-        if (A.sel_product_id > 0) {
-            rc = hl_update_product(A.db, A.sel_product_id, A.form[0], A.form[4],
+        int64_t product_id = A.sel_product_id;
+        if (product_id > 0) {
+            rc = hl_update_product(A.db, product_id, A.form[0], A.form[4],
                                    buy, sell, low * 1000);
-            A.sel_product_id = 0;
-        } else
+        } else {
             rc = hl_create_product(A.db, A.form[1], A.form[0], A.form[4],
                                    strstr(A.form[3], "خدمت") != NULL, buy, sell, low * 1000, &id);
-        if (!rc) { set_status_ok("کالا ذخیره شد."); go("products"); }
+            product_id = id;
+        }
+        if (!rc && product_id > 0)
+            rc = hl_set_product_barcode(A.db, product_id, A.form[2]);
+        if (rc && product_id > 0)
+            A.sel_product_id = product_id; /* retry updates, not duplicates */
+        if (!rc) {
+            A.sel_product_id = 0;
+            set_status_ok("کالا ذخیره شد.");
+            if (A.scan.return_route[0] &&
+                !strcmp(A.scan.return_code, A.form[2])) {
+                char route[48], code[128];
+                snprintf(route, sizeof route, "%s", A.scan.return_route);
+                snprintf(code, sizeof code, "%s", A.scan.return_code);
+                A.scan.return_route[0] = 0;
+                A.scan.return_code[0] = 0;
+                go(route);
+                scan_add_code(code, "");
+            } else {
+                A.scan.return_route[0] = 0;
+                A.scan.return_code[0] = 0;
+                go("products");
+            }
+        }
     } else if (!strcmp(route, "payment-edit")) {
         hl_parse_money(A.form[2], &amount);
         make_idem_key(A.pay_idem, sizeof A.pay_idem, "gui-pay");
@@ -3105,6 +3162,19 @@ static void return_prefill_line_discount(int line_index, int64_t product_id) {
 }
 static void picker_apply(int64_t id, const char *name) {
     int kind = A.picker_kind, target = A.picker_target;
+    if (target == -3) { /* scan: assign unknown barcode to product, add it */
+        char code[128];
+        snprintf(code, sizeof code, "%s", A.scan.unknown_code);
+        A.picker_kind = 0;
+        A.picker_search[0] = 0;
+        if (code[0] &&
+            hl_set_product_barcode(A.db, id, code) == HL_OK)
+            scan_add_code(code, "");
+        else
+            snprintf(A.scan.status, sizeof A.scan.status,
+                     "اختصاص بارکد انجام نشد؛ ممکن است این بارکد قبلاً ثبت شده باشد.");
+        return;
+    }
     if (target >= 100 || target == -2) { /* invoice line product / add line */
         hl_product_info prods[64]; int n = 0;
         hl_list_products(A.db, prods, 64, &n);
@@ -3580,6 +3650,366 @@ static void field_box(cui_ctx *ui, const char *label, const char *id, char *buf,
         rtl_input(ui, id, buf, cap, label, CUI_FILL, 40, 1, 0, 0);
     }
 }
+/* --- barcode/QR scanning (invoice editor) -------------------------
+ * Camera (Linux V4L2) or image file decoded locally with ZXing-C++
+ * when built in; manual/USB-scanner entry always works. Each scan
+ * adds one unit, merging into the existing line (price and per-item
+ * discount of that line are kept). */
+static double scan_now(void) {
+#if defined(_WIN32)
+    return (double)GetTickCount64() / 1000.0;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+#endif
+}
+static void scan_stop_camera(void) {
+    if (A.scan.cam) {
+        hl_camera_stop(A.scan.cam);
+        A.scan.cam = NULL;
+    }
+}
+static void scan_close(cui_ctx *ui) {
+    scan_stop_camera();
+    if (ui && A.scan.tex) {
+        cui_image_destroy(ui, A.scan.tex);
+        A.scan.tex = 0;
+        A.scan.tex_w = A.scan.tex_h = 0;
+    }
+    A.scan.open = 0;
+    A.scan.unknown_code[0] = 0;
+}
+/* Add one unit of the product for `code`. Returns 1 when added. */
+static int scan_add_code(const char *code, const char *format) {
+    hl_product_info info;
+    if (hl_product_by_barcode(A.db, code, &info) != HL_OK) {
+        snprintf(A.scan.unknown_code, sizeof A.scan.unknown_code, "%s", code);
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "بارکد «%s» برای هیچ کالایی ثبت نشده است.", code);
+        return 0;
+    }
+    A.scan.unknown_code[0] = 0;
+    const char *route = ROUTES[A.route].id;
+    hl_money price = !strcmp(route, "purchase-edit")
+                         ? info.purchase_price : info.sale_price;
+    char price_text[32];
+    snprintf(price_text, sizeof price_text, "%lld", (long long)price);
+    /* product_index is display-only; find it in the editor list. */
+    hl_product_info prods[64]; int n = 0, idx = 0;
+    hl_list_products(A.db, prods, 64, &n);
+    for (int i = 0; i < n; i++) if (prods[i].id == info.id) idx = i;
+    int existing = hl_editor_line_find(A.lines, A.line_count, info.id);
+    /* A fresh editor has one empty placeholder line: reuse it. */
+    int added;
+    if (existing < 0 && A.line_count == 1 && !A.lines[0].product_id) {
+        added = hl_editor_line_set_product(A.lines, &A.line_count, 0,
+                                           info.id, idx, price_text);
+        snprintf(A.lines[added].qty, sizeof A.lines[added].qty, "1");
+    } else {
+        added = hl_editor_line_add(A.lines, &A.line_count, 8, info.id,
+                                   idx, 1, price_text);
+    }
+    if (added < 0) {
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "حداکثر ۸ ردیف قابل ثبت است.");
+        return 0;
+    }
+    if (existing < 0) return_prefill_line_discount(added, info.id);
+    A.dirty = 1;
+    A.scan.added_count++;
+    snprintf(A.scan.last_code, sizeof A.scan.last_code, "%s", code);
+    snprintf(A.scan.last_format, sizeof A.scan.last_format, "%s",
+             format ? format : "");
+    snprintf(A.scan.last_product, sizeof A.scan.last_product, "%s",
+             info.name);
+    snprintf(A.scan.status, sizeof A.scan.status,
+             "«%s» به فاکتور افزوده شد (تعداد ردیف: %s).",
+             info.name, A.lines[added].qty);
+    return 1;
+}
+static void scan_handle_decoded(const char *code, const char *format,
+                                int from_camera) {
+    double now = scan_now();
+    if (from_camera && !strcmp(code, A.scan.last_seen_code) &&
+        now - A.scan.last_seen_at < 1.2) {
+        A.scan.last_seen_at = now; /* still in view: keep debouncing */
+        return;
+    }
+    snprintf(A.scan.last_seen_code, sizeof A.scan.last_seen_code, "%s", code);
+    A.scan.last_seen_at = now;
+    scan_add_code(code, format);
+}
+static void scan_open(void) {
+    char role[32] = "";
+    current_role(role, sizeof role);
+    if (!strcmp(role, "viewer")) {
+        set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+        return;
+    }
+    A.scan.open = 1;
+    A.scan.manual[0] = 0;
+    A.scan.unknown_code[0] = 0;
+    A.scan.last_seen_code[0] = 0;
+    A.scan.last_code[0] = 0;
+    A.scan.last_format[0] = 0;
+    A.scan.last_product[0] = 0;
+    A.scan.added_count = 0;
+    A.scan.have_frame = 0;
+    A.scan.frame_seq = 0;
+    A.scan.ndevices = hl_camera_list(A.scan.devices, 8);
+    if (A.scan.device_idx >= A.scan.ndevices) A.scan.device_idx = 0;
+    if (!hl_barcode_decoder_available()) {
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "رمزگشای بارکد (ZXing) در این ساخت فعال نیست؛ کد را دستی یا با اسکنر USB وارد کنید.");
+        return;
+    }
+    if (!hl_camera_supported()) {
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "دوربین در این سیستم‌عامل پشتیبانی نمی‌شود؛ از تصویر یا ورود دستی استفاده کنید.");
+        return;
+    }
+    char err[256] = "";
+    const char *dev = A.scan.ndevices
+                          ? A.scan.devices[A.scan.device_idx] : NULL;
+    A.scan.cam = hl_camera_start(dev, err, sizeof err);
+    if (A.scan.cam)
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "بارکد یا QR کالا را جلوی دوربین نگه دارید.");
+    else
+        snprintf(A.scan.status, sizeof A.scan.status, "%s", err);
+}
+static void scan_from_image_path(const char *path) {
+    unsigned char *gray = NULL;
+    int w = 0, h = 0;
+    if (hl_barcode_load_image_gray(path, &gray, &w, &h) != HL_OK) {
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 "خواندن تصویر ممکن نشد؛ فایل PNG یا JPEG انتخاب کنید.");
+        return;
+    }
+    /* Show the image as the preview frame. */
+    size_t need_rgba = (size_t)w * h * 4, need_gray = (size_t)w * h;
+    if (A.scan.rgba_cap < need_rgba) {
+        unsigned char *n = realloc(A.scan.rgba, need_rgba);
+        if (n) { A.scan.rgba = n; A.scan.rgba_cap = need_rgba; }
+    }
+    if (A.scan.gray_cap < need_gray) {
+        unsigned char *n = realloc(A.scan.gray, need_gray);
+        if (n) { A.scan.gray = n; A.scan.gray_cap = need_gray; }
+    }
+    if (A.scan.rgba_cap >= need_rgba && A.scan.gray_cap >= need_gray) {
+        memcpy(A.scan.gray, gray, need_gray);
+        for (int i = 0; i < w * h; i++) {
+            A.scan.rgba[i * 4] = A.scan.rgba[i * 4 + 1] =
+                A.scan.rgba[i * 4 + 2] = gray[i];
+            A.scan.rgba[i * 4 + 3] = 255;
+        }
+        A.scan.frame_w = w;
+        A.scan.frame_h = h;
+        A.scan.have_frame = 1;
+        A.scan.frame_seq++;
+    }
+    char code[128] = "", format[32] = "";
+    int rc = hl_barcode_decode_gray(gray, w, h, w, code, sizeof code,
+                                    format, sizeof format);
+    hl_barcode_image_free(gray);
+    if (rc != HL_OK) {
+        snprintf(A.scan.status, sizeof A.scan.status,
+                 hl_barcode_decoder_available()
+                     ? "در این تصویر بارکد یا QR خوانایی یافت نشد."
+                     : "رمزگشای بارکد (ZXing) در این ساخت فعال نیست.");
+        return;
+    }
+    scan_handle_decoded(code, format, 0);
+}
+static void scan_poll_camera(cui_ctx *ui) {
+    if (!A.scan.cam) return;
+    cui_request_wakeup(ui, 0.05f);
+    int w = 0, h = 0;
+    if (!hl_camera_latest(A.scan.cam, &A.scan.frame_seq, &A.scan.rgba,
+                          &A.scan.rgba_cap, &A.scan.gray, &A.scan.gray_cap,
+                          &w, &h))
+        return;
+    A.scan.frame_w = w;
+    A.scan.frame_h = h;
+    A.scan.have_frame = 1;
+    double now = scan_now();
+    if (now - A.scan.last_decode_at < 0.15) return;
+    A.scan.last_decode_at = now;
+    char code[128] = "", format[32] = "";
+    if (hl_barcode_decode_gray(A.scan.gray, w, h, w, code, sizeof code,
+                               format, sizeof format) == HL_OK)
+        scan_handle_decoded(code, format, 1);
+    char st[256] = "";
+    hl_camera_status(A.scan.cam, st, sizeof st);
+    if (st[0]) snprintf(A.scan.status, sizeof A.scan.status, "%s", st);
+}
+static void scan_view(cui_ctx *ui) {
+    if (!A.scan.open) return;
+    /* Dev/screenshot presets: decode a test image / unknown code. */
+    if (!A.scan.preset_done &&
+        (A.scan.preset_image[0] || A.scan.preset_code[0])) {
+        A.scan.preset_done = 1;
+        if (!strcmp(ROUTES[A.route].kind, "invoice"))
+            invoice_init(ROUTES[A.route].id);
+        if (A.scan.preset_image[0]) scan_from_image_path(A.scan.preset_image);
+        else scan_add_code(A.scan.preset_code, "QRCode");
+    }
+    scan_poll_camera(ui);
+    bool open = true;
+    cui_dialog(ui, "اسکن بارکد / QR", &open, .width = dialog_w(ui, 560)) {
+        /* Preview with guide frame. */
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 10,
+                .gap = 8, .bg = C_SOFT, .border = 2,
+                .border_color = C_ACCENT, .radius = 12,
+                .direction = CUI_DIRECTION_RTL) {
+            if (A.scan.have_frame && A.scan.rgba) {
+                if (!A.scan.tex || A.scan.tex_w != A.scan.frame_w ||
+                    A.scan.tex_h != A.scan.frame_h) {
+                    if (A.scan.tex) cui_image_destroy(ui, A.scan.tex);
+                    A.scan.tex = cui_image_create(ui, A.scan.frame_w,
+                                                  A.scan.frame_h,
+                                                  A.scan.rgba);
+                    A.scan.tex_w = A.scan.frame_w;
+                    A.scan.tex_h = A.scan.frame_h;
+                } else {
+                    cui_image_update(ui, A.scan.tex, 0, 0, A.scan.frame_w,
+                                     A.scan.frame_h, A.scan.rgba,
+                                     A.scan.frame_w * 4);
+                }
+                if (A.scan.tex)
+                    cui_image(ui, A.scan.tex, .width = CUI_FILL,
+                              .height = CUI_PX(300), .radius = 8);
+            } else {
+                cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                        .min_height = 180, .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    text_r(ui, !hl_barcode_decoder_available()
+                                   ? "رمزگشای بارکد در این ساخت فعال نیست."
+                                   : A.scan.cam
+                                         ? "در انتظار تصویر دوربین…"
+                                         : "دوربین فعال نیست؛ از تصویر یا ورود دستی استفاده کنید.",
+                           13, C_MUTED, 0);
+                }
+            }
+            text_r(ui, "کد را داخل کادر نگه دارید؛ هر اسکن یک عدد به ردیف کالا اضافه می‌کند.",
+                   12, C_MUTED, 0);
+        }
+        if (A.scan.status[0])
+            text_r(ui, A.scan.status, 13, C_TEXT, 0);
+        if (A.scan.last_product[0]) {
+            char line[320];
+            snprintf(line, sizeof line, "آخرین کالا: %.140s (%.110s%s%.20s)",
+                     A.scan.last_product, A.scan.last_code,
+                     A.scan.last_format[0] ? " · " : "",
+                     A.scan.last_format);
+            text_r(ui, line, 12, C_MUTED, 0);
+        }
+        if (A.scan.unknown_code[0]) {
+            cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                if (cui_button(ui, "ساخت کالای جدید با این بارکد",
+                               .variant = CUI_BUTTON_OUTLINE,
+                               .icon = CUI_ICON_PLUS)) {
+                    char code[128];
+                    snprintf(code, sizeof code, "%s", A.scan.unknown_code);
+                    snprintf(A.scan.return_route,
+                             sizeof A.scan.return_route, "%s",
+                             ROUTES[A.route].id);
+                    snprintf(A.scan.return_code,
+                             sizeof A.scan.return_code, "%s", code);
+                    scan_close(ui);
+                    for (int k = 0; k < 12; k++) A.form[k][0] = 0;
+                    snprintf(A.form[2], sizeof A.form[2], "%s", code);
+                    snprintf(A.form_route, sizeof A.form_route,
+                             "product-edit");
+                    A.sel_product_id = 0;
+                    go("product-edit");
+                    return;
+                }
+                if (cui_button(ui, "اختصاص به کالای موجود…",
+                               .variant = CUI_BUTTON_GHOST)) {
+                    A.picker_kind = 2;
+                    A.picker_target = -3; /* assign barcode, then add */
+                    A.picker_search[0] = 0;
+                }
+            }
+        }
+        if (A.scan.ndevices > 1) {
+            cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+                    .align = CUI_ALIGN_CENTER,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "دوربین:", 12, C_MUTED, 0);
+                for (int i = 0; i < A.scan.ndevices; i++) {
+                    char scope[64];
+                    snprintf(scope, sizeof scope, "scan-dev-%d", i);
+                    cui_push_id(ui, scope);
+                    if (cui_button(ui, A.scan.devices[i],
+                                   .variant = i == A.scan.device_idx
+                                                  ? CUI_BUTTON_PRIMARY
+                                                  : CUI_BUTTON_GHOST,
+                                   .size = CUI_SIZE_SM) &&
+                        i != A.scan.device_idx) {
+                        A.scan.device_idx = i;
+                        scan_stop_camera();
+                        char err[256] = "";
+                        A.scan.cam = hl_camera_start(A.scan.devices[i],
+                                                     err, sizeof err);
+                        A.scan.have_frame = 0;
+                        A.scan.frame_seq = 0;
+                        if (!A.scan.cam)
+                            snprintf(A.scan.status,
+                                     sizeof A.scan.status, "%s", err);
+                    }
+                    cui_pop_id(ui);
+                }
+            }
+        }
+        /* Manual / USB scanner wedge entry. */
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            rtl_input(ui, "scan-manual", A.scan.manual,
+                      sizeof A.scan.manual, "بارکد یا کد کالا…",
+                      CUI_FILL, 40, 0, 0, 0);
+            if (cui_button(ui, "افزودن", .variant = CUI_BUTTON_PRIMARY) &&
+                A.scan.manual[0]) {
+                scan_handle_decoded(A.scan.manual, "", 0);
+                A.scan.manual[0] = 0;
+                snprintf(A.focus_id, sizeof A.focus_id, "scan-manual");
+            }
+        }
+        if (A.enter_pressed && A.scan.manual[0]) {
+            A.enter_pressed = 0;
+            scan_handle_decoded(A.scan.manual, "", 0);
+            A.scan.manual[0] = 0;
+            snprintf(A.focus_id, sizeof A.focus_id, "scan-manual");
+            A.cursor = 0;
+        }
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "افزودن از تصویر…",
+                           .variant = CUI_BUTTON_OUTLINE,
+                           .icon = CUI_ICON_IMAGE)) {
+                if (have_file_dialog()) {
+                    char path[1024] = "";
+                    cui_file_dialog_opts opts = {
+                        .kind = CUI_FILE_OPEN,
+                        .title = "افزودن از تصویر بارکد",
+                        .filter_name = "تصویر (PNG/JPEG)",
+                        .filter = "png;jpg;jpeg"};
+                    if (cui_app_file_dialog(NULL, &opts, path, sizeof path))
+                        scan_from_image_path(path);
+                } else {
+                    snprintf(A.scan.status, sizeof A.scan.status,
+                             "انتخاب فایل در این سیستم در دسترس نیست (zenity یا kdialog لازم است).");
+                }
+            }
+            if (cui_button(ui, "بستن", .variant = CUI_BUTTON_PRIMARY))
+                scan_close(ui);
+        }
+    }
+    if (!open) scan_close(ui);
+}
+
 static void invoice_view(cui_ctx *ui, const HlRoute *route) {
     invoice_init(route->id);
     int is_return = !strcmp(route->id, "return-edit");
@@ -3628,6 +4058,9 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
     cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "اقلام سند", 15, C_TEXT, 1);
         cui_spacer(ui);
+        if (cui_button(ui, "اسکن بارکد", .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_CAMERA))
+            scan_open();
         if (cui_button(ui, "افزودن ردیف", .variant = CUI_BUTTON_OUTLINE, .icon = CUI_ICON_PLUS)) {
             if (!nprods) set_status_ok("ابتدا کالا تعریف کنید.");
             else {
@@ -5305,6 +5738,8 @@ static void dispatch_action(const char *action_id, int entity_kind,
             hl_product_info ps[64]; int np = 0; hl_list_products(A.db, ps, 64, &np);
             for (int i = 0; i < np; i++) if (ps[i].id == entity_id) {
                 snprintf(A.form[0], sizeof A.form[0], "%s", ps[i].name);
+                snprintf(A.form[1], sizeof A.form[1], "%s", ps[i].sku);
+                snprintf(A.form[2], sizeof A.form[2], "%s", ps[i].barcode);
                 snprintf(A.form[6], sizeof A.form[6], "%lld", (long long)ps[i].purchase_price);
                 snprintf(A.form[7], sizeof A.form[7], "%lld", (long long)ps[i].sale_price);
             }
@@ -7998,6 +8433,7 @@ static void frame(cui_ctx *ui) {
                             text_r(ui, A.status, 13, C_ACCENT, 0);
                         }
                     }
+                    scan_view(ui);
                     picker_view(ui);
                     attachment_viewer_dialog(ui);
                     /* Destructive confirm: Cancel is the default/first
@@ -8216,6 +8652,16 @@ int main(int argc, char **argv) {
             A.sel_document_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--attachment-id") && i + 1 < argc)
             A.att_viewer_id = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--scan-image") && i + 1 < argc) {
+            snprintf(A.scan.preset_image, sizeof A.scan.preset_image,
+                     "%s", argv[++i]);
+            A.scan.open = 1;
+        }
+        else if (!strcmp(argv[i], "--scan-code") && i + 1 < argc) {
+            snprintf(A.scan.preset_code, sizeof A.scan.preset_code,
+                     "%s", argv[++i]);
+            A.scan.open = 1;
+        }
         else if (!strcmp(argv[i], "--picker") && i + 1 < argc) {
             const char *pk = argv[++i];
             A.picker_kind = !strcmp(pk, "contact") ? 1 :

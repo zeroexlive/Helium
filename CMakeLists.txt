@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(helium VERSION 0.1.0 LANGUAGES C)
+project(helium VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -114,9 +114,58 @@ if(HELIUM_REQUIRE_PDF AND NOT HELIUM_PDF_DEPS_FOUND)
     "HELIUM_REQUIRE_PDF=ON but pangocairo/cairo/fontconfig not found")
 endif()
 
+# stb_image (public domain, v2.30) for barcode image-file decoding and
+# camera MJPEG frames; pinned single header fetched like the font.
+if(HELIUM_OFFLINE)
+  set(HELIUM_STB_DIR "" CACHE PATH "Directory with stb_image.h")
+  if(NOT HELIUM_STB_DIR AND HELIUM_CUI_DIR AND
+     EXISTS "${HELIUM_CUI_DIR}/third_party/stb_image.h")
+    set(HELIUM_STB_DIR "${HELIUM_CUI_DIR}/third_party")
+  endif()
+else()
+  include(FetchContent)
+  FetchContent_Declare(stb_image
+    URL https://raw.githubusercontent.com/yappologistic/CUI/f9597a30d3bba4f7ef3e0f918e31c28bdcd4d2a3/third_party/stb_image.h
+    URL_HASH SHA256=594c2fe35d49488b4382dbfaec8f98366defca819d916ac95becf3e75f4200b3
+    DOWNLOAD_NO_EXTRACT TRUE)
+  FetchContent_MakeAvailable(stb_image)
+  set(HELIUM_STB_DIR "${stb_image_SOURCE_DIR}")
+endif()
+
+# Barcode/QR decoder: ZXing-C++ when available (QR, DataMatrix,
+# EAN-13/8, UPC-A/E, Code128/39, ...). Optional: without it the scan
+# dialog shows an honest unavailable state and manual/USB entry works.
+option(HELIUM_BARCODE "Barcode/QR decoding via ZXing-C++ when available" ON)
+option(HELIUM_REQUIRE_BARCODE "Fail configure if ZXing is missing (CI)" OFF)
+set(HELIUM_HAVE_ZXING OFF)
+if(HELIUM_BARCODE)
+  find_package(ZXing QUIET)
+  if(ZXing_FOUND)
+    set(HELIUM_HAVE_ZXING ON)
+  endif()
+endif()
+if(HELIUM_REQUIRE_BARCODE AND NOT HELIUM_HAVE_ZXING)
+  message(FATAL_ERROR "HELIUM_REQUIRE_BARCODE=ON but ZXing-C++ not found")
+endif()
+
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c
-  src/core/pdf.c src/core/spec.c src/core/auth.c src/core/net.c src/core/license.c)
+  src/core/pdf.c src/core/spec.c src/core/auth.c src/core/net.c src/core/license.c
+  src/core/scan.c)
+if(HELIUM_HAVE_ZXING)
+  target_sources(helium-core PRIVATE src/core/scan_zxing.cpp)
+  target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_ZXING)
+  target_link_libraries(helium-core PUBLIC ZXing::ZXing)
+  message(STATUS "Helium: barcode/QR decoding via ZXing-C++")
+else()
+  message(WARNING "ZXing-C++ not found: barcode camera/image decoding disabled (manual entry still works)")
+endif()
+if(HELIUM_STB_DIR AND EXISTS "${HELIUM_STB_DIR}/stb_image.h")
+  target_include_directories(helium-core PRIVATE ${HELIUM_STB_DIR})
+  target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_STB_IMAGE)
+else()
+  message(WARNING "stb_image.h not found: barcode image-file decoding disabled (camera/manual entry still work)")
+endif()
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
 # The schema SQL file is read at runtime, never embedded. These are
@@ -262,6 +311,20 @@ if(HELIUM_SANITIZERS)
   set_tests_properties(license PROPERTIES ENVIRONMENT
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
 endif()
+add_executable(helium-scan-test tests/test_scan.cpp)
+if(HELIUM_HAVE_ZXING)
+  target_compile_definitions(helium-scan-test PRIVATE HELIUM_HAVE_ZXING)
+endif()
+target_link_libraries(helium-scan-test PRIVATE helium-core)
+helium_defaults(helium-scan-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-scan-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME scan COMMAND helium-scan-test)
+if(HELIUM_SANITIZERS)
+  set_tests_properties(scan PROPERTIES ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
+endif()
 if(HELIUM_SANITIZERS)
   set_tests_properties(network PROPERTIES ENVIRONMENT
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
@@ -284,7 +347,7 @@ if(NOT HELIUM_CORE_ONLY)
       GIT_SHALLOW TRUE)
     FetchContent_MakeAvailable(cui)
   endif()
-  add_executable(helium src/ui/main.c)
+  add_executable(helium src/ui/main.c src/ui/camera.c)
   target_link_libraries(helium PRIVATE helium-core cui::cui)
   target_compile_definitions(helium PRIVATE
     HELIUM_SOURCE_DIR="${CMAKE_SOURCE_DIR}"

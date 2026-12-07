@@ -40,6 +40,13 @@ creator/assignee, canonical UTC `created_at` + Jalali
 10 MiB. BLOB storage keeps backup/restore and host networking
 consistent; attachments are never sent to the licensing server.
 
+Migration v8 (product barcode): `products.barcode` (present in the
+fresh schema; added to very old workspaces and older backups on
+open/restore) is unique among active products via the partial
+unique index `idx_products_barcode` (empty barcodes allowed);
+pre-existing duplicate active barcodes keep the first product and
+clear the rest so the index can be created.
+
 Indexes cover documents by kind/date, lines by document, movements by
 product/warehouse/date, journal lines by journal/account/contact, and
 normalized-name search. Foreign keys are enabled on every connection;

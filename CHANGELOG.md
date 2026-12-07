@@ -1,5 +1,30 @@
 # Changelog
 ## Unreleased
+- Camera QR/barcode invoice item adding: «اسکن بارکد» in the sale,
+  purchase, return, quotation and draft editors opens a scan dialog
+  with live Linux V4L2 camera preview (worker thread, YUYV/MJPEG/
+  GREY/RGB24/BGR24, device selector, Persian device/permission
+  errors), throttled local decoding via optional ZXing-C++
+  (`HELIUM_BARCODE`, vcpkg `zxing-cpp`; QR, DataMatrix, Aztec,
+  PDF417, EAN-13/8, UPC-A/E, Code128/39/93, ITF, Codabar), and
+  continuous scanning that adds one unit per scan with ~1.2 s
+  same-code debounce, merging into the existing line while keeping
+  its price and per-item discount. Unknown codes offer creating a
+  product with the barcode prefilled (then resuming the invoice) or
+  assigning the barcode to an existing product via the picker.
+  PNG/JPEG image-file decoding («افزودن از تصویر»), manual entry and
+  USB keyboard-wedge scanners work without a camera; without ZXing
+  the dialog shows an honest Persian unavailable state. Windows
+  camera capture is not implemented (honest stub; image/manual
+  fallback). Product barcode is stored (migration v8, unique among
+  active products, empty allowed), editable in the product form
+  («بارکد»), shown in the product list, and looked up by exact
+  barcode with SKU fallback (Persian/Arabic digits normalized).
+  Network protocol v7 carries barcode lookup/assignment so
+  accountant clients scan against the host; viewers stay read-only.
+  Verified by generated QR/EAN-13/Code128 decode tests and image
+  decode screenshots; no real camera exists in the build VM, so
+  live capture is unverified there.
 - Mouse hover + click (pressed) effects app-wide: interaction tokens
   (HOVER/ACTIVE/BORDER_STRONG/CONTROL_*) now set centrally in
   `apply_theme`, derived from the resolved appearance accent (default

@@ -413,6 +413,23 @@ static void hl_migrate_attachments(hl_db *db) {
     hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(7)");
 }
 
+/* Migration v8 (product barcode): products.barcode exists in the
+ * fresh schema; very old workspaces may lack the column. Non-empty
+ * barcodes are unique among active products (partial unique index);
+ * pre-existing duplicates keep the first product and clear the rest
+ * so the index can be created. Idempotent; also after restore. */
+static void hl_migrate_barcode(hl_db *db) {
+    if (!hl_table_has_column(db, "products", "barcode"))
+        hl_exec(db, "ALTER TABLE products ADD COLUMN barcode "
+                    "TEXT NOT NULL DEFAULT ''");
+    hl_exec(db, "UPDATE products SET barcode='' WHERE barcode<>'' "
+                "AND active=1 AND id NOT IN (SELECT MIN(id) FROM products "
+                "WHERE barcode<>'' AND active=1 GROUP BY barcode)");
+    hl_exec(db, "CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode "
+                "ON products(barcode) WHERE active=1 AND barcode<>''");
+    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(8)");
+}
+
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -480,6 +497,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_migrate_line_discount(db);
     hl_migrate_profiles(db);
     hl_migrate_attachments(db);
+    hl_migrate_barcode(db);
     return db;
 }
 void hl_close(hl_db *db) {
@@ -783,6 +801,7 @@ int hl_restore(hl_db *db, const char *src_path) {
     hl_migrate_line_discount(db); /* ... or v5 (per-item discount) */
     hl_migrate_profiles(db);     /* ... or v6 (profiles/timestamps) */
     hl_migrate_attachments(db);  /* ... or v7 (buyer screenshots) */
+    hl_migrate_barcode(db);      /* ... or v8 (product barcode) */
     return HL_OK;
 }
 

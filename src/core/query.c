@@ -62,7 +62,7 @@ int hl_dashboard_data(hl_db *db, hl_dashboard *out) {
 }
 int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count) {
     sqlite3_stmt *st = hl_prep(db,
-        "SELECT p.id,p.name,p.sale_price,p.purchase_price,COALESCE(SUM(b.qty_milli),0) "
+        "SELECT p.id,p.name,p.sale_price,p.purchase_price,COALESCE(SUM(b.qty_milli),0),p.sku,p.barcode "
         "FROM products p LEFT JOIN stock_balances b ON b.product_id=p.id "
         "WHERE p.active=1 GROUP BY p.id ORDER BY p.id");
     if (!st) return HL_ERR;
@@ -73,6 +73,10 @@ int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count) {
         out[n].sale_price = sqlite3_column_int64(st, 2);
         out[n].purchase_price = sqlite3_column_int64(st, 3);
         out[n].stock_milli = sqlite3_column_int64(st, 4);
+        snprintf(out[n].sku, sizeof out[n].sku, "%s",
+                 (const char *)sqlite3_column_text(st, 5));
+        snprintf(out[n].barcode, sizeof out[n].barcode, "%s",
+                 (const char *)sqlite3_column_text(st, 6));
         n++;
     }
     sqlite3_finalize(st);
@@ -288,10 +292,10 @@ static const RouteQuery QUERIES[] = {
      "WHERE l.contact_id=(SELECT id FROM contacts ORDER BY id LIMIT 1) ORDER BY j.id,l.id", "jssmmm"},
     {"sales", NULL, "sjsmms"}, {"purchases", NULL, "sjsmms"}, {"returns", NULL, "sjsmms"},
     {"products",
-     "SELECT sku,name,unit,COALESCE((SELECT SUM(qty_milli) FROM stock_balances WHERE product_id=products.id),0),sale_price,"
+     "SELECT sku,barcode,name,unit,COALESCE((SELECT SUM(qty_milli) FROM stock_balances WHERE product_id=products.id),0),sale_price,"
      "CASE WHEN is_service THEN 'خدمت' WHEN COALESCE((SELECT SUM(qty_milli) FROM stock_balances WHERE product_id=products.id),0)<=0 THEN 'ناموجود' "
      "WHEN COALESCE((SELECT SUM(qty_milli) FROM stock_balances WHERE product_id=products.id),0)<=low_stock_milli THEN 'کمبود' ELSE 'موجود' END "
-     "FROM products ORDER BY id", "sssqms"},
+     "FROM products ORDER BY id", "ssssqms"},
     {"inventory",
      "SELECT p.name,w.name,b.qty_milli,p.low_stock_milli,"
      "CASE WHEN b.qty_milli>0 THEN b.value*1000/b.qty_milli ELSE 0 END,b.value "

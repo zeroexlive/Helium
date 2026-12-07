@@ -48,9 +48,10 @@
   discount on each line first, then the optional whole-invoice
   discount on the net subtotal, then tax. `line_total` is net of
   the per-item discount; returns must match the original line
-  percent. Network protocol v6 carries per-item discounts, document
+  percent. Network protocol v7 carries per-item discounts, document
   assignment, user/buyer profiles, payment-screenshot
-  attachments, and the dashboard-home aggregates; older hosts/clients must upgrade together.
+  attachments, dashboard-home aggregates, and product barcode
+  lookup/assignment; older hosts/clients must upgrade together.
 - User profiles: creator/assignee attribution starts with migration
   v6; legacy documents are backfilled only where the audit actor
   reliably maps to a user and otherwise remain in the owner's
@@ -71,6 +72,18 @@
   in light mode, darker in dark mode) and pressed sits between rest
   and hover, and hoverable cards (buyer invoice blocks) lift with a
   stronger border but have no distinct pressed fill in CUI.
+- Barcode/QR scanning: decoding needs ZXing-C++ at build time
+  (`HELIUM_BARCODE`, default on; Debian/Ubuntu `libzxing-dev`,
+  vcpkg `zxing-cpp`). Without it the scan dialog shows an honest
+  unavailable state and only manual/USB keyboard-wedge entry works.
+  Live camera capture is Linux V4L2 only (YUYV/MJPEG/GREY/RGB24/
+  BGR24, up to 1920x1080); Windows camera capture is an honest stub
+  with PNG/JPEG image-file and manual fallback. No torch/focus
+  controls. The build VM has no camera, so live capture is verified
+  only by code path, not on real hardware; image-file decoding of
+  generated QR/EAN-13/Code128 codes is test-verified. Product
+  barcodes are unique among active products (migration v8);
+  archived products free their barcode.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide

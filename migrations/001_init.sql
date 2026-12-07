@@ -1,4 +1,4 @@
--- Helium schema (fresh installs include migrations through v7). Money: int64 minor units. Qty: int64 milli-units.
+-- Helium schema (fresh installs include migrations through v8). Money: int64 minor units. Qty: int64 milli-units.
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS businesses(id INTEGER PRIMARY KEY, name TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'toman');
@@ -37,6 +37,8 @@ CREATE INDEX IF NOT EXISTS idx_jlines_account ON journal_lines(account_id);
 CREATE INDEX IF NOT EXISTS idx_jlines_contact ON journal_lines(contact_id);
 CREATE INDEX IF NOT EXISTS idx_contacts_norm ON contacts(name_norm);
 CREATE INDEX IF NOT EXISTS idx_products_norm ON products(name_norm);
+-- idx_products_barcode (unique active barcode) is created by migration v8,
+-- after ensuring the column exists on very old workspaces.
 INSERT OR IGNORE INTO schema_migrations(version) VALUES(1);
 -- Chart of accounts baseline (reference data lives in SQL, not in code).
 INSERT OR IGNORE INTO accounts(code,name,grp,nature) VALUES('1100','صندوق و بانک','دارایی','بدهکار');

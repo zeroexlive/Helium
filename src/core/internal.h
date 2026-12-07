@@ -79,6 +79,8 @@ int hl_local_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path
 int hl_local_export_report_pdf(hl_db *db, const char *route_id, const char *title, const char *const *headers, int nheaders, const char *from_iso, const char *to_iso, const char *path);
 int hl_local_latest_invoice_id(hl_db *db, int64_t *out_id);
 int hl_local_list_products(hl_db *db, hl_product_info *out, int cap, int *count);
+int hl_local_product_by_barcode(hl_db *db, const char *code, hl_product_info *out);
+int hl_local_set_product_barcode(hl_db *db, int64_t product_id, const char *barcode);
 int hl_local_list_contacts(hl_db *db, hl_named *out, int cap, int *count);
 int hl_local_list_warehouses(hl_db *db, hl_named *out, int cap, int *count);
 int hl_local_list_cash_accounts(hl_db *db, hl_named *out, int cap, int *count);
@@ -185,6 +187,8 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_export_report_pdf hl_local_export_report_pdf
 #define hl_latest_invoice_id hl_local_latest_invoice_id
 #define hl_list_products hl_local_list_products
+#define hl_product_by_barcode hl_local_product_by_barcode
+#define hl_set_product_barcode hl_local_set_product_barcode
 #define hl_list_contacts hl_local_list_contacts
 #define hl_list_warehouses hl_local_list_warehouses
 #define hl_list_cash_accounts hl_local_list_cash_accounts

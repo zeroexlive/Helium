@@ -9,8 +9,8 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v6 (older clients/hosts are rejected at hello/frame
- * version check rather than misparsing dashboard-home fields):
+ * Wire protocol v7 (older clients/hosts are rejected at hello/frame
+ * version check rather than misparsing barcode fields):
  * 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
  * strings/bytes). No SQL, no file paths, no raw structs from
@@ -66,6 +66,8 @@
 #undef hl_export_report_pdf
 #undef hl_latest_invoice_id
 #undef hl_list_products
+#undef hl_product_by_barcode
+#undef hl_set_product_barcode
 #undef hl_list_contacts
 #undef hl_list_warehouses
 #undef hl_list_cash_accounts
@@ -128,7 +130,7 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 6
+#define HL_NET_PROTOCOL 7
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
 #define HL_NET_REQ_MAX (12u * 1024u * 1024u)   /* client -> host: 10 MiB screenshot + fields */
 #define HL_NET_STR_MAX (64u * 1024u)
@@ -1929,6 +1931,7 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"list_products", PERM_READ}, {"list_contacts", PERM_READ},
     {"list_warehouses", PERM_READ}, {"list_cash", PERM_READ},
     {"find_contact_code", PERM_READ}, {"find_product_sku", PERM_READ},
+    {"product_by_barcode", PERM_READ},
     {"find_document_number", PERM_READ}, {"find_cheque_number", PERM_READ},
     {"find_cash_name", PERM_READ}, {"find_warehouse_code", PERM_READ},
     {"find_account_code", PERM_READ}, {"find_product_name", PERM_READ},
@@ -1958,7 +1961,8 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"settle_cheque", PERM_WRITE}, {"manual_journal", PERM_WRITE},
     {"void_document", PERM_WRITE}, {"set_contact_archived", PERM_WRITE},
     {"set_product_active", PERM_WRITE}, {"update_contact", PERM_WRITE},
-    {"update_product", PERM_WRITE}, {"duplicate_document", PERM_WRITE},
+    {"update_product", PERM_WRITE}, {"set_product_barcode", PERM_WRITE},
+    {"duplicate_document", PERM_WRITE},
     {"delete_draft", PERM_WRITE}, {"create_account", PERM_WRITE},
     {"contact_details_update", PERM_WRITE},
     {"attachment_add", PERM_WRITE}, {"attachment_delete", PERM_WRITE},
@@ -2509,6 +2513,8 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             for (int i = 0; i < n; i++) {
                 buf_i64(resp, items[i].id);
                 buf_str(resp, items[i].name);
+                buf_str(resp, items[i].sku);
+                buf_str(resp, items[i].barcode);
                 buf_i64(resp, items[i].sale_price);
                 buf_i64(resp, items[i].purchase_price);
                 buf_i64(resp, items[i].stock_milli);
@@ -2587,6 +2593,27 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
                     : hl_local_update_product(db, id, name, unit, buy, sell,
                                               low);
         free(name); free(unit);
+    } else if (!strcmp(method, "product_by_barcode")) {
+        char *code = RS();
+        hl_product_info info;
+        rc = rd.err || !code ? HL_ERR_VALIDATION
+             : hl_local_product_by_barcode(db, code, &info);
+        if (rc == HL_OK) {
+            buf_i64(resp, info.id);
+            buf_str(resp, info.name);
+            buf_str(resp, info.sku);
+            buf_str(resp, info.barcode);
+            buf_i64(resp, info.sale_price);
+            buf_i64(resp, info.purchase_price);
+            buf_i64(resp, info.stock_milli);
+        }
+        free(code);
+    } else if (!strcmp(method, "set_product_barcode")) {
+        int64_t id = RI();
+        char *barcode = RS();
+        rc = rd.err ? HL_ERR_VALIDATION
+             : hl_local_set_product_barcode(db, id, barcode);
+        free(barcode);
     } else if (!strcmp(method, "contact_documents") ||
                !strcmp(method, "journal_lines") ||
                !strcmp(method, "stock_ledger") ||
@@ -3731,14 +3758,18 @@ int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count) {
         int fill = n < cap ? n : cap;
         for (int i = 0; i < n; i++) {
             int64_t id = rd_i64(&resp);
-            char name[128];
+            char name[128], sku[64], barcode[64];
             rd_str_into(&resp, name, sizeof name);
+            rd_str_into(&resp, sku, sizeof sku);
+            rd_str_into(&resp, barcode, sizeof barcode);
             int64_t sell = rd_i64(&resp), buy = rd_i64(&resp);
             int64_t stock = rd_i64(&resp);
             if (i < fill) {
                 memset(&out[i], 0, sizeof out[i]);
                 out[i].id = id;
                 snprintf(out[i].name, sizeof out[i].name, "%s", name);
+                snprintf(out[i].sku, sizeof out[i].sku, "%s", sku);
+                snprintf(out[i].barcode, sizeof out[i].barcode, "%s", barcode);
                 out[i].sale_price = sell;
                 out[i].purchase_price = buy;
                 out[i].stock_milli = stock;
@@ -4209,6 +4240,35 @@ int hl_update_product(hl_db *db, int64_t id, const char *name,
     buf_i64(&req, purchase_price); buf_i64(&req, sale_price);
     buf_i64(&req, low_stock_milli);
     REQ_END("update_product", 0, NULL);
+}
+int hl_product_by_barcode(hl_db *db, const char *code, hl_product_info *out) {
+    if (!REMOTE(db)) return hl_local_product_by_barcode(db, code, out);
+    REQ_BEGIN;
+    buf_str(&req, code);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "product_by_barcode", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out) {
+        memset(out, 0, sizeof *out);
+        out->id = rd_i64(&resp);
+        rd_str_into(&resp, out->name, sizeof out->name);
+        rd_str_into(&resp, out->sku, sizeof out->sku);
+        rd_str_into(&resp, out->barcode, sizeof out->barcode);
+        out->sale_price = rd_i64(&resp);
+        out->purchase_price = rd_i64(&resp);
+        out->stock_milli = rd_i64(&resp);
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_set_product_barcode(hl_db *db, int64_t product_id,
+                           const char *barcode) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
+    if (!REMOTE(db)) return hl_local_set_product_barcode(db, product_id, barcode);
+    REQ_BEGIN;
+    buf_i64(&req, product_id); buf_str(&req, barcode);
+    REQ_END("set_product_barcode", 0, NULL);
 }
 static int remote_find(hl_db *db, const char *method, const char *arg,
                        int64_t *out_id, int *out_kind) {

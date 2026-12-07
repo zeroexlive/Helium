@@ -1,6 +1,6 @@
 /* Design-kit routes (49) plus the functional-spec appearance route (50). Titles/columns are
  * the visual contract; row data always comes from the database. */
-typedef struct { const char *id,*title,*sub,*icon,*action,*kind; int ncols; const char *cols[6]; } HlRoute;
+typedef struct { const char *id,*title,*sub,*icon,*action,*kind; int ncols; const char *cols[8]; } HlRoute;
 static const HlRoute ROUTES[] = {
  {"dashboard","نمای کلی","وضعیت کسب‌وکار در یک نگاه","dashboard","فاکتور فروش جدید","dashboard",0,{"","","","","",""}},
  {"contacts","اشخاص","مدیریت مشتریان و تأمین‌کنندگان","users","شخص جدید","table",6,{"کد","نام شخص","شماره تماس","نوع","مانده حساب","وضعیت"}},
@@ -14,7 +14,7 @@ static const HlRoute ROUTES[] = {
  {"return-edit","سند مرجوعی","انتخاب سند مبدأ و اقلام قابل برگشت","return","ثبت قطعی","invoice",0,{"","","","","",""}},
  {"quotation","پیش‌فاکتور","بدون اثر مالی یا انبار تا ثبت فروش","receipt","ذخیره پیش‌فاکتور","invoice",0,{"","","","","",""}},
  {"invoice-view","جزئیات سند فروش","جزئیات سند ثبت‌شده","receipt","اصلاح سند","detail",0,{"","","","","",""}},
- {"products","کالا و خدمات","فهرست کالاها، قیمت و موجودی","box","کالای جدید","table",6,{"کد کالا","نام کالا","واحد","موجودی","قیمت فروش","وضعیت"}},
+ {"products","کالا و خدمات","فهرست کالاها، قیمت و موجودی","box","کالای جدید","table",7,{"کد کالا","بارکد","نام کالا","واحد","موجودی","قیمت فروش","وضعیت"}},
  {"product-edit","شناسنامه کالا","تعریف کالا یا خدمت","box","ذخیره کالا","form",0,{"","","","","",""}},
  {"inventory","موجودی انبار","موجودی و ارزش کالاها به تفکیک انبار","box","تعدیل موجودی","table",6,{"کالا","انبار","موجودی","حداقل","بهای واحد","ارزش موجودی"}},
  {"warehouses","انبارها","تعریف و مدیریت محل‌های نگهداری","box","انبار جدید","table",5,{"کد","نام انبار","نوع","تعداد اقلام","وضعیت",""}},

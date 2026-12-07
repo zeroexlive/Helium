@@ -274,8 +274,39 @@ int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
 int hl_latest_invoice_id(hl_db *db, int64_t *out_id);
 
 /* Product list for invoice editor. */
-typedef struct { int64_t id; char name[128]; hl_money sale_price, purchase_price; hl_qty stock_milli; } hl_product_info;
+typedef struct { int64_t id; char name[128]; char sku[64]; char barcode[64];
+                 hl_money sale_price, purchase_price; hl_qty stock_milli; } hl_product_info;
 int hl_list_products(hl_db *db, hl_product_info *out, int cap, int *count);
+/* Barcode scan lookup: exact barcode match among active products,
+ * falling back to exact SKU/code. HL_ERR_NOT_FOUND when unknown. */
+int hl_product_by_barcode(hl_db *db, const char *code, hl_product_info *out);
+/* Set/clear a product barcode (empty clears). Non-empty barcodes are
+ * unique among active products; duplicates are rejected. */
+int hl_set_product_barcode(hl_db *db, int64_t product_id, const char *barcode);
+
+/* --- Barcode/QR decoding (optional ZXing-C++ at build time) -------
+ * Without the decoder hl_barcode_decoder_available() is 0 and decode
+ * calls return HL_ERR; manual/USB-scanner entry still works. */
+int hl_barcode_decoder_available(void);
+/* Decode one code from a grayscale frame (stride 0 = tightly packed).
+ * On success out_text holds the code and out_format its symbology
+ * (e.g. QRCode, EAN13, Code128); either may be NULL. */
+int hl_barcode_decode_gray(const unsigned char *gray, int width, int height,
+                           int stride, char *out_text, size_t text_cap,
+                           char *out_format, size_t format_cap);
+/* Decode one code from a PNG/JPEG image file. */
+int hl_barcode_decode_image_file(const char *path, char *out_text,
+                                 size_t text_cap, char *out_format,
+                                 size_t format_cap);
+/* Load a PNG/JPEG image as grayscale (malloc'd, free with
+ * hl_barcode_image_free) for preview + decode. */
+int hl_barcode_load_image_gray(const char *path, unsigned char **out_gray,
+                               int *out_width, int *out_height);
+/* Decode a PNG/JPEG held in memory (camera MJPEG frames) to RGBA. */
+int hl_image_decode_memory_rgba(const unsigned char *data, size_t size,
+                                unsigned char **out_rgba, int *out_width,
+                                int *out_height);
+void hl_barcode_image_free(void *pixels);
 
 
 /* --- Functional-spec services (search, pickers, document actions,

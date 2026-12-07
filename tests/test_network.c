@@ -189,6 +189,7 @@ int main(void) {
     /* open1 deliberately has no password: network login must refuse. */
     CHECK(hl_create_product(host, "NET-P1", "کالای شبکه", "عدد", 0, 600, 1000,
                             0, &g_product) == HL_OK);
+    CHECK(hl_set_product_barcode(host, g_product, "5901234123457") == HL_OK);
     CHECK(hl_first_id(host, "warehouses", &g_warehouse) == HL_OK);
     CHECK(hl_first_id(host, "cash_accounts", &g_cash) == HL_OK);
     int64_t stock_doc = 0;
@@ -243,6 +244,18 @@ int main(void) {
     int entry_count = 0;
     CHECK(hl_net_server_clients(server, entries, 20, &entry_count) == HL_OK);
     CHECK(entry_count == 16);
+
+    /* Barcode scan lookup over RPC (protocol v7): accountant resolves
+     * the host product by barcode and can assign a new barcode. */
+    hl_product_info scanned;
+    CHECK(hl_product_by_barcode(clients[0], "5901234123457", &scanned) ==
+          HL_OK && scanned.id == g_product && scanned.sale_price == 1000);
+    CHECK(hl_product_by_barcode(clients[0], "9999999999999", &scanned) ==
+          HL_ERR_NOT_FOUND);
+    CHECK(hl_set_product_barcode(clients[0], g_product, "4006381333931") ==
+          HL_OK);
+    CHECK(hl_product_by_barcode(clients[0], "4006381333931", &scanned) ==
+          HL_OK && scanned.id == g_product);
 
     /* Concurrent read/write from all sixteen clients. */
     worker workers[16];
@@ -520,6 +533,9 @@ CHECK(table.rows >= 16);
     CHECK(hl_dashboard_data(viewer, &dash) == HL_OK);
     CHECK(hl_create_contact(viewer, "V-1", "نباید", "customer", "", 0,
                             &dummy) != HL_OK);
+    /* Viewer can look up a barcode but cannot assign one. */
+    CHECK(hl_product_by_barcode(viewer, "4006381333931", &scanned) == HL_OK);
+    CHECK(hl_set_product_barcode(viewer, g_product, "111") != HL_OK);
     /* Viewer may view buyer profile/screenshots, never add/delete. */
     CHECK(hl_buyer_profile_get(viewer, net_contact, &bprof) == HL_OK);
     CHECK(hl_attachment_list(viewer, prof_doc, atts, 4, &natt) == HL_OK &&
