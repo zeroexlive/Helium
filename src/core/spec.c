@@ -923,6 +923,10 @@ static int collect_events(hl_db *db, const char *sql, int64_t user_id,
         copy_text(row.group_created, sizeof row.group_created, st, 17);
         row.group_id = sqlite3_column_int64(st, 18);
         row.ev.paid = sqlite3_column_int64(st, 19);
+        row.ev.item_count = sqlite3_column_int(st, 20);
+        row.ev.payment_count = sqlite3_column_int(st, 21);
+        row.ev.attachment_count = sqlite3_column_int(st, 22);
+        row.ev.first_attachment_id = sqlite3_column_int64(st, 23);
         rc = bag_push(bag, &row);
         if (rc) break;
     }
@@ -953,7 +957,11 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "FROM payment_allocations WHERE document_id=d.id),0),"
         "d.created_at,d.created_at_jalali,d.created_at,d.id,"
         "d.immediate_paid_amount+COALESCE((SELECT SUM(amount) "
-        "FROM payment_allocations WHERE document_id=d.id),0) "
+        "FROM payment_allocations WHERE document_id=d.id),0),(SELECT COUNT(*) FROM document_lines WHERE document_id=d.id),"
+        "(SELECT COUNT(*) FROM payment_allocations WHERE document_id=d.id)"
+        "+(d.immediate_paid_amount>0),"
+        "(SELECT COUNT(*) FROM attachments WHERE document_id=d.id),"
+        "COALESCE((SELECT MIN(id) FROM attachments WHERE document_id=d.id),0) "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
         "LEFT JOIN users ca ON ca.id=d.assigned_user_id "
@@ -972,7 +980,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
-        "d.created_at,d.id,0 "
+        "d.created_at,d.id,0,0,0,0,0 "
         "FROM payment_allocations a "
         "JOIN payments p ON p.id=a.payment_id "
         "JOIN documents pd ON pd.id=p.document_id "
@@ -992,7 +1000,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "d.total,d.immediate_paid_amount,0,"
-        "d.created_at,d.created_at_jalali,d.created_at,d.id,0 "
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,0,0,0,0,0 "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
@@ -1006,7 +1014,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "r.total,r.total,0,r.created_at,r.created_at_jalali,"
-        "d.created_at,d.id,0 "
+        "d.created_at,d.id,0,0,0,0,0 "
         "FROM documents r JOIN documents d ON d.id=r.original_document_id "
         "LEFT JOIN contacts c ON c.id=r.contact_id "
         "LEFT JOIN users cu ON cu.id=r.created_by_user_id "
@@ -1021,7 +1029,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,p.amount,0,p.created_at,p.created_at_jalali,"
-        "p.created_at,pd.id,0 "
+        "p.created_at,pd.id,0,0,0,0,0 "
         "FROM payments p JOIN documents pd ON pd.id=p.document_id "
         "LEFT JOIN contacts c ON c.id=p.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
@@ -1157,12 +1165,15 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         "AND r.status='posted'),0),0) END,"
         "d.created_at,d.created_at_jalali,d.created_at,d.id,"
         "d.immediate_paid_amount+COALESCE((SELECT SUM(amount) "
-        "FROM payment_allocations WHERE document_id=d.id),0) "
+        "FROM payment_allocations WHERE document_id=d.id),0),(SELECT COUNT(*) FROM document_lines WHERE document_id=d.id),"
+        "(SELECT COUNT(*) FROM payment_allocations WHERE document_id=d.id)"
+        "+(d.immediate_paid_amount>0),"
+        "(SELECT COUNT(*) FROM attachments WHERE document_id=d.id),"
+        "COALESCE((SELECT MIN(id) FROM attachments WHERE document_id=d.id),0) "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
         "LEFT JOIN users au ON au.id=d.assigned_user_id "
-        "WHERE d.contact_id=?1 AND d.kind IN (1,2,5) "
-        "AND d.status<>'void'",
+        "WHERE d.contact_id=?1 AND d.kind IN (1,2,5)",
         contact_id, HL_PROFILE_EVENT_INVOICE, 0, &bag);
     if (!rc) rc = collect_events(db,
         "SELECT pd.id,d.id,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
@@ -1171,7 +1182,7 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
-        "d.created_at,d.id,0 "
+        "d.created_at,d.id,0,0,0,0,0 "
         "FROM payment_allocations a "
         "JOIN payments p ON p.id=a.payment_id "
         "JOIN documents pd ON pd.id=p.document_id "
@@ -1191,7 +1202,7 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "d.total,d.immediate_paid_amount,0,"
-        "d.created_at,d.created_at_jalali,d.created_at,d.id,0 "
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,0,0,0,0,0 "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
@@ -1205,7 +1216,7 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "r.total,r.total,0,r.created_at,r.created_at_jalali,"
-        "d.created_at,d.id,0 "
+        "d.created_at,d.id,0,0,0,0,0 "
         "FROM documents r JOIN documents d ON d.id=r.original_document_id "
         "LEFT JOIN contacts c ON c.id=r.contact_id "
         "LEFT JOIN users cu ON cu.id=r.created_by_user_id "
@@ -1220,7 +1231,7 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,p.amount,0,p.created_at,p.created_at_jalali,"
-        "p.created_at,pd.id,0 "
+        "p.created_at,pd.id,0,0,0,0,0 "
         "FROM payments p JOIN documents pd ON pd.id=p.document_id "
         "LEFT JOIN contacts c ON c.id=p.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
@@ -1241,6 +1252,58 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
         if (filter == HL_PROFILE_RECEIPTS &&
             type != HL_PROFILE_EVENT_PAYMENT &&
             type != HL_PROFILE_EVENT_IMMEDIATE) continue;
+        if (out) out[n] = bag.rows[i].ev;
+        n++;
+    }
+    free(bag.rows);
+    if (count) *count = n;
+    return HL_OK;
+}
+int hl_document_payments(hl_db *db, int64_t document_id,
+                         hl_profile_event *out, int cap, int *count) {
+    if (count) *count = 0;
+    if (!hl_scalar_i64(db, "SELECT COUNT(*) FROM documents WHERE id=?1",
+                       document_id, NULL))
+        return hl_fail(db, HL_ERR_NOT_FOUND, "document not found");
+    RowBag bag = {0};
+    int rc = collect_events(db,
+        "SELECT pd.id,d.id,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
+        "COALESCE(ca2.name,'—'),pd.status,"
+        "COALESCE(p.created_by_user_id,0),COALESCE(p.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
+        "p.created_at,d.id,0,0,0,0,0 "
+        "FROM payment_allocations a "
+        "JOIN payments p ON p.id=a.payment_id "
+        "JOIN documents pd ON pd.id=p.document_id "
+        "JOIN documents d ON d.id=a.document_id "
+        "LEFT JOIN contacts c ON c.id=p.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
+        "LEFT JOIN users cu ON cu.id=p.created_by_user_id "
+        "LEFT JOIN users au ON au.id=p.assigned_user_id "
+        "WHERE d.id=?1 AND pd.status='posted'",
+        document_id, HL_PROFILE_EVENT_PAYMENT, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT d.id,d.id,d.kind,"
+        "CASE WHEN d.kind IN (1,4) THEN 1 ELSE 0 END,"
+        "d.number,COALESCE(c.name,'—'),COALESCE(ca2.name,'—'),d.status,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "d.total,d.immediate_paid_amount,0,"
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,0,0,0,0,0 "
+        "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users au ON au.id=d.assigned_user_id "
+        "WHERE d.id=?1 AND d.immediate_paid_amount>0 "
+        "AND d.status='posted'",
+        document_id, HL_PROFILE_EVENT_IMMEDIATE, 1, &bag);
+    if (rc) { free(bag.rows); return rc; }
+    if (bag.n > 1) qsort(bag.rows, bag.n, sizeof *bag.rows, profile_row_cmp);
+    int n = 0;
+    for (size_t i = 0; i < bag.n && n < cap; i++) {
         if (out) out[n] = bag.rows[i].ev;
         n++;
     }

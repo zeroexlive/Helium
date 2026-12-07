@@ -3618,6 +3618,101 @@ static void attachment_viewer_dialog(cui_ctx *ui) {
     if (!open) A.att_viewer_id = 0;
 }
 
+/* Instagram-like invoice block: cover (first payment screenshot or
+ * placeholder), status chip labeled on the block, totals and counts.
+ * The whole hoverable card is clickable and opens invoice detail. */
+static void buyer_invoice_block(cui_ctx *ui, const hl_buyer_event *e,
+                                int index) {
+    const char *chip;
+    cui_tone tone;
+    if (!strcmp(e->status, "voided")) {
+        chip = "ابطال‌شده"; tone = CUI_TONE_DANGER;
+    } else if (e->type == HL_PROFILE_EVENT_RETURN) {
+        chip = "مرجوعی"; tone = CUI_TONE_WARNING;
+    } else if (!strcmp(e->status, "draft")) {
+        chip = e->kind == HL_DOC_QUOTATION ? "پیش‌فاکتور" : "پیش‌نویس";
+        tone = CUI_TONE_INFO;
+    } else if (e->remaining <= 0 && e->total > 0) {
+        chip = "پرداخت‌شده"; tone = CUI_TONE_SUCCESS;
+    } else if (e->paid > 0) {
+        chip = "پرداخت جزئی"; tone = CUI_TONE_WARNING;
+    } else {
+        chip = "پرداخت‌نشده"; tone = CUI_TONE_DANGER;
+    }
+    char scope[80];
+    snprintf(scope, sizeof scope, "buyer-block-%d-%lld", index,
+             (long long)e->document_id);
+    cui_push_id(ui, scope);
+    bool clicked = cui_card_begin(ui, &(cui_card_opts){
+        .id = scope, .width = CUI_FILL, .pad = 10, .gap = 8,
+        .dir = CUI_COLUMN, .hoverable = true});
+    /* Cover: first payment screenshot, else placeholder pattern. */
+    cui_texture tex = 0;
+    int iw = 0, ih = 0, failed = 0;
+    if (e->first_attachment_id) {
+        hl_attachment_info info;
+        if (hl_attachment_get(A.db, e->first_attachment_id, &info,
+                              NULL, NULL) == HL_OK)
+            tex = attachment_texture(ui, &info, &iw, &ih, &failed);
+    }
+    if (tex) {
+        cui_image(ui, tex, .width = CUI_FILL,
+                  .height = CUI_PX(zpx_min(150, 120)), .radius = 8);
+    } else {
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                .height = CUI_PX(zpx_min(150, 120)), .pad = 12, .gap = 6,
+                .bg = C_SOFT, .radius = 8,
+                .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_icon(ui, e->type == HL_PROFILE_EVENT_RETURN
+                             ? CUI_ICON_ROTATE_CCW : CUI_ICON_FILE_TEXT,
+                     36, C_ACCENT);
+            text_r(ui, e->attachment_count
+                           ? "اسکرین‌شات پرداخت ذخیره شده است؛ پیش‌نمایش ممکن نشد."
+                           : "بدون اسکرین‌شات پرداخت",
+                   11, C_MUTED, 0);
+        }
+    }
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        cui_badge(ui, chip, .tone = tone, .dot = true, .solid = true);
+        if (!strcmp(e->status, "posted") &&
+            e->type == HL_PROFILE_EVENT_INVOICE)
+            cui_badge(ui, "قطعی", .tone = CUI_TONE_NEUTRAL);
+        cui_spacer(ui);
+        char num[96];
+        snprintf(num, sizeof num, "%s %s", doc_kind_fa(e->kind), e->number);
+        text_r(ui, num, 14, C_TEXT, 1);
+    }
+    char ts_fa[64], total[64], paid[64], rem[64], line[420];
+    hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa, e->created_at_jalali);
+    hl_format_money(total, sizeof total, e->total);
+    hl_format_money(paid, sizeof paid, e->paid);
+    hl_format_money(rem, sizeof rem, e->remaining);
+    text_r(ui, ts_fa, 12, C_MUTED, 0);
+    snprintf(line, sizeof line, "مبلغ %s تومان", total);
+    text_r(ui, line, 16, C_TEXT, 1);
+    if (e->type == HL_PROFILE_EVENT_INVOICE &&
+        !strcmp(e->status, "posted")) {
+        snprintf(line, sizeof line, "پرداخت‌شده %s · مانده %s تومان",
+                 paid, rem);
+        text_r(ui, line, 12, C_MUTED, 0);
+    }
+    {
+        char items[32], pays[32], shots[32];
+        hl_format_money(items, sizeof items, e->item_count);
+        hl_format_money(pays, sizeof pays, e->payment_count);
+        hl_format_money(shots, sizeof shots, e->attachment_count);
+        snprintf(line, sizeof line,
+                 "%s قلم · %s پرداخت · %s اسکرین‌شات",
+                 items, pays, shots);
+        text_r(ui, line, 12, C_MUTED, 0);
+    }
+    cui_card_end(ui);
+    cui_pop_id(ui);
+    if (clicked) open_document_detail(e->document_id);
+}
+
 static void contact_view(cui_ctx *ui) {
     int64_t cid = A.sel_contact_id; /* explicit selection only */
     hl_buyer_profile prof;
@@ -3709,84 +3804,81 @@ static void contact_view(cui_ctx *ui) {
     static hl_buyer_event events[512];
     int n = 0;
     card_begin(ui, "buyer-profile-timeline");
-    text_r(ui, "خط زمانی مالی — فاکتورها و پرداخت‌های مرتبط، به ترتیب زمان ثبت",
+    text_r(ui, "فاکتورها — بلوک‌های وضعیت‌دار به ترتیب زمان ثبت؛ برای جزئیات روی بلوک بزنید",
            15, C_TEXT, 1);
     if (hl_buyer_profile_timeline(A.db, cid, A.buyer_filter, A.buyer_desc,
                                   events, 512, &n) != HL_OK) {
-        text_r(ui, "خط زمانی مالی قابل خواندن نیست.", 13, C_MUTED, 0);
+        text_r(ui, "فاکتورها قابل خواندن نیستند.", 13, C_MUTED, 0);
         card_end(ui);
         return;
+    }
+    int blocks = 0, payments = 0;
+    for (int i = 0; i < n; i++) {
+        if (events[i].type == HL_PROFILE_EVENT_INVOICE ||
+            events[i].type == HL_PROFILE_EVENT_RETURN) blocks++;
+        else payments++;
     }
     if (!n)
         text_r(ui, "فاکتور یا پرداختی برای این شخص ثبت نشده است.",
                13, C_MUTED, 0);
-    int standalone_heading = 0;
-    for (int i = 0; i < n; i++) {
-        const hl_buyer_event *e = &events[i];
-        int standalone = e->related_document_id == 0;
-        if (standalone && !standalone_heading) {
-            standalone_heading = 1;
-            cui_gap(ui, 6);
-            text_r(ui, "دریافت/پرداخت‌های مستقل (بدون فاکتور مرتبط)",
-                   14, C_ACCENT, 1);
+    if (blocks) {
+        cui_box(ui, .dir = CUI_GRID, .columns = 3,
+                .min_column_width = zpx(bp_small(ui) ? 600 : 300),
+                .width = CUI_FILL, .gap = 14,
+                .direction = CUI_DIRECTION_RTL) {
+            for (int i = 0; i < n; i++) {
+                const hl_buyer_event *e = &events[i];
+                if (e->type != HL_PROFILE_EVENT_INVOICE &&
+                    e->type != HL_PROFILE_EVENT_RETURN) continue;
+                buyer_invoice_block(ui, e, i);
+            }
         }
-        if (e->type == HL_PROFILE_EVENT_INVOICE && i > 0)
-            cui_separator(ui);
-        char ts_fa[64], amount[64], total[64], paid[64], rem[64];
-        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
-                                   e->created_at_jalali);
-        hl_format_money(amount, sizeof amount, e->amount);
-        hl_format_money(total, sizeof total, e->total);
-        hl_format_money(paid, sizeof paid, e->paid);
-        hl_format_money(rem, sizeof rem, e->remaining);
-        char title[520], sub[640];
-        if (e->type == HL_PROFILE_EVENT_INVOICE) {
-            snprintf(title, sizeof title,
-                     "%s %s · %s · مبلغ %s · پرداخت‌شده %s · مانده %s تومان",
-                     doc_kind_fa(e->kind), e->number,
-                     doc_status_fa(e->status), total, paid, rem);
-        } else if (e->type == HL_PROFILE_EVENT_RETURN) {
-            snprintf(title, sizeof title, "↩ %s %s · %s تومان · %s",
-                     doc_kind_fa(e->kind), e->number, amount,
-                     doc_status_fa(e->status));
-        } else {
-            snprintf(title, sizeof title, "%s %s%s · %s تومان · %s",
+    }
+    if (payments) {
+        cui_gap(ui, 8);
+        text_r(ui, "پرداخت‌ها و دریافت‌ها — به ترتیب زمان ثبت",
+               14, C_ACCENT, 1);
+        for (int i = 0; i < n; i++) {
+            const hl_buyer_event *e = &events[i];
+            if (e->type == HL_PROFILE_EVENT_INVOICE ||
+                e->type == HL_PROFILE_EVENT_RETURN) continue;
+            char ts_fa[64], amount[64];
+            hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                       e->created_at_jalali);
+            hl_format_money(amount, sizeof amount, e->amount);
+            char title[520], sub[640];
+            snprintf(title, sizeof title, "%s %s%s · %s تومان · %s%s",
                      e->is_receipt ? "دریافت" : "پرداخت",
                      e->type == HL_PROFILE_EVENT_IMMEDIATE
                          ? "تسویه نقدی فاکتور " : "",
-                     e->number, amount, e->cash_account);
-        }
-        snprintf(sub, sizeof sub, "%s · ثبت‌کننده: %s · مسئول: %s",
-                 ts_fa, e->created_by, e->assigned_to);
-        char scope[80];
-        snprintf(scope, sizeof scope, "buyer-ev-%d-%lld-%d", i,
-                 (long long)e->document_id, e->type);
-        cui_push_id(ui, scope);
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
-                .pad_x = 12, .pad_y = 8, .gap = 8,
-                .bg = e->type == HL_PROFILE_EVENT_INVOICE ? C_SOFT : C_SURFACE,
-                .border = 1, .border_color = C_BORDER, .radius = 8,
-                .direction = CUI_DIRECTION_RTL) {
+                     e->number, amount, e->cash_account,
+                     e->related_document_id == 0 ? " · مستقل" : "");
+            snprintf(sub, sizeof sub, "%s · ثبت‌کننده: %s · مسئول: %s",
+                     ts_fa, e->created_by, e->assigned_to);
+            char scope[80];
+            snprintf(scope, sizeof scope, "buyer-pay-%d-%lld-%d", i,
+                     (long long)e->document_id, e->type);
+            cui_push_id(ui, scope);
             cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
-                    .width = CUI_FILL, .gap = 8,
+                    .width = CUI_FILL, .pad_x = 12, .pad_y = 8, .gap = 8,
                     .align = bp_small(ui) ? CUI_ALIGN_STRETCH
                                           : CUI_ALIGN_CENTER,
+                    .bg = C_SURFACE, .border = 1,
+                    .border_color = C_BORDER, .radius = 8,
                     .direction = CUI_DIRECTION_RTL) {
                 cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
                         .direction = CUI_DIRECTION_RTL) {
-                    text_r(ui, title, 13, C_TEXT,
-                           e->type == HL_PROFILE_EVENT_INVOICE);
+                    text_r(ui, title, 13, C_TEXT, 0);
                     text_r(ui, sub, 12, C_MUTED, 0);
                 }
                 if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
                                .size = CUI_SIZE_SM))
-                    open_document_detail(e->document_id);
+                    open_document_detail(e->related_document_id
+                                             ? e->related_document_id
+                                             : e->document_id);
             }
-            if (e->type == HL_PROFILE_EVENT_INVOICE &&
-                (e->kind == HL_DOC_SALE || e->kind == HL_DOC_PURCHASE))
-                attachment_strip(ui, e->document_id, "buyer");
+            cui_pop_id(ui);
         }
-        cui_pop_id(ui);
     }
     card_end(ui);
 }
@@ -3977,7 +4069,7 @@ static void detail_view(cui_ctx *ui) {
     }
     A.sel_document_id = doc_id;
     invoice_brand_header(ui);
-    char line[420], total[64], paid[64], rem[64], date_fa[64];
+    char line[900], total[64], paid[64], rem[64], date_fa[64];
     hl_format_money(total, sizeof total, info.total);
     hl_format_money(paid, sizeof paid, info.paid);
     hl_format_money(rem, sizeof rem, info.remaining);
@@ -4000,15 +4092,28 @@ static void detail_view(cui_ctx *ui) {
                  info.created_by, info.assigned_to, ts_fa);
         text_r(ui, line, 13, C_MUTED, 0);
     }
-    if (info.item_discount > 0 || info.discount > 0 || info.tax > 0) {
-        char pct[48], disc[64], idisc[64], taxv[64];
+    {
+        /* Full price breakdown: gross -> item discounts -> whole
+         * discount -> tax -> total/paid/remaining. */
+        char pct[48], disc[64], idisc[64], taxv[64], gross[64], sub[64];
         hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
         hl_format_money(disc, sizeof disc, info.discount);
         hl_format_money(idisc, sizeof idisc, info.item_discount);
         hl_format_money(taxv, sizeof taxv, info.tax);
+        hl_format_money(gross, sizeof gross,
+                        info.total - info.tax + info.discount +
+                            info.item_discount);
+        hl_format_money(sub, sizeof sub,
+                        info.total - info.tax + info.discount);
         snprintf(line, sizeof line,
-                 "تخفیف اقلام %s تومان · تخفیف کل %s (%s تومان) · مالیات %s تومان",
-                 idisc, pct, disc, taxv);
+                 "جمع اقلام (بدون تخفیف) %s · تخفیف اقلام %s · "
+                 "جمع پس از تخفیف اقلام %s تومان",
+                 gross, idisc, sub);
+        text_r(ui, line, 13, C_MUTED, 0);
+        snprintf(line, sizeof line,
+                 "تخفیف کل فاکتور %s (%s تومان) · مالیات %s · "
+                 "مبلغ نهایی %s · پرداخت‌شده %s · مانده %s تومان",
+                 pct, disc, taxv, total, paid, rem);
         text_r(ui, line, 13, C_MUTED, 0);
     }
     if (info.note[0]) text_r(ui, info.note, 13, C_MUTED, 0);
@@ -4055,6 +4160,42 @@ static void detail_view(cui_ctx *ui) {
                                        "تخفیف ٪","مبلغ تخفیف","جمع خالص"};
         render_grid(ui, &t, heads, 6, "doc-lines");
         hl_table_free(&t);
+    }
+    text_r(ui, "پرداخت‌های مرتبط با این فاکتور", 15, C_TEXT, 1);
+    {
+        static hl_profile_event pays[128];
+        int np = 0;
+        if (hl_document_payments(A.db, doc_id, pays, 128, &np) != HL_OK)
+            np = 0;
+        if (!np)
+            text_r(ui, "پرداختی برای این فاکتور ثبت نشده است.",
+                   13, C_MUTED, 0);
+        for (int i = 0; i < np; i++) {
+            const hl_profile_event *e = &pays[i];
+            char ts_fa[64], amount[64], pline[640];
+            hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                       e->created_at_jalali);
+            hl_format_money(amount, sizeof amount, e->amount);
+            snprintf(pline, sizeof pline,
+                     "%s %s%.63s · %s تومان · %.100s · %s · ثبت‌کننده: %.100s · مسئول: %.100s",
+                     e->is_receipt ? "دریافت" : "پرداخت",
+                     e->type == HL_PROFILE_EVENT_IMMEDIATE
+                         ? "تسویه نقدی فاکتور " : "",
+                     e->number, amount, e->cash_account, ts_fa,
+                     e->created_by, e->assigned_to);
+            char scope[64];
+            snprintf(scope, sizeof scope, "detail-pay-%d-%lld", i,
+                     (long long)e->document_id);
+            cui_push_id(ui, scope);
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                    .pad_x = 12, .pad_y = 8, .gap = 2,
+                    .bg = C_SURFACE, .border = 1,
+                    .border_color = C_BORDER, .radius = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, pline, 13, C_TEXT, 0);
+            }
+            cui_pop_id(ui);
+        }
     }
     card_end(ui);
 }
@@ -7410,6 +7551,8 @@ int main(int argc, char **argv) {
             A.sel_user_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--contact-id") && i + 1 < argc)
             A.sel_contact_id = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--document-id") && i + 1 < argc)
+            A.sel_document_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--attachment-id") && i + 1 < argc)
             A.att_viewer_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--picker") && i + 1 < argc) {

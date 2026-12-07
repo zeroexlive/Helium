@@ -372,7 +372,16 @@ typedef struct {
     hl_money total, amount, paid, remaining;
     char created_at[32];        /* canonical UTC, ordering key */
     char created_at_jalali[32]; /* stored Jalali YYYY/MM/DD HH:MM:SS */
+    /* Invoice-block counts (invoice events only, 0 otherwise):
+     * line items, related payments (allocated + immediate),
+     * payment screenshots and the first screenshot id (block cover). */
+    int item_count, payment_count, attachment_count;
+    int64_t first_attachment_id;
 } hl_profile_event;
+/* Payments related to one invoice (allocated + immediate settlement)
+ * in chronological order, as profile events. */
+int hl_document_payments(hl_db *db, int64_t document_id,
+                         hl_profile_event *out, int cap, int *count);
 /* Timeline grouped by invoice in chronological order (descending != 0
  * reverses groups and related events): invoice first, then its
  * allocated receipts/payments, immediate settlement and returns in

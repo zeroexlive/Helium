@@ -1411,6 +1411,34 @@ static int buyer_profiles_and_attachments(void) {
     hl_attachment_free(data); data = NULL;
     CHECK(hl_buyer_profile_get(db, buyer, &prof) == HL_OK &&
           prof.attachment_count == 3);
+    /* Invoice-block counts + cover, and document payments list. */
+    CHECK(hl_buyer_profile_timeline(db, buyer, HL_PROFILE_INVOICES, 0,
+                                    ev, 16, &n) == HL_OK && n == 3);
+    CHECK(ev[0].document_id == a_id && ev[0].item_count == 1 &&
+          ev[0].payment_count == 2 && ev[0].attachment_count == 3 &&
+          ev[0].first_attachment_id == att1);
+    CHECK(ev[1].document_id == b_id && ev[1].item_count == 1 &&
+          ev[1].payment_count == 1 && ev[1].attachment_count == 0 &&
+          ev[1].first_attachment_id == 0);
+    hl_profile_event pays[8]; int np = 0;
+    CHECK(hl_document_payments(db, a_id, pays, 8, &np) == HL_OK &&
+          np == 2);
+    CHECK(pays[0].type == HL_PROFILE_EVENT_IMMEDIATE &&
+          pays[0].amount == 200000);
+    CHECK(pays[1].type == HL_PROFILE_EVENT_PAYMENT &&
+          pays[1].document_id == pay1 && pays[1].amount == 100000);
+    CHECK(hl_document_payments(db, 999999, pays, 8, &np) ==
+          HL_ERR_NOT_FOUND);
+    /* Void invoice still appears as a labeled block. */
+    hl_invoice sale_v = {.kind = HL_DOC_SALE, .contact_id = buyer,
+        .warehouse_id = wh, .date = "2026-01-12",
+        .idempotency_key = "buyer-void", .lines = &l1, .line_count = 1};
+    int64_t v_id;
+    CHECK(hl_post_invoice(db, &sale_v, &v_id) == HL_OK);
+    CHECK(hl_void_document(db, v_id, "اشتباه") == HL_OK);
+    CHECK(hl_buyer_profile_timeline(db, buyer, HL_PROFILE_INVOICES, 0,
+                                    ev, 16, &n) == HL_OK && n == 4);
+    CHECK(ev[3].document_id == v_id && !strcmp(ev[3].status, "voided"));
     /* Invalid magic (extension lies), oversize, wrong payment. */
     static const unsigned char not_image[] = "not an image at all......";
     int64_t dummy = 0;

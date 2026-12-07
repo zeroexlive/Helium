@@ -1,6 +1,23 @@
 # Changelog
 
 ## Unreleased
+- Buyer-profile invoice blocks: invoices (and returns) on the buyer /
+  supplier profile are now Instagram-like status-labeled blocks in
+  chronological order (oldest/newest toggle kept) in a responsive
+  grid. Each block shows a cover (first payment screenshot, or a
+  placeholder), status chip (پرداخت‌شده / پرداخت جزئی / پرداخت‌نشده /
+  پیش‌نویس / پیش‌فاکتور / قطعی / ابطال‌شده / مرجوعی), number, kind,
+  Jalali timestamp, total, paid/remaining, and item/payment/
+  screenshot counts; the whole hoverable block opens invoice detail.
+  Payments (related + standalone) stay listed below the blocks;
+  همه/فاکتورها/پرداخت‌ها filters keep working. Invoice detail now
+  always shows the full price breakdown (gross, item discounts,
+  subtotal, whole-invoice discount %/amount, tax, total/paid/
+  remaining) and a related-payments list (allocated + immediate,
+  amount/cash/Jalali timestamp) beside items/prices/discounts and
+  payment screenshots. Core timeline events carry block counts and
+  the cover attachment id; new `hl_document_payments` API. Network
+  protocol bumped to v5: older hosts/clients must upgrade together.
 - Buyer profiles + payment screenshots: the contact dossier is now a
   buyer profile (پروفایل خریدار; suppliers get the same profile with
   purchase invoices/payments) reachable from the contacts list and

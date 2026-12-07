@@ -9,7 +9,7 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v4 (older clients/hosts are rejected at hello/frame
+ * Wire protocol v5 (older clients/hosts are rejected at hello/frame
  * version check rather than misparsing buyer-profile/attachment fields):
  * 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
@@ -107,6 +107,7 @@
 #undef hl_user_profile_get
 #undef hl_buyer_profile_get
 #undef hl_buyer_profile_timeline
+#undef hl_document_payments
 #undef hl_contact_details_get
 #undef hl_contact_details_update
 #undef hl_attachment_add
@@ -126,7 +127,7 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 4
+#define HL_NET_PROTOCOL 5
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
 #define HL_NET_REQ_MAX (12u * 1024u * 1024u)   /* client -> host: 10 MiB screenshot + fields */
 #define HL_NET_STR_MAX (64u * 1024u)
@@ -1942,6 +1943,7 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"user_profile", PERM_READ}, {"list_user_profiles", PERM_READ},
     {"user_timeline", PERM_READ}, {"buyer_profile", PERM_READ},
     {"buyer_timeline", PERM_READ}, {"contact_details", PERM_READ},
+    {"document_payments", PERM_READ},
     {"attachment_list", PERM_READ}, {"attachment_get", PERM_READ},
     {"startup_state", PERM_READ}, {"license_notifications", PERM_READ},
     {"export_invoice_pdf", PERM_READ}, {"export_report_pdf", PERM_READ},
@@ -2022,6 +2024,10 @@ static void enc_profile_event(Buf *b, const hl_profile_event *e) {
     buf_i64(b, e->paid);
     buf_str(b, e->created_at);
     buf_str(b, e->created_at_jalali);
+    buf_i64(b, e->item_count);
+    buf_i64(b, e->payment_count);
+    buf_i64(b, e->attachment_count);
+    buf_i64(b, e->first_attachment_id);
 }
 static void enc_buyer_profile(Buf *b, const hl_buyer_profile *p) {
     buf_i64(b, p->id);
@@ -2662,6 +2668,21 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
         rc = rd.err || !items ? HL_ERR_VALIDATION
                               : hl_local_buyer_profile_timeline(
                                     db, id, filter, descending, items, cap, &n);
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            for (int i = 0; i < n; i++) enc_profile_event(resp, &items[i]);
+        }
+        free(items);
+    } else if (!strcmp(method, "document_payments")) {
+        int64_t id = RI();
+        int cap = (int)RI();
+        if (cap < 0 || cap > 2048) cap = 2048;
+        hl_profile_event *items =
+            malloc(sizeof *items * (size_t)(cap ? cap : 1));
+        int n = 0;
+        rc = rd.err || !items ? HL_ERR_VALIDATION
+                              : hl_local_document_payments(db, id, items,
+                                                           cap, &n);
         if (rc == HL_OK) {
             buf_i64(resp, n);
             for (int i = 0; i < n; i++) enc_profile_event(resp, &items[i]);
@@ -3749,6 +3770,10 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
             rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
             rd_str_into(&resp, ev.created_at_jalali,
                         sizeof ev.created_at_jalali);
+            ev.item_count = (int)rd_i64(&resp);
+            ev.payment_count = (int)rd_i64(&resp);
+            ev.attachment_count = (int)rd_i64(&resp);
+            ev.first_attachment_id = rd_i64(&resp);
             if (i < fill && out) out[i] = ev;
         }
         if (count) *count = fill;
@@ -3837,6 +3862,58 @@ int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
             rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
             rd_str_into(&resp, ev.created_at_jalali,
                         sizeof ev.created_at_jalali);
+            ev.item_count = (int)rd_i64(&resp);
+            ev.payment_count = (int)rd_i64(&resp);
+            ev.attachment_count = (int)rd_i64(&resp);
+            ev.first_attachment_id = rd_i64(&resp);
+            if (i < fill && out) out[i] = ev;
+        }
+        if (count) *count = fill;
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_document_payments(hl_db *db, int64_t document_id,
+                         hl_profile_event *out, int cap, int *count) {
+    if (!REMOTE(db))
+        return hl_local_document_payments(db, document_id, out, cap, count);
+    REQ_BEGIN;
+    buf_i64(&req, document_id);
+    buf_i64(&req, cap);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "document_payments", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        int n = (int)rd_i64(&resp);
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < n; i++) {
+            hl_profile_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = (int)rd_i64(&resp);
+            ev.document_id = rd_i64(&resp);
+            ev.related_document_id = rd_i64(&resp);
+            ev.kind = (int)rd_i64(&resp);
+            ev.is_receipt = (int)rd_i64(&resp);
+            rd_str_into(&resp, ev.number, sizeof ev.number);
+            rd_str_into(&resp, ev.contact, sizeof ev.contact);
+            rd_str_into(&resp, ev.cash_account, sizeof ev.cash_account);
+            rd_str_into(&resp, ev.status, sizeof ev.status);
+            ev.created_by_user_id = rd_i64(&resp);
+            ev.assigned_user_id = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_by, sizeof ev.created_by);
+            rd_str_into(&resp, ev.assigned_to, sizeof ev.assigned_to);
+            ev.total = rd_i64(&resp);
+            ev.amount = rd_i64(&resp);
+            ev.remaining = rd_i64(&resp);
+            ev.paid = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
+            rd_str_into(&resp, ev.created_at_jalali,
+                        sizeof ev.created_at_jalali);
+            ev.item_count = (int)rd_i64(&resp);
+            ev.payment_count = (int)rd_i64(&resp);
+            ev.attachment_count = (int)rd_i64(&resp);
+            ev.first_attachment_id = rd_i64(&resp);
             if (i < fill && out) out[i] = ev;
         }
         if (count) *count = fill;

@@ -381,7 +381,7 @@ CHECK(table.rows >= 16);
     CHECK(hl_user_profile_timeline(clients[0], acc2_id, HL_PROFILE_ALL, 0,
                                    ev, 64, &nev) == HL_ERR_PERMISSION);
 
-    /* Buyer profile + payment screenshot over RPC (protocol v4):
+    /* Buyer profile + payment screenshot over RPC (protocol v5):
      * upload/download bytes, host stamps creator. */
     static const unsigned char net_png[] = {
         137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,
@@ -432,6 +432,24 @@ CHECK(table.rows >= 16);
     /* Host sees the same BLOB. */
     CHECK(hl_attachment_list(host, prof_doc, atts, 4, &natt) == HL_OK &&
           natt == 1);
+    /* Invoice-block counts/cover + document payments over RPC. */
+    CHECK(hl_buyer_profile_timeline(clients[0], net_contact,
+                                    HL_PROFILE_INVOICES, 0, bev, 16,
+                                    &nb) == HL_OK);
+    int saw_block = 0;
+    for (int i = 0; i < nb; i++)
+        if (bev[i].document_id == prof_doc && bev[i].item_count >= 1 &&
+            bev[i].payment_count >= 1 && bev[i].attachment_count == 1 &&
+            bev[i].first_attachment_id == net_att)
+            saw_block = 1;
+    CHECK(saw_block);
+    hl_profile_event dpays[8]; int ndp = 0;
+    CHECK(hl_document_payments(clients[0], prof_doc, dpays, 8, &ndp) ==
+          HL_OK && ndp >= 1);
+    int saw_dpay = 0;
+    for (int i = 0; i < ndp; i++)
+        if (dpays[i].document_id == prof_pay) saw_dpay = 1;
+    CHECK(saw_dpay);
 
     /* Client-local appearance setting stays on the client. */
     CHECK(hl_set_setting(clients[0], "ui.zoom", "125") == HL_OK);

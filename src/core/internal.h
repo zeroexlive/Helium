@@ -122,6 +122,7 @@ int hl_local_list_user_profiles(hl_db *db, hl_user_profile *out, int cap, int *c
 int hl_local_user_profile_timeline(hl_db *db, int64_t user_id, int filter, int descending, hl_profile_event *out, int cap, int *count);
 int hl_local_buyer_profile_get(hl_db *db, int64_t contact_id, hl_buyer_profile *out);
 int hl_local_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter, int descending, hl_buyer_event *out, int cap, int *count);
+int hl_local_document_payments(hl_db *db, int64_t document_id, hl_profile_event *out, int cap, int *count);
 int hl_local_contact_details_get(hl_db *db, int64_t contact_id, hl_contact_details *out);
 int hl_local_contact_details_update(hl_db *db, int64_t contact_id, const hl_contact_details *details);
 int hl_local_attachment_add(hl_db *db, int64_t document_id, int64_t payment_document_id, const char *filename, const unsigned char *data, size_t size, const char *note, int64_t assigned_user_id, int64_t *out_id);
@@ -226,6 +227,7 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_user_profile_timeline hl_local_user_profile_timeline
 #define hl_buyer_profile_get hl_local_buyer_profile_get
 #define hl_buyer_profile_timeline hl_local_buyer_profile_timeline
+#define hl_document_payments hl_local_document_payments
 #define hl_contact_details_get hl_local_contact_details_get
 #define hl_contact_details_update hl_local_contact_details_update
 #define hl_attachment_add hl_local_attachment_add
