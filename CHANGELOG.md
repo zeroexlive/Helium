@@ -1,5 +1,16 @@
 # Changelog
 ## Unreleased
+- Design system applied to every app page (79 routes audited against
+  the approved dashboard): shared page header (mint icon tile + 28
+  title + subtitle, contextual primary-action icon, redundant
+  overview button removed), cards radius 16 with resting shadow,
+  section titles with mint icon tiles, mint rounded table headers
+  with deep-green labels, dark-aware status chips, icon-tile empty
+  states, outline pagination with disabled states, report cards and
+  settings/network/license/invoice sections in the same component
+  language. Legacy slate table-header/zebra colors removed. Dark,
+  accent, high-contrast, zoom, responsive and hover/pressed states
+  preserved; no functionality changes.
 - Windows camera support for barcode scanning: the scan dialog now
   captures live video on Windows via Media Foundation
   (IMFSourceReader worker thread, device enumeration with friendly
