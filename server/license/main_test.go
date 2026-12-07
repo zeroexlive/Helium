@@ -280,7 +280,7 @@ func TestAdminAuthAndCSRF(t *testing.T) {
 	}
 	defer resp.Body.Close()
 	page, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != 200 || !strings.Contains(string(page), "Helium License Admin") {
+	if resp.StatusCode != 200 || !strings.Contains(string(page), "پنل مدیریت هلیوم") {
 		t.Fatalf("admin page status %d", resp.StatusCode)
 	}
 	if strings.Contains(string(page), "http://") || strings.Contains(string(page), "https://cdn") {

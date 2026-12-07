@@ -24,18 +24,23 @@ const sessionCookie = "helium_admin_session"
 const sessionTTL = 12 * time.Hour
 
 type sessionPayload struct {
-	Exp  int64  `json:"exp"`
-	CSRF string `json:"csrf"`
+	Exp   int64  `json:"exp"`
+	CSRF  string `json:"csrf"`
+	Scope string `json:"scope,omitempty"` // full | pending2fa | enroll
 }
 
-func (s *server) makeSession() (cookieValue, csrf string, err error) {
+func (s *server) makeSession(scope string, ttl time.Duration) (cookieValue, csrf string, err error) {
 	csrf, err = randomToken(32)
 	if err != nil {
 		return "", "", err
 	}
+	if scope == "" {
+		scope = sessionScopeFull
+	}
 	payload, err := json.Marshal(sessionPayload{
-		Exp:  s.cfg.Now().Add(sessionTTL).Unix(),
-		CSRF: csrf,
+		Exp:   s.cfg.Now().Add(ttl).Unix(),
+		CSRF:  csrf,
+		Scope: scope,
 	})
 	if err != nil {
 		return "", "", err
@@ -131,20 +136,39 @@ func (s *server) handleAdminLogin(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusUnauthorized, "invalid_credentials")
 		return
 	}
-	cookieValue, csrf, err := s.makeSession()
+	state := s.twoFactorState()
+	if state.enabled {
+		// Password accepted; a second factor is still required. The
+		// pending session cannot access the admin API.
+		csrf, err := s.setSessionCookie(w, r, sessionScopePending, pending2FATTL)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		s.audit("admin", "admin.login_2fa_pending", "ip="+s.clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "two_factor_required": true, "csrf_token": csrf,
+		})
+		return
+	}
+	if s.cfg.Require2FA {
+		// Enrollment is mandatory before any admin API access.
+		csrf, err := s.setSessionCookie(w, r, sessionScopeEnroll, enrollSessionTTL)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal_error")
+			return
+		}
+		s.audit("admin", "admin.login_enroll_required", "ip="+s.clientIP(r))
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "enrollment_required": true, "csrf_token": csrf,
+		})
+		return
+	}
+	csrf, err := s.setSessionCookie(w, r, sessionScopeFull, sessionTTL)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookie,
-		Value:    cookieValue,
-		Path:     "/",
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   requestIsHTTPS(r),
-		MaxAge:   int(sessionTTL.Seconds()),
-	})
 	s.audit("admin", "admin.login", "ip="+s.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "csrf_token": csrf})
 }
@@ -176,9 +200,23 @@ func (s *server) handleAdminMe(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "authenticated": false})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true, "authenticated": true, "csrf_token": sess.CSRF,
-	})
+	switch sess.Scope {
+	case sessionScopePending:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "authenticated": false, "two_factor_required": true,
+			"csrf_token": sess.CSRF,
+		})
+	case sessionScopeEnroll:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "authenticated": false, "enrollment_required": true,
+			"csrf_token": sess.CSRF,
+		})
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok": true, "authenticated": true, "csrf_token": sess.CSRF,
+			"two_factor_enabled": s.twoFactorState().enabled,
+		})
+	}
 }
 
 func (s *server) checkCSRF(w http.ResponseWriter, r *http.Request, sess sessionPayload) bool {
@@ -220,8 +258,26 @@ func (s *server) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	path := strings.TrimPrefix(r.URL.Path, "/admin/api/")
 	parts := strings.Split(strings.Trim(path, "/"), "/")
+	if sess.Scope == sessionScopePending {
+		writeError(w, http.StatusUnauthorized, "two_factor_required")
+		return
+	}
+	if sess.Scope == sessionScopeEnroll && !isSecurityPath(path) {
+		writeError(w, http.StatusForbidden, "enrollment_required")
+		return
+	}
 
 	switch {
+	case path == "security" && r.Method == http.MethodGet:
+		s.adminSecurityStatus(w, r)
+	case path == "security/2fa/enroll" && r.Method == http.MethodPost:
+		s.admin2FAEnroll(w, r)
+	case path == "security/2fa/confirm" && r.Method == http.MethodPost:
+		s.admin2FAConfirm(w, r)
+	case path == "security/2fa/disable" && r.Method == http.MethodPost:
+		s.admin2FADisable(w, r)
+	case path == "security/2fa/recovery" && r.Method == http.MethodPost:
+		s.admin2FARegenerateRecovery(w, r)
 	case path == "stats" && r.Method == http.MethodGet:
 		s.adminStats(w, r)
 	case path == "businesses" && r.Method == http.MethodGet:

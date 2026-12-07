@@ -196,10 +196,10 @@ static int register_vazirmatn(void) {
 }
 
 typedef struct { double r, g, b; } Color;
-static const Color C_TEXT = {0x17 / 255.0, 0x2b / 255.0, 0x2b / 255.0};
-static const Color C_MUTED = {0x64 / 255.0, 0x77 / 255.0, 0x78 / 255.0};
-static const Color C_ACCENT = {0x08 / 255.0, 0x7f / 255.0, 0x70 / 255.0};
-static const Color C_BORDER = {0xe2 / 255.0, 0xe8 / 255.0, 0xe7 / 255.0};
+static const Color C_TEXT = {0x11 / 255.0, 0x18 / 255.0, 0x27 / 255.0};
+static const Color C_MUTED = {0x6b / 255.0, 0x72 / 255.0, 0x80 / 255.0};
+static const Color C_ACCENT = {0x16 / 255.0, 0xa3 / 255.0, 0x4a / 255.0};
+static const Color C_BORDER = {0xe5 / 255.0, 0xe7 / 255.0, 0xeb / 255.0};
 static const Color C_SOFT = {0xf0 / 255.0, 0xf4 / 255.0, 0xf4 / 255.0};
 
 typedef struct {
@@ -259,7 +259,7 @@ static void hline(Pdf *p, double x, double y, double w, Color color) {
     cairo_stroke(p->cr);
 }
 
-/* Provided helium-mark logo (shared embedded asset, src/helium_mark_asset.h).
+/* Approved Helium logo (New Layouts v2, shared embedded asset).
  * Decoded from base64 in memory and handed to Cairo as a PNG stream;
  * any failure returns NULL so the invoice still renders with the
  * Helium text branding alone. */
@@ -273,12 +273,12 @@ static cairo_status_t png_read(void *closure, unsigned char *data,
     return CAIRO_STATUS_SUCCESS;
 }
 static cairo_surface_t *helium_logo_surface(void) {
-    size_t cap = strlen(HL_HELIUM_MARK_PNG_B64) * 3 / 4 + 4;
+    size_t cap = strlen(HL_HELIUM_LOGO_PNG_B64) * 3 / 4 + 4;
     unsigned char *png = malloc(cap);
     if (!png) return NULL;
     size_t out = 0;
     int val = 0, bits = -8;
-    for (const char *c = HL_HELIUM_MARK_PNG_B64; *c; c++) {
+    for (const char *c = HL_HELIUM_LOGO_PNG_B64; *c; c++) {
         int d;
         if (*c >= 'A' && *c <= 'Z') d = *c - 'A';
         else if (*c >= 'a' && *c <= 'z') d = *c - 'a' + 26;
@@ -396,7 +396,7 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     hl_fmt_date_fa(date_fa, sizeof date_fa, d.date);
     const char *biz = d.business[0] ? d.business : "کسب‌وکار";
     if (thermal) {
-        double logo_h = 54 * scale, logo_w = logo_h * 192.0 / 200.0;
+        double logo_w = cw * 0.72, logo_h = logo_w * 166.0 / 640.0;
         draw_logo(&p, logo_img, margin + (cw - logo_w) / 2, y, logo_w, logo_h);
         y += logo_h + 4 * scale;
         y += draw_text(&p, "Helium · هلیوم", margin, y, cw, 13, 1,
@@ -409,7 +409,7 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
         y += draw_text(&p, buf, margin, y, cw, 11, 0,
                        C_MUTED, PANGO_ALIGN_CENTER) + 8 * scale;
     } else {
-        double logo_h = 58 * scale, logo_w = logo_h * 192.0 / 200.0;
+        double logo_w = 150 * scale, logo_h = logo_w * 166.0 / 640.0 + 20 * scale;
         double meta_w = cw * 0.30;
         double title_w = cw - logo_w - 12 * scale - meta_w - 8 * scale;
         double tx = right - logo_w - 12 * scale - title_w;
@@ -633,7 +633,7 @@ int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
     /* Header: logo + Helium · هلیوم + business (right, RTL),
      * generated date on the left. */
     cairo_surface_t *logo_img = helium_logo_surface();
-    double logo_h = 52, logo_w = logo_h * 192.0 / 200.0;
+    double logo_w = 150, logo_h = logo_w * 166.0 / 640.0 + 14;
     draw_logo(&p, logo_img, right - logo_w, y, logo_w, logo_h);
     if (logo_img) cairo_surface_destroy(logo_img);
     double title_w = cw - logo_w - 12 - cw * 0.28;

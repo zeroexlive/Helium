@@ -61,6 +61,7 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `dashboard.new-sale` | فاکتور فروش جدید / فاکتور فروش | implemented | dispatch_action | origin_route |  |
 | `dashboard.new-purchase` | فاکتور خرید | implemented | dispatch_action | origin_route |  |
 | `dashboard.receipt` | دریافت وجه | implemented | dispatch_action | origin_route |  |
+| `dashboard.new-product` | افزودن کالا | implemented | dispatch_action | origin_route |  |
 | `dashboard.return` | ثبت مرجوعی | implemented | dispatch_action | origin_route |  |
 | `dashboard.net-sales` | فروش خالص | implemented | dispatch_action | origin_route |  |
 | `dashboard.receivables` | طلب از مشتریان | implemented | dispatch_action | origin_route |  |

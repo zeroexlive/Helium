@@ -102,10 +102,10 @@ Backup and restore are host-local only.
   replaced.
 - Clients pin the SHA-256 certificate fingerprint after explicit user
   confirmation. A mismatch hard-fails before the password is sent.
-- Typed, versioned, length-prefixed RPC protocol (v5; carries
+- Typed, versioned, length-prefixed RPC protocol (v6; carries
   per-item line discounts, document assignee, user and buyer
-  profile/timeline reads, contact details, and payment-screenshot
-  attachment upload/download — older hosts/clients are rejected and
+  profile/timeline reads, contact details, payment-screenshot
+  attachment upload/download, and dashboard-home aggregates — older hosts/clients are rejected and
   must upgrade together) with frame limits (16 MiB frame, 12 MiB
   client request so a 10 MiB screenshot fits) and timeouts. Clients
   cannot send arbitrary SQL, file paths, or raw C structs. Attachment

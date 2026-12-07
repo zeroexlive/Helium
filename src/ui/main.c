@@ -1,6 +1,8 @@
-/* Helium (هلیوم) native CUI shell. Layout/tokens follow the design kit
- * screenshots: 224px right RTL sidebar, 65px header, canvas #f5f7f8,
- * accent #087f70, 12px cards. All data comes from helium-core/SQLite. */
+/* Helium (هلیوم) native CUI shell. Layout/tokens follow the approved
+ * New Layouts v2 design system (Lucas, 2026-12-07): deep green
+ * #064E3B, primary #16A34A, mint #DCFCE7, canvas #F3F4F6, text
+ * #111827, Vazirmatn, radius 4/8/12/16, spacing 4/8/12/16/24/32.
+ * All data comes from helium-core/SQLite. */
 #include "helium.h"
 #include "routes.h"
 #include "text_edit.h"
@@ -71,6 +73,7 @@ typedef struct {
     int64_t pick_assignee_id, sel_user_id;
     int profile_filter, profile_desc;
     int buyer_filter, buyer_desc;
+    int dash_range; /* HL_DASH_RANGE_* selector */
     /* payment screenshot attachments */
     char att_caption[256];
     char att_staged_path[1024], att_staged_caption[256];
@@ -167,7 +170,7 @@ static void set_status_err(void);
 static void open_document_detail(int64_t doc_id);
 static void dispatch_action(const char *action_id, int entity_kind,
                             int64_t entity_id, const char *origin_route);
-static cui_texture ob_mark_texture(cui_ctx *ui); /* provided logo, below */
+static cui_texture logo_texture(cui_ctx *ui); /* approved logo, below */
 static void request_nav(const char *route_id);
 static void ob_action(const char *action_id);
 static int is_onboarding_route(const char *id);
@@ -434,23 +437,26 @@ static const char *icon_for(const char *name) {
     if (!strcmp(name, "print")) return CUI_ICON_PRINTER;
     return CUI_ICON_CHEVRON_LEFT;
 }
-/* Palette from assets/tokens.json */
-static cui_color C_CANVAS, C_SURFACE, C_TEXT, C_MUTED, C_BORDER, C_ACCENT, C_SOFT, C_DANGER, C_WARN;
+/* Approved design tokens (New Layouts v2 board; assets/tokens.json). */
+static cui_color C_CANVAS, C_SURFACE, C_TEXT, C_MUTED, C_BORDER, C_ACCENT,
+    C_SOFT, C_DANGER, C_WARN, C_DEEP, C_INFO, C_SUCCESS;
 static void palette(void) {
     if (A.dark) {
-        C_CANVAS = CUI_RGB(0x111b20); C_SURFACE = CUI_RGB(0x1a282e);
-        C_TEXT = CUI_RGB(0xe4efee); C_MUTED = CUI_RGB(0x9eb2b4);
-        C_BORDER = CUI_RGB(0x324348); C_ACCENT = CUI_RGB(0x4cc8af);
-        C_SOFT = CUI_RGB(0x173a35);
+        C_CANVAS = CUI_RGB(0x0c1713); C_SURFACE = CUI_RGB(0x14231d);
+        C_TEXT = CUI_RGB(0xecfdf5); C_MUTED = CUI_RGB(0x9fb3aa);
+        C_BORDER = CUI_RGB(0x24473a); C_ACCENT = CUI_RGB(0x22c55e);
+        C_SOFT = CUI_RGB(0x123b2a); C_DEEP = CUI_RGB(0x16a34a);
     } else {
-        C_CANVAS = CUI_RGB(0xf5f7f8); C_SURFACE = CUI_RGB(0xffffff);
-        C_TEXT = CUI_RGB(0x172b2b); C_MUTED = CUI_RGB(0x647778);
-        C_BORDER = CUI_RGB(0xe2e8e7); C_ACCENT = CUI_RGB(0x087f70);
-        C_SOFT = CUI_RGB(0xe5f5f0);
+        C_CANVAS = CUI_RGB(0xf3f4f6); C_SURFACE = CUI_RGB(0xffffff);
+        C_TEXT = CUI_RGB(0x111827); C_MUTED = CUI_RGB(0x6b7280);
+        C_BORDER = CUI_RGB(0xe5e7eb); C_ACCENT = CUI_RGB(0x16a34a);
+        C_SOFT = CUI_RGB(0xdcfce7); C_DEEP = CUI_RGB(0x064e3b);
     }
-    C_DANGER = CUI_RGB(0xb74242); C_WARN = CUI_RGB(0x9a681e);
-    /* Accent presets + optional custom HEX (contrast-validated on apply). */
-    static const unsigned presets[6] = {0x087f70, 0x2563eb, 0x7c3aed,
+    C_DANGER = CUI_RGB(0xef4444); C_WARN = CUI_RGB(0xf59e0b);
+    C_INFO = CUI_RGB(0x0ea5e9); C_SUCCESS = CUI_RGB(0x22c55e);
+    /* Accent presets + optional custom HEX (contrast-validated on apply).
+     * Preset 0 is the approved primary green. */
+    static const unsigned presets[6] = {0x16a34a, 0x2563eb, 0x7c3aed,
                                         0xdb2777, 0xea580c, 0x0f766e};
     int ai = P_.accent < 0 || P_.accent > 5 ? 0 : P_.accent;
     unsigned accent = presets[ai];
@@ -475,7 +481,7 @@ static void apply_theme(cui_ctx *ui) {
     t->colors[CUI_TOKEN_BACKGROUND] = C_CANVAS;
     t->colors[CUI_TOKEN_SURFACE] = C_SURFACE;
     t->colors[CUI_TOKEN_SURFACE_RAISED] = C_SURFACE;
-    t->colors[CUI_TOKEN_SURFACE_MUTED] = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4);
+    t->colors[CUI_TOKEN_SURFACE_MUTED] = A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xf3f4f6);
     t->colors[CUI_TOKEN_FOREGROUND] = C_TEXT;
     t->colors[CUI_TOKEN_TEXT_SECONDARY] = C_MUTED;
     t->colors[CUI_TOKEN_TEXT_MUTED] = C_MUTED;
@@ -488,12 +494,22 @@ static void apply_theme(cui_ctx *ui) {
     t->colors[CUI_TOKEN_ACCENT_FOREGROUND] = CUI_RGB(0xffffff);
     t->colors[CUI_TOKEN_DANGER] = C_DANGER;
     t->colors[CUI_TOKEN_WARNING] = C_WARN;
-    t->colors[CUI_TOKEN_SUCCESS] = C_ACCENT;
+    t->colors[CUI_TOKEN_SUCCESS] = C_SUCCESS;
+    t->colors[CUI_TOKEN_INFO] = C_INFO;
+    t->colors[CUI_TOKEN_HOVER] = C_SOFT;
+    t->colors[CUI_TOKEN_FOCUS_RING] = C_ACCENT;
+    t->colors[CUI_TOKEN_SERIES_1] = C_DEEP;
+    t->colors[CUI_TOKEN_SERIES_2] = C_ACCENT;
+    t->colors[CUI_TOKEN_SERIES_3] = C_SUCCESS;
+    t->colors[CUI_TOKEN_SERIES_4] = C_INFO;
+    t->colors[CUI_TOKEN_SERIES_5] = C_WARN;
+    t->colors[CUI_TOKEN_SERIES_6] = C_DANGER;
     t->radius_control = P_.radius > 4 ? P_.radius - 4 : P_.radius;
     t->radius_panel = P_.radius; t->radius_surface = P_.radius;
     t->text_xs = P_.font_size - 3; t->text_sm = P_.font_size - 2;
     t->text_body = P_.font_size; t->text_lg = P_.font_size + 2;
-    t->heading[0] = 30; t->heading[1] = 22; t->heading[2] = 16; t->heading[3] = 14;
+    /* Vazirmatn type scale: h1 32 / h2 24 / h3 20 / h4 16. */
+    t->heading[0] = 32; t->heading[1] = 24; t->heading[2] = 20; t->heading[3] = 16;
     {
         float base = P_.density == 1 ? 34 : P_.density == 2 ? 46 : 40;
         t->control_md = zpx_min(base, 30);
@@ -592,29 +608,33 @@ static void card_begin(cui_ctx *ui, const char *id) {
         .direction = CUI_DIRECTION_RTL});
 }
 static void card_end(cui_ctx *ui) { cui_box_end(ui); }
-/* Branded invoice header (print preview + invoice detail): the actual
- * provided helium-mark logo on a white tile (readable in dark mode),
- * the user's business name from DB, and "Helium · هلیوم". Painted on
- * a canvas for exact RTL placement; scales with zoom. */
+/* Branded invoice header (print preview + invoice detail): the
+ * approved Helium logo (New Layouts v2) on a white tile (wordmark is
+ * dark green, readable in dark mode), the user's business name from
+ * DB, and "Helium · هلیوم". Painted on a canvas for exact RTL
+ * placement; scales with zoom. */
 typedef struct { char biz[128]; } BrandPaint;
 static void invoice_brand_paint(cui_ctx *ui, cui_rect r, void *user) {
     BrandPaint *b = user;
     float z = zoom_factor();
     cui_push_clip(ui, r);
-    float tile = 54 * z;
-    if (tile > r.h) tile = r.h;
-    cui_rect tr = {r.x + r.w - tile, r.y + (r.h - tile) / 2, tile, tile};
+    float tile_w = 168 * z, tile_h = 52 * z;
+    if (tile_h > r.h) { tile_h = r.h; tile_w = tile_h * 168.0f / 52.0f; }
+    if (tile_w > r.w * 0.55f) { tile_w = r.w * 0.55f; tile_h = tile_w * 52.0f / 168.0f; }
+    cui_rect tr = {r.x + r.w - tile_w, r.y + (r.h - tile_h) / 2, tile_w, tile_h};
     cui_draw_rect(ui, tr, CUI_CORNERS(12 * z), CUI_RGB(0xffffff));
-    cui_texture tex = ob_mark_texture(ui);
+    cui_texture tex = logo_texture(ui);
     if (tex) {
-        float pad = 5 * z, box = tile - 2 * pad;
-        float ih = box, iw = box * 192.0f / 200.0f;
+        float pad = 7 * z;
+        float iw = tile_w - 2 * pad, ih = iw * 166.0f / 640.0f;
+        if (ih > tile_h - 2 * pad) { ih = tile_h - 2 * pad; iw = ih * 640.0f / 166.0f; }
         cui_draw_image(ui, tex,
-                       (cui_rect){tr.x + (tile - iw) / 2, tr.y + pad, iw, ih},
+                       (cui_rect){tr.x + (tile_w - iw) / 2,
+                                  tr.y + (tile_h - ih) / 2, iw, ih},
                        (cui_rect){0, 0, 1, 1}, CUI_CORNERS(0),
                        CUI_RGB(0xffffff));
     }
-    float tx = tr.x - 12 * z; /* right edge of the text block */
+    float tx = tr.x - 14 * z; /* right edge of the text block */
     float fs = 18 * z;
     cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, b->biz, -1);
     cui_draw_text(ui, CUI_FONT_MEDIUM, fs,
@@ -634,6 +654,29 @@ static void invoice_brand_header(cui_ctx *ui) {
     cui_canvas(ui, "invoice-brand", CUI_FILL, CUI_PX(zpx_min(58, 48)),
                invoice_brand_paint, &bp, sizeof bp);
 }
+/* Approved logo canvas: mode 1 = full logo (white tile in dark mode
+ * so the dark-green wordmark stays readable), mode 0 = H mark only
+ * (UV crop of the same provided artwork). */
+typedef struct { int full; } LogoPaint;
+static void logo_paint(cui_ctx *ui, cui_rect r, void *user) {
+    LogoPaint *lp = user;
+    cui_texture tex = logo_texture(ui);
+    if (lp->full && A.dark)
+        cui_draw_rect(ui, r, CUI_CORNERS(10), CUI_RGB(0xffffff));
+    if (!tex) {
+        cui_draw_rect(ui, r, CUI_CORNERS(10), C_DEEP);
+        return;
+    }
+    float pad = lp->full && A.dark ? 5 : 0;
+    cui_rect dst = {r.x + pad, r.y + pad, r.w - 2 * pad, r.h - 2 * pad};
+    cui_rect uv = lp->full ? (cui_rect){0, 0, 1, 1}
+                           : (cui_rect){0, 0, 0.3313f, 1};
+    cui_draw_image(ui, tex, dst, uv, CUI_CORNERS(0), CUI_RGB(0xffffff));
+}
+static void logo_canvas(cui_ctx *ui, const char *id, float w, float h, int full) {
+    LogoPaint lp = {full};
+    cui_canvas(ui, id, CUI_PX(w), CUI_PX(h), logo_paint, &lp, sizeof lp);
+}
 
 
 /* --- sidebar nav item painted on canvas for exact RTL placement --- */
@@ -641,8 +684,8 @@ typedef struct { char label[96]; const char *icon; int selected; } NavPaint;
 static void nav_paint(cui_ctx *ui, cui_rect r, void *user) {
     NavPaint *n = user;
     if (n->selected)
-        cui_draw_rect(ui, r, CUI_CORNERS(8), C_SOFT);
-    cui_color col = n->selected ? C_ACCENT : C_MUTED;
+        cui_draw_rect(ui, r, CUI_CORNERS(10), C_DEEP);
+    cui_color col = n->selected ? CUI_RGB(0xffffff) : C_MUTED;
     float z = zoom_factor();
     float fs = 14 * z;
     float icon = P_.icon_size * z;
@@ -663,16 +706,6 @@ static int nav_item(cui_ctx *ui, const char *id, const char *label, const char *
                                        CUI_PX(zpx_min(36, 30)), nav_paint, &np, sizeof np);
     return res.clicked;
 }
-static void logo_paint(cui_ctx *ui, cui_rect r, void *user) {
-    (void)user;
-    float s = r.w / 40.0f;
-    cui_draw_rect(ui, r, CUI_CORNERS(10 * s), C_ACCENT);
-    cui_color w = CUI_RGB(0xffffff);
-    cui_draw_rect(ui, (cui_rect){r.x + 9 * s, r.y + 9 * s, 7 * s, 22 * s}, CUI_CORNERS(2 * s), w);
-    cui_draw_rect(ui, (cui_rect){r.x + 21 * s, r.y + 9 * s, 10 * s, 9 * s}, CUI_CORNERS(2 * s), w);
-    cui_draw_rect(ui, (cui_rect){r.x + 21 * s, r.y + 22 * s, 10 * s, 9 * s}, CUI_CORNERS(2 * s), w);
-}
-
 /* --- Custom RTL text field -------------------------------------------------
  * CUI shaping joins static Persian text, but built-in inputs draw unshaped
  * (separated letters). This field stores logical-order UTF-8 in the caller's
@@ -1061,20 +1094,14 @@ static float sidebar_width_px(cui_ctx *ui) {
 static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 10,
                 .direction = CUI_DIRECTION_RTL) {
-            {
-                float logo = collapsed ? 36 : zpx_min(40, 36);
-                if (logo > 56) logo = 56;
-                cui_canvas(ui, "logo", CUI_PX(logo), CUI_PX(logo), logo_paint, NULL, 0);
-            }
-            if (!collapsed) {
-                cui_column(ui, .gap = 0) {
-                    cui_text(ui, A.prefs.language ? "Helium" : "هلیوم", .size = 20,
-                             .color = C_TEXT, .font = CUI_FONT_MEDIUM, .nowrap = true,
-                             .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
-                    cui_text(ui, "مدیریت کسب‌وکار", .size = 11, .color = C_MUTED,
-                             .nowrap = true, .align = CUI_TEXT_RIGHT,
-                             .direction = CUI_DIRECTION_RTL);
-                }
+            if (collapsed) {
+                logo_canvas(ui, "logo-mark", 40, 40, 0);
+            } else {
+                /* Approved full logo (mark + Helium wordmark). */
+                float lw = zpx(148);
+                if (lw > 190) lw = 190;
+                logo_canvas(ui, "logo-full", lw, lw * 166.0f / 640.0f +
+                            (A.dark ? 10 : 0), 1);
                 cui_spacer(ui);
             }
             if (!in_drawer && cui_icon_button(ui,
@@ -1092,7 +1119,7 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
         if (!collapsed) {
             cui_gap(ui, 8);
             cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad = 12, .gap = 10,
-                    .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
+                    .bg = A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xf3f4f6),
                     .border = 1, .border_color = C_BORDER, .radius = 10,
                     .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
                 char name[128] = "";
@@ -1199,6 +1226,27 @@ static void open_search_result(int kind, int64_t id) {
     else if (kind == HL_SEARCH_DOCUMENT) { A.sel_document_id = id; go("invoice-view"); }
 }
 static void header_icons(cui_ctx *ui) {
+    if (!bp_stacked(ui) &&
+        cui_button(ui, "عملیات سریع", .variant = CUI_BUTTON_PRIMARY,
+                   .icon = CUI_ICON_PLUS, .tooltip = "فاکتور فروش جدید"))
+        dispatch_action("dashboard.new-sale", HL_ENT_NONE, 0, "shell");
+    if (cui_icon_button(ui, CUI_ICON_CIRCLE_HELP, .variant = CUI_BUTTON_OUTLINE,
+                        .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                        .tooltip = "راهنما و میانبرها"))
+        cui_popover_toggle(ui, "help-menu");
+    cui_popover(ui, "help-menu", .placement = CUI_PLACE_BOTTOM_START,
+                .width = 300, .pad = 14, .gap = 8) {
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "راهنما و میانبرها", 15, C_TEXT, 1);
+            text_r(ui, "Ctrl+K — جست‌وجوی سراسری", 13, C_TEXT, 0);
+            text_r(ui, "Ctrl+N — مورد جدید در بخش جاری", 13, C_TEXT, 0);
+            text_r(ui, "Ctrl+S — ذخیره پیش‌نویس", 13, C_TEXT, 0);
+            text_r(ui, "Ctrl+P — چاپ / پیش‌نمایش", 13, C_TEXT, 0);
+            text_r(ui, "Ctrl+Plus / Ctrl+Minus / Ctrl+0 — بزرگ‌نمایی", 13, C_TEXT, 0);
+            text_r(ui, "داده‌ها روی همین دستگاه یا میزبان شبکه ذخیره می‌شوند.", 12, C_MUTED, 0);
+        }
+    }
     if (bp_stacked(ui) &&
         cui_icon_button(ui, CUI_ICON_MENU, .variant = CUI_BUTTON_OUTLINE,
                         .size = CUI_SIZE_SM, .tooltip = "ناوبری"))
@@ -1421,7 +1469,7 @@ static void header(cui_ctx *ui) {
                 text_r(ui, "هلیوم", 15, C_TEXT, 1);
             }
             rtl_input(ui, "global-search", A.search, sizeof A.search,
-                      "جست‌وجوی شخص، کالا، سند یا دستور…",
+                      "جستجو در هلیوم…  ⌘K",
                       CUI_FILL, 40, 1, 0, 1);
         }
     } else {
@@ -1435,7 +1483,7 @@ static void header(cui_ctx *ui) {
             header_icons(ui);
             rtl_input(ui, "global-search", A.search, sizeof A.search,
                       bp == HL_BP_COMPACT ? "جست‌وجو…"
-                                          : "جست‌وجوی شخص، کالا، سند یا دستور…",
+                                          : "جستجو در هلیوم…  ⌘K",
                       bp == HL_BP_COMPACT ? CUI_FILL : CUI_PX(300), 40, 1, 0, 1);
             if (bp == HL_BP_WIDE) {
                 cui_spacer(ui);
@@ -1496,135 +1544,497 @@ static void header(cui_ctx *ui) {
     }
 }
 
-/* --- dashboard --- */
-typedef struct { float sales[6], buys[6]; char labels[6][32]; } ChartPaint;
-static void chart_paint(cui_ctx *ui, cui_rect r, void *user) {
-    ChartPaint *c = user;
-    const char (*months)[32] = c->labels;
-    float base = r.y + r.h - 24, top = r.y + 8;
-    cui_draw_line(ui, (cui_vec2){r.x, base}, (cui_vec2){r.x + r.w, base}, 1, C_BORDER);
-    float slot = r.w / 6.0f;
-    for (int i = 0; i < 6; i++) {
-        /* RTL: first month at right */
-        float cx = r.x + slot * (i + 0.5f);
-        float hs = (base - top) * c->sales[i], hb = (base - top) * c->buys[i];
-        float bw = slot * 0.32f;
-        if (bw > 22) bw = 22;
-        if (bw < 6) bw = 6;
-        cui_draw_rect(ui, (cui_rect){cx - bw - 2, base - hs, bw, hs}, CUI_CORNERS(4), C_ACCENT);
-        cui_draw_rect(ui, (cui_rect){cx + 2, base - hb, bw, hb}, CUI_CORNERS(4),
-                      A.dark ? CUI_RGB(0x3d6b62) : CUI_RGB(0xa9cec4));
-        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 11, months[i], -1);
-        cui_draw_text(ui, CUI_FONT_BODY, 11, (cui_vec2){cx - m.width / 2, base + 6},
-                      C_MUTED, months[i], -1);
+/* --- dashboard (approved New Layouts v2) --- */
+typedef struct { float v[14]; cui_color col; } SparkPaint;
+static void spark_paint(cui_ctx *ui, cui_rect r, void *user) {
+    SparkPaint *sp = user;
+    float mx = 0.0001f, mn = 0;
+    for (int i = 0; i < 14; i++) {
+        if (sp->v[i] > mx) mx = sp->v[i];
+        if (sp->v[i] < mn) mn = sp->v[i];
+    }
+    cui_vec2 pts[14];
+    for (int i = 0; i < 14; i++) {
+        /* RTL: oldest at right, today at left. */
+        float x = r.x + r.w - (r.w * i / 13.0f);
+        float t = (sp->v[i] - mn) / (mx - mn > 0.0001f ? mx - mn : 1.0f);
+        pts[i] = (cui_vec2){x, r.y + r.h - 3 - t * (r.h - 8)};
+    }
+    cui_draw_polyline(ui, pts, 14, 2, sp->col, false);
+    cui_draw_circle(ui, pts[13], 3, sp->col);
+}
+static void dash_chip(cui_ctx *ui, const char *label, cui_color bg, cui_color fg) {
+    cui_box(ui, .pad_x = 10, .pad_y = 3, .bg = bg, .radius = 999) {
+        cui_text(ui, label, .size = 11, .color = fg, .font = CUI_FONT_MEDIUM,
+                 .nowrap = true, .direction = CUI_DIRECTION_RTL);
     }
 }
-static void metric_card(cui_ctx *ui, const char *label, hl_money value,
-                        const char *sub, const char *icon) {
-    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 18, .gap = 6,
-            .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
-            .direction = CUI_DIRECTION_RTL) {
+static void metric_card(cui_ctx *ui, const char *id, const char *label,
+                        hl_money value, hl_money yesterday,
+                        const hl_money spark[14], const char *icon,
+                        int invert_good) {
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 16, .gap = 6,
+            .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
+            .radius = 16, .direction = CUI_DIRECTION_RTL) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, label, 13, C_MUTED, 0);
+            text_r(ui, label, 14, C_TEXT, 1);
             cui_spacer(ui);
-            cui_icon(ui, icon, 18, C_ACCENT);
+            cui_box(ui, .width = CUI_PX(36), .height = CUI_PX(36),
+                    .bg = invert_good ? (A.dark ? CUI_RGB(0x3b1d1d)
+                                                : CUI_RGB(0xfee2e2))
+                                      : C_SOFT,
+                    .radius = 10, .align = CUI_ALIGN_CENTER,
+                    .justify = CUI_JUSTIFY_CENTER) {
+                cui_icon(ui, icon, 19,
+                         invert_good ? C_DANGER : C_ACCENT);
+            }
         }
-        char buf[128]; hl_format_money(buf, sizeof buf, value);
-        cui_text(ui, buf, .size = 24, .color = C_TEXT, .font = CUI_FONT_MEDIUM,
-                 .align = CUI_TEXT_RIGHT, .nowrap = true, .direction = CUI_DIRECTION_RTL);
-        text_r(ui, sub, 11, C_MUTED, 0);
+        char buf[160], amt[128];
+        hl_format_money(amt, sizeof amt, value);
+        snprintf(buf, sizeof buf, "%s تومان", amt);
+        cui_text(ui, buf, .size = 22, .color = C_TEXT,
+                 .font = CUI_FONT_MEDIUM, .align = CUI_TEXT_RIGHT,
+                 .nowrap = true, .direction = CUI_DIRECTION_RTL);
+        cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            if (yesterday == 0) {
+                dash_chip(ui, "—", A.dark ? CUI_RGB(0x1b2f27)
+                                          : CUI_RGB(0xf3f4f6), C_MUTED);
+            } else {
+                /* Percent change vs yesterday, integer tenths. */
+                int64_t diff = value - yesterday;
+                int64_t base = yesterday < 0 ? -yesterday : yesterday;
+                int64_t tenths = base ? diff * 1000 / base : 0;
+                int up = diff >= 0;
+                int good = invert_good ? !up : up;
+                char pct[64], num[32];
+                hl_format_money(num, sizeof num,
+                                (tenths < 0 ? -tenths : tenths) / 10);
+                snprintf(pct, sizeof pct, "%s %s٪", up ? "↑" : "↓", num);
+                dash_chip(ui, pct,
+                          good ? C_SOFT
+                               : (A.dark ? CUI_RGB(0x3b1d1d)
+                                         : CUI_RGB(0xfee2e2)),
+                          good ? C_ACCENT : C_DANGER);
+            }
+            text_r(ui, "نسبت به دیروز", 11, C_MUTED, 0);
+            cui_spacer(ui);
+            SparkPaint sp;
+            memset(&sp, 0, sizeof sp);
+            hl_money mx = 1;
+            for (int i = 0; i < 14; i++)
+                if (spark[i] > mx) mx = spark[i];
+            for (int i = 0; i < 14; i++)
+                sp.v[i] = (float)spark[i] / (float)mx;
+            sp.col = invert_good ? C_DANGER : C_ACCENT;
+            cui_canvas(ui, id, CUI_PX(84), CUI_PX(28), spark_paint,
+                       &sp, sizeof sp);
+        }
     }
 }
-static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar);
+typedef struct {
+    float sales[7], profit[7];
+    char labels[7][32];
+    char ymax[32];
+} PerfPaint;
+static void perf_paint(cui_ctx *ui, cui_rect r, void *user) {
+    PerfPaint *c = user;
+    float base = r.y + r.h - 26, top = r.y + 10;
+    float axis_w = 64;
+    float plot_x = r.x + axis_w, plot_w = r.w - axis_w - 8;
+    for (int g = 0; g <= 4; g++) {
+        float y = base - (base - top) * g / 4.0f;
+        cui_draw_line(ui, (cui_vec2){plot_x, y},
+                      (cui_vec2){plot_x + plot_w, y}, 1, C_BORDER);
+    }
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 11, c->ymax, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, 11,
+                  (cui_vec2){plot_x - m.width - 6, top - 6}, C_MUTED,
+                  c->ymax, -1);
+    cui_draw_text(ui, CUI_FONT_BODY, 11,
+                  (cui_vec2){plot_x - 18, base - 6}, C_MUTED, "۰", -1);
+    float slot = plot_w / 7.0f;
+    cui_vec2 pts[7];
+    for (int i = 0; i < 7; i++) {
+        /* RTL: oldest month at right. */
+        float cx = plot_x + plot_w - slot * (i + 0.5f);
+        float hs = (base - top) * c->sales[i];
+        float bw = slot * 0.42f;
+        if (bw > 34) bw = 34;
+        if (hs > 2)
+            cui_draw_rect(ui, (cui_rect){cx - bw / 2, base - hs, bw, hs},
+                          CUI_CORNERS(6),
+                          A.dark ? CUI_RGB(0x1d5c3a) : CUI_RGB(0xbbf7d0));
+        float py = base - (base - top) * c->profit[i];
+        if (py > base) py = base;
+        if (py < top) py = top;
+        pts[i] = (cui_vec2){cx, py};
+        m = cui_measure_text(ui, CUI_FONT_BODY, 11, c->labels[i], -1);
+        cui_draw_text(ui, CUI_FONT_BODY, 11,
+                      (cui_vec2){cx - m.width / 2, base + 7}, C_MUTED,
+                      c->labels[i], -1);
+    }
+    cui_draw_polyline(ui, pts, 7, 2, C_DEEP, false);
+    for (int i = 0; i < 7; i++) {
+        cui_draw_circle(ui, pts[i], 4.5f, C_SURFACE);
+        cui_draw_circle(ui, pts[i], 3, C_DEEP);
+    }
+}
+typedef struct { float frac[6]; int n; } DonutPaint;
+static const unsigned DASH_DONUT_COLORS[6] = {
+    0x064e3b, 0x16a34a, 0x22c55e, 0x86efac, 0xf59e0b, 0x9ca3af};
+static void donut_paint(cui_ctx *ui, cui_rect r, void *user) {
+    DonutPaint *d = user;
+    float cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    float rad = (r.w < r.h ? r.w : r.h) / 2 - 16;
+    if (rad < 30) rad = 30;
+    cui_draw_arc(ui, (cui_vec2){cx, cy}, rad, 0, 6.2832f, 26,
+                 A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xe5e7eb));
+    float a0 = -1.5708f;
+    for (int i = 0; i < d->n; i++) {
+        float sweep = d->frac[i] * 6.2832f;
+        if (sweep > 0.01f)
+            cui_draw_arc(ui, (cui_vec2){cx, cy}, rad, a0, a0 + sweep, 26,
+                         CUI_RGB(DASH_DONUT_COLORS[i % 6]));
+        a0 += sweep;
+    }
+}
 static void dashboard(cui_ctx *ui) {
-    hl_dashboard d; hl_dashboard_data(A.db, &d);
+    hl_dashboard_home h;
+    if (A.dash_range < 0 || A.dash_range > 3) A.dash_range = 0;
+    hl_dashboard_home_data(A.db, A.dash_range, &h);
+    hl_dashboard d;
+    hl_dashboard_data(A.db, &d);
     int compact = compact_layout(ui);
-    /* Metric cards: 4 across wide, auto-fit down to 1 column small. */
-    cui_box(ui, .dir = CUI_GRID, .columns = 4,
-            .min_column_width = zpx(260),
-            .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        metric_card(ui, "فروش خالص", d.net_sales, "تومان · ماه جاری", CUI_ICON_FILE_TEXT);
-        metric_card(ui, "طلب از مشتریان", d.receivable, "تومان · مانده باز", CUI_ICON_USERS);
-        metric_card(ui, "بدهی تأمین‌کنندگان", d.payable, "تومان · مانده باز", CUI_ICON_WALLET);
-        metric_card(ui, "ارزش موجودی", d.inventory_value, "تومان · تمام انبارها", CUI_ICON_BOX);
+    /* Title + range selector */
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 12,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        cui_column(ui, .gap = 2, .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "داشبورد مالی", 24, C_TEXT, 1);
+            text_r(ui, "نمای کلی از وضعیت مالی، فروش و موجودی کسب‌وکار شما در یک نگاه",
+                   12, C_MUTED, 0);
+        }
+        cui_spacer(ui);
+        char from_fa[64], to_fa[64], range[160];
+        hl_fmt_date_fa(from_fa, sizeof from_fa, h.range_from);
+        hl_fmt_date_fa(to_fa, sizeof to_fa, h.range_to);
+        snprintf(range, sizeof range, "%s تا %s", from_fa, to_fa);
+        text_r(ui, range, 12, C_MUTED, 0);
+        static const char *ranges[] = {"ماه جاری", "۳۰ روز گذشته", "امروز",
+                                       "سال جاری"};
+        cui_segmented(ui, "dash-range", ranges, 4, &A.dash_range);
     }
-    cui_box(ui, .dir = CUI_GRID, .columns = 4,
-            .min_column_width = zpx(260),
+    hl_money net_today = h.cash_in_today - h.cash_out_today;
+    hl_money net_yest = h.cash_in_yesterday - h.cash_out_yesterday;
+    hl_money spark_net[14];
+    for (int i = 0; i < 14; i++) spark_net[i] = h.spark_in[i] - h.spark_out[i];
+    cui_box(ui, .dir = CUI_GRID, .columns = 4, .min_column_width = zpx(250),
             .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        if (cui_button(ui, "جزئیات فروش", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.net-sales", HL_ENT_NONE, 0, "dashboard");
-        if (cui_button(ui, "جزئیات طلب‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.receivables", HL_ENT_NONE, 0, "dashboard");
-        if (cui_button(ui, "جزئیات بدهی‌ها", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.payables", HL_ENT_NONE, 0, "dashboard");
-        if (cui_button(ui, "جزئیات موجودی", .variant = CUI_BUTTON_GHOST, .full_width = true)) dispatch_action("dashboard.stock-value", HL_ENT_NONE, 0, "dashboard");
+        metric_card(ui, "spark-sales", "فروش امروز", h.sales_today,
+                    h.sales_yesterday, h.spark_sales,
+                    CUI_ICON_SHOPPING_CART, 0);
+        metric_card(ui, "spark-in", "ورودی وجه", h.cash_in_today,
+                    h.cash_in_yesterday, h.spark_in, CUI_ICON_DOWNLOAD, 0);
+        metric_card(ui, "spark-out", "خروجی وجه", h.cash_out_today,
+                    h.cash_out_yesterday, h.spark_out, CUI_ICON_UPLOAD, 1);
+        metric_card(ui, "spark-net", "جریان خالص", net_today, net_yest,
+                    spark_net, CUI_ICON_WALLET, 0);
     }
-    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = hl_card_pad(resp_bp(ui)), .gap = 8,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
+    if (d.low_stock_count > 0 || d.overdue_count > 0) {
+        cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .wrap = true,
+                .pad_x = 14, .pad_y = 10, .gap = 10, .bg = C_SOFT,
+                .radius = 12, .align = CUI_ALIGN_CENTER,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "روند خرید و فروش", 15, C_TEXT, 1);
-            text_r(ui, "■ فروش   ■ خرید", 11, C_MUTED, 0);
-            hl_chart ch;
-            hl_chart_data(A.db, &ch);
+            char buf[160], n[32];
+            if (d.overdue_count > 0) {
+                hl_format_money(n, sizeof n, d.overdue_count);
+                snprintf(buf, sizeof buf, "مطالبات سررسید گذشته: %s", n);
+                text_r(ui, buf, 13, C_DANGER, 1);
+                if (cui_button(ui, "مشاهده بدهکاران",
+                               .variant = CUI_BUTTON_OUTLINE,
+                               .size = CUI_SIZE_SM))
+                    dispatch_action("dashboard.overdue", HL_ENT_NONE, 0,
+                                    "dashboard");
+            }
+            if (d.low_stock_count > 0) {
+                hl_format_money(n, sizeof n, d.low_stock_count);
+                snprintf(buf, sizeof buf, "کالاهای کم‌موجودی: %s", n);
+                text_r(ui, buf, 13, C_WARN, 1);
+                if (cui_button(ui, "بررسی موجودی کم",
+                               .variant = CUI_BUTTON_OUTLINE,
+                               .size = CUI_SIZE_SM))
+                    dispatch_action("dashboard.low-stock", HL_ENT_NONE, 0,
+                                    "dashboard");
+            }
+        }
+    }
+    /* Performance + expense donut */
+    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL,
+            .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 16,
+                .gap = 8, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "نمای کلی عملکرد", 16, C_TEXT, 1);
+                cui_spacer(ui);
+                dash_chip(ui, "ماهانه", A.dark ? CUI_RGB(0x1b2f27)
+                                               : CUI_RGB(0xf3f4f6), C_MUTED);
+                cui_gap(ui, 6);
+                dash_chip(ui, "تومان", A.dark ? CUI_RGB(0x1b2f27)
+                                              : CUI_RGB(0xf3f4f6), C_MUTED);
+            }
+            cui_row(ui, .width = CUI_FILL, .gap = 14,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "● فروش", 11, C_ACCENT, 0);
+                text_r(ui, "● سود خالص", 11, C_DEEP, 0);
+            }
             hl_money mx = 1;
-            for (int i = 0; i < 6; i++) {
-                if (ch.sales[i] > mx) mx = ch.sales[i];
-                if (ch.purchases[i] > mx) mx = ch.purchases[i];
+            for (int i = 0; i < 7; i++) {
+                if (h.month_sales[i] > mx) mx = h.month_sales[i];
+                if (h.month_profit[i] > mx) mx = h.month_profit[i];
             }
-            ChartPaint cp;
-            memset(&cp, 0, sizeof cp);
-            for (int i = 0; i < 6; i++) {
-                cp.sales[i] = ch.sales[i] > 0 ? (float)ch.sales[i] / (float)mx * 0.92f : 0;
-                cp.buys[i] = ch.purchases[i] > 0 ? (float)ch.purchases[i] / (float)mx * 0.92f : 0;
-                snprintf(cp.labels[i], sizeof cp.labels[i], "%s", ch.labels[i]);
+            PerfPaint pp;
+            memset(&pp, 0, sizeof pp);
+            for (int i = 0; i < 7; i++) {
+                pp.sales[i] = h.month_sales[i] > 0
+                    ? (float)h.month_sales[i] / (float)mx * 0.92f : 0;
+                pp.profit[i] = (float)h.month_profit[i] / (float)mx * 0.92f;
+                snprintf(pp.labels[i], sizeof pp.labels[i], "%s",
+                         h.month_labels[i]);
             }
-            cui_canvas(ui, "chart", CUI_FILL, CUI_PX(bp_small(ui) ? 150 : 190), chart_paint, &cp, sizeof cp);
+            hl_format_money(pp.ymax, sizeof pp.ymax, mx);
+            cui_canvas(ui, "perf-chart", CUI_FILL,
+                       CUI_PX(bp_small(ui) ? 190 : 240), perf_paint,
+                       &pp, sizeof pp);
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = hl_card_pad(resp_bp(ui)), .gap = 12,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 16,
+                .gap = 10, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "عملیات سریع", 15, C_TEXT, 1);
-            if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.new-sale", HL_ENT_NONE, 0, "dashboard");
-            if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.new-purchase", HL_ENT_NONE, 0, "dashboard");
-            if (cui_button(ui, "دریافت وجه", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.receipt", HL_ENT_NONE, 0, "dashboard");
-            if (cui_button(ui, "ثبت مرجوعی", .variant = CUI_BUTTON_OUTLINE, .full_width = true)) dispatch_action("dashboard.return", HL_ENT_NONE, 0, "dashboard");
+            text_r(ui, "هزینه‌ها بر اساس دسته‌بندی", 16, C_TEXT, 1);
+            if (h.expense_total <= 0 || h.expense_count == 0) {
+                text_r(ui, "در این بازه هزینه‌ای ثبت نشده است.", 13,
+                       C_MUTED, 0);
+                DonutPaint dp;
+                memset(&dp, 0, sizeof dp);
+                cui_canvas(ui, "expense-donut", CUI_FILL, CUI_PX(170),
+                           donut_paint, &dp, sizeof dp);
+            } else {
+                /* Top 5 + سایر */
+                int shown = h.expense_count < 5 ? h.expense_count : 5;
+                hl_money shown_sum = 0;
+                for (int i = 0; i < shown; i++)
+                    shown_sum += h.expense_amounts[i];
+                hl_money other = h.expense_total - shown_sum;
+                int slices = shown + (other > 0 ? 1 : 0);
+                cui_row(ui, .width = CUI_FILL, .gap = 12,
+                        .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1),
+                            .gap = 8, .direction = CUI_DIRECTION_RTL) {
+                        for (int i = 0; i < slices; i++) {
+                            const char *label = i < shown
+                                ? h.expense_labels[i] : "سایر";
+                            hl_money amt = i < shown
+                                ? h.expense_amounts[i] : other;
+                            int pct = h.expense_total
+                                ? (int)(amt * 100 / h.expense_total) : 0;
+                            char line[200], pct_fa[32];
+                            hl_format_money(pct_fa, sizeof pct_fa, pct);
+                            snprintf(line, sizeof line, "● %s  %s٪",
+                                     label, pct_fa);
+                            cui_text(ui, line, .size = 12,
+                                     .color = CUI_RGB(DASH_DONUT_COLORS[i % 6]),
+                                     .align = CUI_TEXT_RIGHT, .nowrap = true,
+                                     .direction = CUI_DIRECTION_RTL);
+                        }
+                        char tot[224], amt[96];
+                        hl_format_money(amt, sizeof amt, h.expense_total);
+                        snprintf(tot, sizeof tot, "کل هزینه‌ها: %s تومان", amt);
+                        text_r(ui, tot, 12, C_TEXT, 1);
+                    }
+                    DonutPaint dp;
+                    memset(&dp, 0, sizeof dp);
+                    dp.n = slices;
+                    for (int i = 0; i < slices; i++) {
+                        hl_money amt = i < shown ? h.expense_amounts[i]
+                                                 : other;
+                        dp.frac[i] = (float)amt / (float)h.expense_total;
+                    }
+                    cui_canvas(ui, "expense-donut", CUI_PX(170), CUI_PX(170),
+                               donut_paint, &dp, sizeof dp);
+                }
+            }
         }
     }
-    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(2), .pad = hl_card_pad(resp_bp(ui)), .gap = 8,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
+    /* Quick actions + accounts */
+    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL,
+            .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 16,
+                .gap = 12, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "آخرین اسناد", 15, C_TEXT, 1);
-            table_view(ui, route_by_id("sales"), 0);
+            text_r(ui, "عملیات سریع", 16, C_TEXT, 1);
+            cui_box(ui, .dir = CUI_GRID, .columns = 4,
+                    .min_column_width = zpx(150), .width = CUI_FILL,
+                    .gap = 12, .direction = CUI_DIRECTION_RTL) {
+                static const struct { const char *label, *icon, *act; }
+                QA[] = {
+                    {"فاکتور فروش", CUI_ICON_FILE_TEXT, "dashboard.new-sale"},
+                    {"ثبت خرید", CUI_ICON_SHOPPING_CART,
+                     "dashboard.new-purchase"},
+                    {"دریافت وجه", CUI_ICON_DOWNLOAD, "dashboard.receipt"},
+                    {"افزودن کالا", CUI_ICON_BOX, "dashboard.new-product"},
+                };
+                for (int i = 0; i < 4; i++) {
+                    cui_push_id_int(ui, 700 + i);
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                            .pad_y = 16, .gap = 8, .bg = C_SOFT,
+                            .radius = 12, .align = CUI_ALIGN_CENTER,
+                            .direction = CUI_DIRECTION_RTL) {
+                        cui_icon(ui, QA[i].icon, 24, C_DEEP);
+                        if (cui_button(ui, QA[i].label,
+                                       .variant = CUI_BUTTON_GHOST))
+                            dispatch_action(QA[i].act, HL_ENT_NONE, 0,
+                                            "dashboard");
+                    }
+                    cui_pop_id(ui);
+                }
+            }
         }
-        cui_box(ui, .dir = CUI_COLUMN, .width = compact ? CUI_FILL : CUI_GROW(1), .pad = hl_card_pad(resp_bp(ui)), .gap = 14,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER, .radius = 12,
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 16,
+                .gap = 10, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
                 .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "نیازمند توجه", 15, C_TEXT, 1);
-            char buf[128];
-            snprintf(buf, sizeof buf, "کالاهای کم‌موجودی");
-            cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL, .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, "!", .size = 14, .color = C_WARN, .font = CUI_FONT_MEDIUM);
-                cui_gap(ui, 8);
-                cui_column(ui, .gap = 0) { text_r(ui, buf, 13, C_TEXT, 0); text_r(ui, "بررسی انبار", 11, C_MUTED, 0); }
+            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "نمای کلی حساب‌ها", 16, C_TEXT, 1);
                 cui_spacer(ui);
-                char n[32]; hl_format_money(n, sizeof n, d.low_stock_count);
-                cui_text(ui, n, .size = 14, .color = C_WARN, .font = CUI_FONT_MEDIUM);
+                if (cui_button(ui, "مشاهده همه", .variant = CUI_BUTTON_GHOST,
+                               .size = CUI_SIZE_SM))
+                    go("cash");
             }
-            cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL, .align = CUI_ALIGN_CENTER) {
-                cui_text(ui, "!", .size = 14, .color = C_DANGER, .font = CUI_FONT_MEDIUM);
-                cui_gap(ui, 8);
-                cui_column(ui, .gap = 0) { text_r(ui, "مطالبات سررسید گذشته", 13, C_TEXT, 0); text_r(ui, "پیگیری اشخاص", 11, C_MUTED, 0); }
+            if (h.account_count == 0)
+                text_r(ui, "حساب نقدی/بانکی تعریف نشده است.", 13, C_MUTED, 0);
+            for (int i = 0; i < h.account_count; i++) {
+                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                        .gap = 10, .direction = CUI_DIRECTION_RTL) {
+                    cui_box(ui, .width = CUI_PX(34), .height = CUI_PX(34),
+                            .bg = C_SOFT, .radius = 8,
+                            .align = CUI_ALIGN_CENTER,
+                            .justify = CUI_JUSTIFY_CENTER) {
+                        cui_icon(ui, CUI_ICON_WALLET, 18, C_DEEP);
+                    }
+                    text_r(ui, h.account_names[i], 13, C_TEXT, 0);
+                    cui_spacer(ui);
+                    char amt[128], line[160];
+                    hl_format_money(amt, sizeof amt, h.account_balances[i]);
+                    snprintf(line, sizeof line, "%s تومان", amt);
+                    text_r(ui, line, 13, C_TEXT, 1);
+                }
+                if (i + 1 < h.account_count) cui_separator(ui);
+            }
+        }
+    }
+    /* Latest transactions + recent activity */
+    cui_box(ui, .dir = compact ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL,
+            .gap = 16, .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(2), .pad = 16,
+                .gap = 8, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "آخرین تراکنش‌ها", 16, C_TEXT, 1);
                 cui_spacer(ui);
-                char n[32]; hl_format_money(n, sizeof n, d.overdue_count);
-                cui_text(ui, n, .size = 14, .color = C_DANGER, .font = CUI_FONT_MEDIUM);
+                if (cui_button(ui, "مشاهده همه", .variant = CUI_BUTTON_GHOST,
+                               .size = CUI_SIZE_SM))
+                    go("payments");
             }
-            if (cui_button(ui, "مشاهده بدهکاران", .variant = CUI_BUTTON_OUTLINE))
-                dispatch_action("dashboard.overdue", HL_ENT_NONE, 0, "dashboard");
-            if (cui_button(ui, "بررسی موجودی کم", .variant = CUI_BUTTON_OUTLINE))
-                dispatch_action("dashboard.low-stock", HL_ENT_NONE, 0, "dashboard");
-            if (cui_button(ui, "بازنشانی داده‌ها", .variant = CUI_BUTTON_GHOST,
-                           .icon = CUI_ICON_REFRESH_CW))
-                dispatch_action("dashboard.refresh", HL_ENT_NONE, 0, "dashboard");
+            cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 8,
+                    .bg = A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xf3f4f6),
+                    .radius = 8, .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "تاریخ", 11, C_MUTED, 1);
+                cui_spacer(ui);
+                text_r(ui, "شرح", 11, C_MUTED, 1);
+                cui_spacer(ui);
+                text_r(ui, "نوع", 11, C_MUTED, 1);
+                cui_spacer(ui);
+                text_r(ui, "مبلغ (تومان)", 11, C_MUTED, 1);
+            }
+            if (h.txn_count == 0)
+                text_r(ui, "در این بازه تراکنشی ثبت نشده است.", 13,
+                       C_MUTED, 0);
+            for (int i = 0; i < h.txn_count; i++) {
+                cui_push_id_int(ui, 800 + i);
+                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                        .gap = 10, .pad_y = 6,
+                        .direction = CUI_DIRECTION_RTL) {
+                    char date_fa[64];
+                    hl_fmt_date_fa(date_fa, sizeof date_fa, h.txn_dates[i]);
+                    text_r(ui, date_fa, 12, C_MUTED, 0);
+                    if (cui_button(ui, h.txn_descs[i],
+                                   .variant = CUI_BUTTON_GHOST,
+                                   .size = CUI_SIZE_SM)) {
+                        A.sel_document_id = h.txn_doc_ids[i];
+                        go("invoice-view");
+                    }
+                    cui_spacer(ui);
+                    dash_chip(ui, h.txn_dirs[i] > 0 ? "↓ ورودی" : "↑ خروجی",
+                              h.txn_dirs[i] > 0
+                                  ? C_SOFT
+                                  : (A.dark ? CUI_RGB(0x3b1d1d)
+                                            : CUI_RGB(0xfee2e2)),
+                              h.txn_dirs[i] > 0 ? C_ACCENT : C_DANGER);
+                    char amt[128];
+                    hl_format_money(amt, sizeof amt, h.txn_amounts[i]);
+                    text_r(ui, amt, 13, C_TEXT, 1);
+                }
+                cui_pop_id(ui);
+                if (i + 1 < h.txn_count) cui_separator(ui);
+            }
+        }
+        cui_box(ui, .dir = CUI_COLUMN,
+                .width = compact ? CUI_FILL : CUI_GROW(1), .pad = 16,
+                .gap = 10, .bg = C_SURFACE, .border = 1,
+                .border_color = C_BORDER, .radius = 16,
+                .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "فعالیت‌های اخیر", 16, C_TEXT, 1);
+            if (h.activity_count == 0)
+                text_r(ui, "هنوز فعالیتی ثبت نشده است.", 13, C_MUTED, 0);
+            for (int i = 0; i < h.activity_count; i++) {
+                cui_push_id_int(ui, 900 + i);
+                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                        .gap = 10, .direction = CUI_DIRECTION_RTL) {
+                    cui_box(ui, .width = CUI_PX(34), .height = CUI_PX(34),
+                            .bg = C_SOFT, .radius = 8,
+                            .align = CUI_ALIGN_CENTER,
+                            .justify = CUI_JUSTIFY_CENTER) {
+                        cui_icon(ui, CUI_ICON_FILE_TEXT, 18, C_DEEP);
+                    }
+                    cui_column(ui, .gap = 1, .direction = CUI_DIRECTION_RTL) {
+                        if (cui_button(ui, h.activity_descs[i],
+                                       .variant = CUI_BUTTON_GHOST,
+                                       .size = CUI_SIZE_SM)) {
+                            A.sel_document_id = h.activity_doc_ids[i];
+                            go("invoice-view");
+                        }
+                        char ts_fa[64];
+                        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                                   h.activity_times[i]);
+                        text_r(ui, ts_fa, 11, C_MUTED, 0);
+                    }
+                }
+                cui_pop_id(ui);
+            }
         }
     }
 }
@@ -3903,7 +4313,7 @@ static const char *doc_status_fa(const char *status) {
 static void profile_stat(cui_ctx *ui, const char *label, hl_money value,
                          int money) {
     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
-            .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
+            .bg = A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xf3f4f6),
             .border = 1, .border_color = C_BORDER, .radius = 10,
             .direction = CUI_DIRECTION_RTL) {
         text_r(ui, label, 12, C_MUTED, 0);
@@ -4266,7 +4676,7 @@ choice_control(ui, "ap-accent", accents, 6, &A.prefs_draft.accent);
             .direction = CUI_DIRECTION_RTL) {
         text_r(ui, "رنگ سفارشی #RRGGBB (خالی = پیش‌فرض)", 12, C_MUTED, 0);
         rtl_input(ui, "ap-hex", A.accent_hex_input, sizeof A.accent_hex_input,
-                  "#087f70", CUI_PX(160), 40, 0, 0, 0);
+                  "#16a34a", CUI_PX(160), 40, 0, 0, 0);
         static const char *densities[3] = {"معمولی", "فشرده", "راحت"};
         text_r(ui, "تراکم", 13, C_TEXT, 1);
         choice_control(ui, "ap-density", densities, 3, &A.prefs_draft.density);
@@ -4276,7 +4686,7 @@ choice_control(ui, "ap-accent", accents, 6, &A.prefs_draft.accent);
      * returns the draft to 100%. Ctrl+Plus/Minus/0 anywhere. */
     A.prefs_draft.scale = hl_zoom_clamp(A.prefs_draft.scale);
     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 14, .gap = 10,
-            .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
+            .bg = A.dark ? CUI_RGB(0x1b2f27) : CUI_RGB(0xf3f4f6),
             .border = 1, .border_color = C_BORDER, .radius = P_.radius,
             .direction = CUI_DIRECTION_RTL) {
         cui_row(ui, .width = CUI_FILL, .gap = 12, .wrap = true, .align = CUI_ALIGN_CENTER,
@@ -4666,6 +5076,7 @@ static void dispatch_action(const char *action_id, int entity_kind,
         else if (!strcmp(action_id, "dashboard.receipt")) {
             A.form_route[0] = 0; request_nav("payment-edit");
         } else if (!strcmp(action_id, "dashboard.return")) request_nav("return-edit");
+        else if (!strcmp(action_id, "dashboard.new-product")) request_nav("product-edit");
         else if (!strcmp(action_id, "dashboard.net-sales")) request_nav("report-sales");
         else if (!strcmp(action_id, "dashboard.stock-value") ||
                  !strcmp(action_id, "dashboard.low-stock")) request_nav("inventory");
@@ -6335,21 +6746,21 @@ int ob_clipboard_pending = 0;
  * Content padding 36x42 (login 44), gap 20. Brand: #075b59 +
  * background.svg (gradient/waves/bars drawn from the provided SVG),
  * mark tile 96px white radius22 padding10 with the provided
- * helium-mark.png embedded (helium_mark_asset.h), Helium 43px,
+ * approved logo embedded (helium_mark_asset.h) on a white tile,
  * illustration.svg drawn from its exact shapes, offline pill. */
 #include "../helium_mark_asset.h"
-static cui_texture ob_mark_texture(cui_ctx *ui) {
+static cui_texture logo_texture(cui_ctx *ui) {
     static cui_texture tex = 0;
     static int tried = 0;
     if (tried) return tex;
     tried = 1;
     /* Decode base64 PNG to a temp file for cui_image_load (stb). */
-    size_t cap = strlen(HL_HELIUM_MARK_PNG_B64) * 3 / 4 + 4;
+    size_t cap = strlen(HL_HELIUM_LOGO_PNG_B64) * 3 / 4 + 4;
     unsigned char *png = malloc(cap);
     if (!png) return 0;
     size_t out = 0;
     int val = 0, bits = -8;
-    for (const char *p = HL_HELIUM_MARK_PNG_B64; *p; p++) {
+    for (const char *p = HL_HELIUM_LOGO_PNG_B64; *p; p++) {
         int d;
         if (*p >= 'A' && *p <= 'Z') d = *p - 'A';
         else if (*p >= 'a' && *p <= 'z') d = *p - 'a' + 26;
@@ -6362,7 +6773,7 @@ static cui_texture ob_mark_texture(cui_ctx *ui) {
         if (bits >= 0) { png[out++] = (unsigned char)(val >> bits); val &= (1 << bits) - 1; bits -= 8; }
     }
     char path[1024];
-    FILE *f = hl_plat_temp_file("helium-mark", path, sizeof path);
+    FILE *f = hl_plat_temp_file("helium-logo", path, sizeof path);
     if (f) {
         fwrite(png, 1, out, f); fclose(f);
         int w = 0, h = 0;
@@ -6407,7 +6818,7 @@ static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
      * cover-scaled (1200x800 into the brand rect). */
     cui_draw_rect_gradient(ui, r,
                            (cui_corners){22 * z, 0, 0, 22 * z},
-                           CUI_RGB(0x073e45), CUI_RGB(0x0d7a6b));
+                           CUI_RGB(0x064e3b), CUI_RGB(0x16a34a));
     float sc = r.w / 1200.0f > r.h / 800.0f ? r.w / 1200.0f : r.h / 800.0f;
     float ox = r.x + (r.w - 1200 * sc) / 2, oy = r.y + (r.h - 800 * sc) / 2;
     /* translucent bars x760/850/940 w65 */
@@ -6446,34 +6857,31 @@ static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
     cui_color white = CUI_RGB(0xffffff);
     float cx = r.x + r.w / 2;
     int compact = r.h < 300 * z;
-    float mark_s = (compact ? 56 : 96) * z;
+    /* Approved full logo on a white tile (dark-green wordmark). */
+    float tile_w = r.w - 56 * z;
+    if (tile_w > 272 * z) tile_w = 272 * z;
+    float tile_h = tile_w * 166.0f / 640.0f + 28 * z;
     float art_w = r.w - 68 * z; if (art_w > 272 * z) art_w = 272 * z;
     float art_h = art_w * 220.0f / 340.0f;
-    /* flex column, gap15, justify center; art margin 24/12 */
-    float total = mark_s + 15*z + 52*z + 15*z + 23*z +
+    float total = tile_h + 15*z + 23*z +
                   (compact ? 0 : 24*z + art_h + 12*z + 15*z + 23*z + 15*z + 34*z);
     float y = r.y + (r.h - total) / 2;
     if (y < r.y + 12 * z) y = r.y + 12 * z;
-    cui_rect tile = {cx - mark_s/2, y, mark_s, mark_s};
-    cui_draw_rect(ui, tile, CUI_CORNERS(22 * z * (compact ? 0.6f : 1)), white);
-    cui_texture tex = ob_mark_texture(ui);
+    cui_rect tile = {cx - tile_w/2, y, tile_w, tile_h};
+    cui_draw_rect(ui, tile, CUI_CORNERS(16 * z), white);
+    cui_texture tex = logo_texture(ui);
     if (tex) {
-        float pad = 10 * z * (compact ? 0.6f : 1);
-        float box = mark_s - 2 * pad;
-        float iw = box * 350.0f / 365.0f, ih = box;
+        float pad = 14 * z;
+        float iw = tile_w - 2 * pad, ih = iw * 166.0f / 640.0f;
         cui_draw_image(ui, tex,
-                       (cui_rect){cx - iw/2, tile.y + pad, iw, ih},
+                       (cui_rect){cx - iw/2, tile.y + (tile_h - ih) / 2, iw, ih},
                        (cui_rect){0,0,1,1}, CUI_CORNERS(0), white);
     }
-    y += mark_s + 15 * z;
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_DISPLAY, 43 * z, "Helium", -1);
-    cui_draw_text(ui, CUI_FONT_DISPLAY, 43 * z,
-                  (cui_vec2){cx - m.width/2, y}, white, "Helium", -1);
-    y += 52 * z + 15 * z;
+    y += tile_h + 15 * z;
     const char *sub = "حسابداری و انبارداری";
-    m = cui_measure_text(ui, CUI_FONT_BODY, 15 * z, sub, -1);
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 15 * z, sub, -1);
     cui_draw_text(ui, CUI_FONT_BODY, 15 * z,
-                  (cui_vec2){cx - m.width/2, y}, CUI_RGB(0xd5f3ed), sub, -1);
+                  (cui_vec2){cx - m.width/2, y}, CUI_RGB(0xdcfce7), sub, -1);
     y += 23 * z;
     if (!compact) {
         y += 24 * z;
@@ -6591,7 +6999,7 @@ static void ob_steps_paint(cui_ctx *ui, cui_rect r, void *user) {
         /* RTL: step 1 at right */
         float cx = r.x + r.w - seg * (i + 0.5f);
         int cur = i + 1 == sp->step, past = i + 1 < sp->step;
-        cui_color bg = (cur || past) ? CUI_RGB(0x087f70)
+        cui_color bg = (cur || past) ? CUI_RGB(0x16a34a)
                                      : (A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4));
         cui_draw_circle(ui, (cui_vec2){cx, r.y + 14 * z}, 14 * z, bg);
         char num[4]; snprintf(num, sizeof num, "%d", i + 1);
@@ -6603,7 +7011,7 @@ static void ob_steps_paint(cui_ctx *ui, cui_rect r, void *user) {
                              11 * z, labels[i], -1);
         cui_draw_text(ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 11 * z,
                       (cui_vec2){cx - m.width/2, r.y + 33 * z},
-                      cur ? CUI_RGB(0x087f70) : C_MUTED, labels[i], -1);
+                      cur ? CUI_RGB(0x16a34a) : C_MUTED, labels[i], -1);
     }
     cui_draw_line(ui, (cui_vec2){r.x, r.y + r.h - 1},
                   (cui_vec2){r.x + r.w, r.y + r.h - 1}, 1, C_BORDER);
@@ -6618,7 +7026,7 @@ static void ob_notice(cui_ctx *ui, const char *note) {
             .gap = 10, .bg = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4),
             .border = 1, .border_color = C_BORDER, .radius = 10,
             .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-        cui_icon(ui, CUI_ICON_INFO, 21, CUI_RGB(0x087f70));
+        cui_icon(ui, CUI_ICON_INFO, 21, CUI_RGB(0x16a34a));
         cui_text(ui, note, .size = 13, .color = C_MUTED,
                  .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
     }
@@ -7066,18 +7474,18 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
     }
     /* Kit palette (style.css :root / body.dark), exact for onboarding. */
     cui_theme *t = cui_theme_get(ui);
-    t->colors[CUI_TOKEN_BACKGROUND] = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4);
-    t->colors[CUI_TOKEN_SURFACE] = A.dark ? CUI_RGB(0x1d3037) : CUI_RGB(0xffffff);
+    t->colors[CUI_TOKEN_BACKGROUND] = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf3f4f6);
+    t->colors[CUI_TOKEN_SURFACE] = A.dark ? CUI_RGB(0x14231d) : CUI_RGB(0xffffff);
     t->colors[CUI_TOKEN_SURFACE_RAISED] = t->colors[CUI_TOKEN_SURFACE];
-    t->colors[CUI_TOKEN_SURFACE_MUTED] = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4);
-    t->colors[CUI_TOKEN_FOREGROUND] = A.dark ? CUI_RGB(0xeef5f3) : CUI_RGB(0x172b2b);
-    t->colors[CUI_TOKEN_TEXT_SECONDARY] = A.dark ? CUI_RGB(0xa5bab8) : CUI_RGB(0x647778);
+    t->colors[CUI_TOKEN_SURFACE_MUTED] = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf3f4f6);
+    t->colors[CUI_TOKEN_FOREGROUND] = A.dark ? CUI_RGB(0xecfdf5) : CUI_RGB(0x111827);
+    t->colors[CUI_TOKEN_TEXT_SECONDARY] = A.dark ? CUI_RGB(0x9fb3aa) : CUI_RGB(0x6b7280);
     t->colors[CUI_TOKEN_TEXT_MUTED] = t->colors[CUI_TOKEN_TEXT_SECONDARY];
-    t->colors[CUI_TOKEN_BORDER] = A.dark ? CUI_RGB(0x365058) : CUI_RGB(0xdce6e5);
+    t->colors[CUI_TOKEN_BORDER] = A.dark ? CUI_RGB(0x24473a) : CUI_RGB(0xe5e7eb);
     t->colors[CUI_TOKEN_BORDER_SUBTLE] = t->colors[CUI_TOKEN_BORDER];
     t->colors[CUI_TOKEN_BORDER_STRONG] = t->colors[CUI_TOKEN_BORDER];
-    t->colors[CUI_TOKEN_ACCENT] = CUI_RGB(0x087f70); /* button.primary fixed */
-    t->colors[CUI_TOKEN_ACCENT_STRONG] = CUI_RGB(0x087f70);
+    t->colors[CUI_TOKEN_ACCENT] = CUI_RGB(0x16a34a); /* approved primary */
+    t->colors[CUI_TOKEN_ACCENT_STRONG] = CUI_RGB(0x064e3b);
     t->radius_control = 9;
     t->control_md = zpx(42);
     t->text_body = 15;
@@ -7086,8 +7494,8 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
     C_TEXT = t->colors[CUI_TOKEN_FOREGROUND];
     C_MUTED = t->colors[CUI_TOKEN_TEXT_SECONDARY];
     C_BORDER = t->colors[CUI_TOKEN_BORDER];
-    C_ACCENT = CUI_RGB(0x087f70);
-    C_SOFT = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xe3f5ef);
+    C_ACCENT = CUI_RGB(0x16a34a);
+    C_SOFT = A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xdcfce7);
 
     int step = ob_step_for(route->id);
     int small = ob_small(ui);
@@ -7120,8 +7528,8 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                         .gap = 20, .direction = CUI_DIRECTION_RTL) {
                     cui_text(ui, step ? "HELIUM / FIRST TIME SETUP · نمونه طراحی"
                                       : "HELIUM / LOCAL WORKSPACE · نمونه طراحی",
-                             .size = 12, .color = A.dark ? CUI_RGB(0x35bba3)
-                                                         : CUI_RGB(0x087f70),
+                             .size = 12, .color = A.dark ? CUI_RGB(0x22c55e)
+                                                         : CUI_RGB(0x16a34a),
                              .font = CUI_FONT_MEDIUM, .align = CUI_TEXT_RIGHT,
                              .direction = CUI_DIRECTION_RTL);
                     cui_row(ui, .width = CUI_FILL, .gap = 15,
@@ -7129,7 +7537,7 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                             .direction = CUI_DIRECTION_RTL) {
                         cui_box(ui, .width = CUI_PX(42 * z),
                                 .height = CUI_PX(42 * z), .pad = 9 * z,
-                                .bg = CUI_RGB(0xe3f5ef), .radius = 12,
+                                .bg = CUI_RGB(0xdcfce7), .radius = 12,
                                 .align = CUI_ALIGN_CENTER,
                                 .justify = CUI_JUSTIFY_CENTER) {
                             const char *icon = CUI_ICON_BUILDING_2;
@@ -7138,7 +7546,7 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                                 icon = CUI_ICON_LOCK;
                             else if (strstr(route->id, "restore"))
                                 icon = CUI_ICON_FOLDER;
-                            cui_icon(ui, icon, 24, CUI_RGB(0x087f70));
+                            cui_icon(ui, icon, 24, CUI_RGB(0x16a34a));
                         }
                         cui_text(ui, title, .size = 28, .color = C_TEXT,
                                  .font = CUI_FONT_DISPLAY,
@@ -7269,7 +7677,9 @@ static void frame(cui_ctx *ui) {
                 cui_column(ui, .width = CUI_FILL,
                            .pad = hl_page_pad(resp_bp(ui)), .gap = 16,
                            .direction = CUI_DIRECTION_RTL) {
-                    /* title row: title right, actions left (RTL row) */
+                    /* title row: title right, actions left (RTL row);
+                     * dashboard carries its own approved title row. */
+                    if (strcmp(route->id, "dashboard"))
                     cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
                             .wrap = true, .gap = 10, .width = CUI_FILL,
                             .align = bp_small(ui) ? CUI_ALIGN_STRETCH

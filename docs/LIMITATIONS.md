@@ -48,9 +48,9 @@
   discount on each line first, then the optional whole-invoice
   discount on the net subtotal, then tax. `line_total` is net of
   the per-item discount; returns must match the original line
-  percent. Network protocol v5 carries per-item discounts, document
-  assignment, user/buyer profiles, and payment-screenshot
-  attachments; older hosts/clients must upgrade together.
+  percent. Network protocol v6 carries per-item discounts, document
+  assignment, user/buyer profiles, payment-screenshot
+  attachments, and the dashboard-home aggregates; older hosts/clients must upgrade together.
 - User profiles: creator/assignee attribution starts with migration
   v6; legacy documents are backfilled only where the audit actor
   reliably maps to a user and otherwise remain in the owner's

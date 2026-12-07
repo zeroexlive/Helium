@@ -297,6 +297,10 @@ int main(void) {
     hl_dashboard dash;
     CHECK(hl_dashboard_data(clients[0], &dash) == HL_OK);
     CHECK(dash.net_sales == 32000);
+    hl_dashboard_home home;
+    CHECK(hl_dashboard_home_data(clients[0], HL_DASH_RANGE_MONTH, &home) ==
+          HL_OK);
+    CHECK(strlen(home.range_from) == 10 && home.account_count >= 1);
     hl_table table;
     CHECK(hl_route_table(clients[0], "sales", &table) == HL_OK);
 CHECK(table.rows >= 16);
@@ -381,7 +385,7 @@ CHECK(table.rows >= 16);
     CHECK(hl_user_profile_timeline(clients[0], acc2_id, HL_PROFILE_ALL, 0,
                                    ev, 64, &nev) == HL_ERR_PERMISSION);
 
-    /* Buyer profile + payment screenshot over RPC (protocol v5):
+    /* Buyer profile + payment screenshot over RPC (protocol v6):
      * upload/download bytes, host stamps creator. */
     static const unsigned char net_png[] = {
         137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,

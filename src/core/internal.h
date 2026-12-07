@@ -71,6 +71,7 @@ int hl_local_cogs(hl_db *db, hl_money *out);
 int hl_local_journals_balanced(hl_db *db, int *balanced);
 int hl_local_dashboard_data(hl_db *db, hl_dashboard *out);
 int hl_local_chart_data(hl_db *db, hl_chart *out);
+int hl_local_dashboard_home_data(hl_db *db, int range_mode, hl_dashboard_home *out);
 int hl_local_route_table(hl_db *db, const char *route_id, hl_table *out);
 int hl_local_report_table(hl_db *db, const char *route_id, const char *from_iso, const char *to_iso, hl_table *out);
 int hl_local_export_route_csv(hl_db *db, const char *route_id, const char *path);
@@ -176,6 +177,7 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_journals_balanced hl_local_journals_balanced
 #define hl_dashboard_data hl_local_dashboard_data
 #define hl_chart_data hl_local_chart_data
+#define hl_dashboard_home_data hl_local_dashboard_home_data
 #define hl_route_table hl_local_route_table
 #define hl_report_table hl_local_report_table
 #define hl_export_route_csv hl_local_export_route_csv

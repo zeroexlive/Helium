@@ -30,9 +30,19 @@ type config struct {
 	DataDir           string
 	AdminPasswordHash string
 	AdminToken        string
-	Dev               bool
-	SessionSecret     string
-	TrustProxy        bool
+	// AdminTOTPSecret provisions 2FA from the environment (base32). When
+	// set, TOTP is always required and dashboard enrollment/disable is
+	// refused until the variable is removed.
+	AdminTOTPSecret string
+	// Require2FA forces enrollment before any admin API access when 2FA
+	// is not yet enabled.
+	Require2FA bool
+	// Reset2FA clears stored 2FA enrollment at startup (lockout recovery;
+	// audited). Remove the variable after use.
+	Reset2FA      bool
+	Dev           bool
+	SessionSecret string
+	TrustProxy    bool
 
 	// Rate limits (requests per window per IP). Generous defaults; tests
 	// override with small values.
@@ -50,6 +60,9 @@ func configFromEnv() (config, error) {
 		DataDir:           envOr("HELIUM_LICENSE_DATA_DIR", "./data"),
 		AdminPasswordHash: os.Getenv("HELIUM_LICENSE_ADMIN_PASSWORD_HASH"),
 		AdminToken:        os.Getenv("HELIUM_LICENSE_ADMIN_TOKEN"),
+		AdminTOTPSecret:   os.Getenv("HELIUM_LICENSE_ADMIN_TOTP_SECRET"),
+		Require2FA:        os.Getenv("HELIUM_LICENSE_REQUIRE_2FA") == "1",
+		Reset2FA:          os.Getenv("HELIUM_LICENSE_RESET_2FA") == "1",
 		Dev:               os.Getenv("HELIUM_LICENSE_DEV") == "1",
 		SessionSecret:     os.Getenv("HELIUM_LICENSE_SESSION_SECRET"),
 		TrustProxy:        os.Getenv("HELIUM_LICENSE_TRUST_PROXY") == "1",
@@ -62,6 +75,11 @@ func configFromEnv() (config, error) {
 	if cfg.AdminPasswordHash != "" {
 		if err := validatePasswordHashFormat(cfg.AdminPasswordHash); err != nil {
 			return cfg, err
+		}
+	}
+	if cfg.AdminTOTPSecret != "" {
+		if err := validateTOTPSecret(cfg.AdminTOTPSecret); err != nil {
+			return cfg, fmt.Errorf("HELIUM_LICENSE_ADMIN_TOTP_SECRET: %w", err)
 		}
 	}
 	if cfg.AdminPasswordHash == "" && cfg.AdminToken == "" && !cfg.Dev {
@@ -112,6 +130,11 @@ func newServer(cfg config) (*server, error) {
 			return nil, err
 		}
 	}
+	if cfg.AdminTOTPSecret != "" {
+		if err := validateTOTPSecret(cfg.AdminTOTPSecret); err != nil {
+			return nil, fmt.Errorf("HELIUM_LICENSE_ADMIN_TOTP_SECRET: %w", err)
+		}
+	}
 	if cfg.AdminPasswordHash == "" && cfg.AdminToken == "" && !cfg.Dev {
 		return nil, errors.New("refusing to start: set HELIUM_LICENSE_ADMIN_PASSWORD_HASH or HELIUM_LICENSE_ADMIN_TOKEN (or HELIUM_LICENSE_DEV=1 for local development only)")
 	}
@@ -124,6 +147,17 @@ func newServer(cfg config) (*server, error) {
 	st, err := openStore(cfg.DataDir)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.Reset2FA {
+		now := cfg.Now().Unix()
+		if err := st.mutate(func(d *storeData) error {
+			d.Admin2FA = nil
+			auditLocked(d, now, "admin", "admin.2fa_reset_env", "")
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+		log.Printf("WARNING: HELIUM_LICENSE_RESET_2FA=1 cleared stored 2FA enrollment. Remove the variable now.")
 	}
 	priv, err := loadOrCreateSigningKey(cfg.DataDir)
 	if err != nil {
@@ -282,6 +316,8 @@ func (s *server) route(w http.ResponseWriter, r *http.Request) {
 		s.handleAdminPage(w, r)
 	case path == "/admin/login" && r.Method == http.MethodPost:
 		s.handleAdminLogin(w, r)
+	case path == "/admin/login/2fa" && r.Method == http.MethodPost:
+		s.handleAdminLogin2FA(w, r)
 	case path == "/admin/logout" && r.Method == http.MethodPost:
 		s.handleAdminLogout(w, r)
 	case path == "/admin/me" && r.Method == http.MethodGet:
@@ -303,6 +339,7 @@ func isKnownPath(path string) bool {
 	case "/", "/api/v1/health", "/api/v1/trial/activate", "/api/v1/license/activate",
 		"/api/v1/license/renew", "/api/v1/business/heartbeat", "/api/v1/notifications",
 		"/api/v1/notifications/ack", "/admin", "/admin/", "/admin/login",
+		"/admin/login/2fa",
 		"/admin/logout", "/admin/me":
 		return true
 	}
@@ -318,11 +355,16 @@ func main() {
 				log.Fatalf("hash-password: %v", err)
 			}
 			return
+		case "reset-2fa":
+			if err := runReset2FA(); err != nil {
+				log.Fatalf("reset-2fa: %v", err)
+			}
+			return
 		case "version":
 			fmt.Println("helium-license", version)
 			return
 		default:
-			fmt.Fprintf(os.Stderr, "usage: %s [hash-password|version]\n", os.Args[0])
+			fmt.Fprintf(os.Stderr, "usage: %s [hash-password|reset-2fa|version]\n", os.Args[0])
 			os.Exit(2)
 		}
 	}
@@ -380,5 +422,26 @@ func runHashPassword() error {
 		return err
 	}
 	fmt.Println(hash)
+	return nil
+}
+
+// runReset2FA clears the stored 2FA enrollment (lockout recovery). It only
+// touches the data directory from HELIUM_LICENSE_DATA_DIR, audits the reset,
+// and must be run while the server is stopped (single-process store).
+func runReset2FA() error {
+	dir := envOr("HELIUM_LICENSE_DATA_DIR", "./data")
+	st, err := openStore(dir)
+	if err != nil {
+		return err
+	}
+	now := time.Now().Unix()
+	if err := st.mutate(func(d *storeData) error {
+		d.Admin2FA = nil
+		auditLocked(d, now, "admin", "admin.2fa_reset_cli", "")
+		return nil
+	}); err != nil {
+		return err
+	}
+	fmt.Println("2FA enrollment cleared. If HELIUM_LICENSE_ADMIN_TOTP_SECRET is set, remove it too.")
 	return nil
 }

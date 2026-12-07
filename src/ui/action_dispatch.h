@@ -77,6 +77,7 @@ static const HlActionDef HL_ACTIONS[] = {
     {"dashboard.new-purchase", HL_ACT_DASHBOARD},
     {"dashboard.receipt", HL_ACT_DASHBOARD},
     {"dashboard.return", HL_ACT_DASHBOARD},
+    {"dashboard.new-product", HL_ACT_DASHBOARD},
     {"dashboard.net-sales", HL_ACT_DASHBOARD},
     {"dashboard.receivables", HL_ACT_DASHBOARD},
     {"dashboard.payables", HL_ACT_DASHBOARD},

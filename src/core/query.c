@@ -544,3 +544,298 @@ int hl_chart_data(hl_db *db, hl_chart *out) {
     }
     return HL_OK;
 }
+
+/* --- Approved dashboard home aggregates (New Layouts v2) --- */
+static void iso_add_days(const char *iso, int days, char *out, size_t cap) {
+    int y = 2026, m = 1, d = 1;
+    sscanf(iso, "%d-%d-%d", &y, &m, &d);
+    struct tm tmv;
+    memset(&tmv, 0, sizeof tmv);
+    tmv.tm_year = y - 1900; tmv.tm_mon = m - 1; tmv.tm_mday = d + days;
+    tmv.tm_hour = 12;
+    mktime(&tmv);
+    char tmp[32];
+    snprintf(tmp, sizeof tmp, "%04d-%02d-%02d", tmv.tm_year + 1900,
+             tmv.tm_mon + 1, tmv.tm_mday);
+    size_t n = strlen(tmp);
+    if (n >= cap) n = cap - 1;
+    memcpy(out, tmp, n);
+    out[n] = 0;
+}
+static hl_money dash_scalar(hl_db *db, const char *sql, const char *a,
+                            const char *b) {
+    sqlite3_stmt *st = hl_prep(db, sql);
+    hl_money v = 0;
+    if (!st) return 0;
+    if (a) sqlite3_bind_text(st, 1, a, -1, SQLITE_TRANSIENT);
+    if (b) sqlite3_bind_text(st, 2, b, -1, SQLITE_TRANSIENT);
+    if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return v;
+}
+static const char *dash_kind_fa(int kind) {
+    switch (kind) {
+    case HL_DOC_SALE: return "فاکتور فروش";
+    case HL_DOC_PURCHASE: return "فاکتور خرید";
+    case HL_DOC_RETURN_SALE: return "مرجوعی فروش";
+    case HL_DOC_RETURN_PURCHASE: return "مرجوعی خرید";
+    case HL_DOC_QUOTATION: return "پیش‌فاکتور";
+    case HL_DOC_PAYMENT: return "دریافت/پرداخت";
+    case HL_DOC_EXPENSE: return "هزینه/درآمد";
+    case HL_DOC_TRANSFER_CASH: return "انتقال وجه";
+    case HL_DOC_CHEQUE: return "چک";
+    default: return "سند";
+    }
+}
+int hl_dashboard_home_data(hl_db *db, int range_mode, hl_dashboard_home *out) {
+    if (!out) return HL_ERR_VALIDATION;
+    memset(out, 0, sizeof *out);
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    char today[16], yesterday[16], today_tmp[32];
+    snprintf(today_tmp, sizeof today_tmp, "%04d-%02d-%02d",
+             lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+    memcpy(today, today_tmp, 11);
+    today[11] = 0;
+    iso_add_days(today, -1, yesterday, sizeof yesterday);
+    int jy, jm, jd;
+    greg_to_jalali(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday, &jy, &jm, &jd);
+    char jbuf[32];
+    switch (range_mode) {
+    case HL_DASH_RANGE_30D:
+        iso_add_days(today, -29, out->range_from, sizeof out->range_from);
+        snprintf(out->range_to, sizeof out->range_to, "%s", today);
+        break;
+    case HL_DASH_RANGE_TODAY:
+        snprintf(out->range_from, sizeof out->range_from, "%s", today);
+        snprintf(out->range_to, sizeof out->range_to, "%s", today);
+        break;
+    case HL_DASH_RANGE_YEAR:
+        snprintf(jbuf, sizeof jbuf, "%04d/01/01", jy);
+        hl_jalali_to_iso(jbuf, out->range_from, sizeof out->range_from);
+        snprintf(jbuf, sizeof jbuf, "%04d/12/%d", jy,
+                 29); /* Esfand 29 always exists */
+        hl_jalali_to_iso(jbuf, out->range_to, sizeof out->range_to);
+        /* extend to Esfand 30 in leap years when valid */
+        snprintf(jbuf, sizeof jbuf, "%04d/12/30", jy);
+        hl_jalali_to_iso(jbuf, out->range_to, sizeof out->range_to);
+        break;
+    default: /* current Jalali month */
+        snprintf(jbuf, sizeof jbuf, "%04d/%02d/01", jy, jm);
+        hl_jalali_to_iso(jbuf, out->range_from, sizeof out->range_from);
+        int mdays = jm <= 6 ? 31 : jm <= 11 ? 30 : 29;
+        snprintf(jbuf, sizeof jbuf, "%04d/%02d/%02d", jy, jm, mdays);
+        hl_jalali_to_iso(jbuf, out->range_to, sizeof out->range_to);
+        if (jm == 12) {
+            snprintf(jbuf, sizeof jbuf, "%04d/12/30", jy);
+            hl_jalali_to_iso(jbuf, out->range_to, sizeof out->range_to);
+        }
+        break;
+    }
+    /* Sales (posted sales minus sale returns) per day. */
+    const char *sales_sql =
+        "SELECT COALESCE(SUM(CASE WHEN kind=1 THEN total "
+        "WHEN kind=3 THEN -total ELSE 0 END),0) FROM documents "
+        "WHERE status='posted' AND date=?1";
+    /* Cash in/out from cash-account journal lines, excluding internal
+     * transfers and opening balances. */
+    const char *in_sql =
+        "SELECT COALESCE(SUM(l.debit),0) FROM journal_lines l "
+        "JOIN journal_entries j ON j.id=l.journal_id "
+        "LEFT JOIN documents d ON d.id=j.document_id "
+        "WHERE l.cash_account_id IS NOT NULL AND j.date=?1 "
+        "AND COALESCE(d.kind,0) NOT IN (8,12)";
+    const char *out_sql =
+        "SELECT COALESCE(SUM(l.credit),0) FROM journal_lines l "
+        "JOIN journal_entries j ON j.id=l.journal_id "
+        "LEFT JOIN documents d ON d.id=j.document_id "
+        "WHERE l.cash_account_id IS NOT NULL AND j.date=?1 "
+        "AND COALESCE(d.kind,0) NOT IN (8,12)";
+    out->sales_today = dash_scalar(db, sales_sql, today, NULL);
+    out->sales_yesterday = dash_scalar(db, sales_sql, yesterday, NULL);
+    out->cash_in_today = dash_scalar(db, in_sql, today, NULL);
+    out->cash_in_yesterday = dash_scalar(db, in_sql, yesterday, NULL);
+    out->cash_out_today = dash_scalar(db, out_sql, today, NULL);
+    out->cash_out_yesterday = dash_scalar(db, out_sql, yesterday, NULL);
+    for (int i = 0; i < 14; i++) {
+        char day[16];
+        iso_add_days(today, i - 13, day, sizeof day);
+        out->spark_sales[i] = dash_scalar(db, sales_sql, day, NULL);
+        out->spark_in[i] = dash_scalar(db, in_sql, day, NULL);
+        out->spark_out[i] = dash_scalar(db, out_sql, day, NULL);
+    }
+    /* Last seven months: sales bars + net-profit line. */
+    static const char *JM[] = {"فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور",
+                               "مهر","آبان","آذر","دی","بهمن","اسفند"};
+    int ey = lt.tm_year + 1900, em = lt.tm_mon + 1;
+    for (int i = 0; i < 7; i++) {
+        int m = em - (6 - i), y = ey;
+        while (m <= 0) { m += 12; y--; }
+        char ym[16];
+        snprintf(ym, sizeof ym, "%04d-%02d", y, m);
+        int jy2, jm2, jd2;
+        greg_to_jalali(y, m, 15, &jy2, &jm2, &jd2);
+        (void)jy2; (void)jd2;
+        snprintf(out->month_labels[i], sizeof out->month_labels[i], "%s",
+                 JM[(jm2 - 1 + 12) % 12]);
+        out->month_sales[i] = dash_scalar(db,
+            "SELECT COALESCE(SUM(CASE WHEN kind=1 THEN total "
+            "WHEN kind=3 THEN -total ELSE 0 END),0) FROM documents "
+            "WHERE status='posted' AND substr(date,1,7)=?1", ym, NULL);
+        hl_money revenue = dash_scalar(db,
+            "SELECT COALESCE(SUM(CASE WHEN kind=1 THEN total-tax "
+            "WHEN kind=3 THEN -(total-tax) ELSE 0 END),0) FROM documents "
+            "WHERE status='posted' AND substr(date,1,7)=?1", ym, NULL);
+        hl_money cogs = dash_scalar(db,
+            "SELECT COALESCE(SUM(CASE WHEN d.kind=1 THEN l.cost_total "
+            "WHEN d.kind=3 THEN -l.cost_total ELSE 0 END),0) "
+            "FROM document_lines l JOIN documents d ON d.id=l.document_id "
+            "WHERE d.status='posted' AND substr(d.date,1,7)=?1", ym, NULL);
+        hl_money opex = dash_scalar(db,
+            "SELECT COALESCE(SUM(l.debit-l.credit),0) FROM journal_lines l "
+            "JOIN journal_entries j ON j.id=l.journal_id "
+            "JOIN accounts a ON a.id=l.account_id "
+            "WHERE a.code='5200' AND substr(j.date,1,7)=?1", ym, NULL);
+        hl_money other = dash_scalar(db,
+            "SELECT COALESCE(SUM(l.credit-l.debit),0) FROM journal_lines l "
+            "JOIN journal_entries j ON j.id=l.journal_id "
+            "JOIN accounts a ON a.id=l.account_id "
+            "WHERE a.code='4200' AND substr(j.date,1,7)=?1", ym, NULL);
+        out->month_profit[i] = revenue - cogs - opex + other;
+    }
+    /* Expense categories in range (expense docs only, via 5200 debit). */
+    out->expense_total = dash_scalar(db,
+        "SELECT COALESCE(SUM(d.total),0) FROM documents d "
+        "WHERE d.kind=7 AND d.status='posted' AND d.date BETWEEN ?1 AND ?2 "
+        "AND EXISTS (SELECT 1 FROM journal_entries j "
+        "JOIN journal_lines l ON l.journal_id=j.id "
+        "JOIN accounts a ON a.id=l.account_id "
+        "WHERE j.document_id=d.id AND a.code='5200' AND l.debit>0)",
+        out->range_from, out->range_to);
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT CASE WHEN TRIM(d.note)='' THEN 'بدون دسته‌بندی' "
+            "ELSE d.note END, SUM(d.total) FROM documents d "
+            "WHERE d.kind=7 AND d.status='posted' "
+            "AND d.date BETWEEN ?1 AND ?2 "
+            "AND EXISTS (SELECT 1 FROM journal_entries j "
+            "JOIN journal_lines l ON l.journal_id=j.id "
+            "JOIN accounts a ON a.id=l.account_id "
+            "WHERE j.document_id=d.id AND a.code='5200' AND l.debit>0) "
+            "GROUP BY 1 ORDER BY 2 DESC LIMIT 8");
+        if (st) {
+            sqlite3_bind_text(st, 1, out->range_from, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, out->range_to, -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(st) == SQLITE_ROW && out->expense_count < 8) {
+                int i = out->expense_count++;
+                snprintf(out->expense_labels[i],
+                         sizeof out->expense_labels[i], "%s",
+                         (const char *)sqlite3_column_text(st, 0));
+                out->expense_amounts[i] = sqlite3_column_int64(st, 1);
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    /* Cash/bank accounts with real balances. */
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT c.name, c.kind, COALESCE(SUM(l.debit-l.credit),0) "
+            "FROM cash_accounts c LEFT JOIN journal_lines l "
+            "ON l.cash_account_id=c.id WHERE c.active=1 "
+            "GROUP BY c.id ORDER BY c.id LIMIT 6");
+        if (st) {
+            while (sqlite3_step(st) == SQLITE_ROW && out->account_count < 6) {
+                int i = out->account_count++;
+                snprintf(out->account_names[i],
+                         sizeof out->account_names[i], "%s",
+                         (const char *)sqlite3_column_text(st, 0));
+                snprintf(out->account_kinds[i],
+                         sizeof out->account_kinds[i], "%s",
+                         (const char *)sqlite3_column_text(st, 1));
+                out->account_balances[i] = sqlite3_column_int64(st, 2);
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    /* Latest transactions in range. */
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT d.id, d.kind, d.number, d.date, d.total, d.note, "
+            "COALESCE(c.name,''), "
+            "COALESCE((SELECT p.is_receipt FROM payments p "
+            "WHERE p.document_id=d.id LIMIT 1),-1), "
+            "COALESCE((SELECT SUM(l.debit) FROM journal_entries j "
+            "JOIN journal_lines l ON l.journal_id=j.id "
+            "WHERE j.document_id=d.id AND l.cash_account_id IS NOT NULL),0) "
+            "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+            "WHERE d.status='posted' AND d.kind IN (1,2,3,4,6,7) "
+            "AND d.date BETWEEN ?1 AND ?2 "
+            "ORDER BY d.date DESC, d.id DESC LIMIT 8");
+        if (st) {
+            sqlite3_bind_text(st, 1, out->range_from, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, out->range_to, -1, SQLITE_TRANSIENT);
+            while (sqlite3_step(st) == SQLITE_ROW && out->txn_count < 8) {
+                int i = out->txn_count++;
+                int kind = sqlite3_column_int(st, 1);
+                const char *number = (const char *)sqlite3_column_text(st, 2);
+                const char *note = (const char *)sqlite3_column_text(st, 5);
+                const char *contact = (const char *)sqlite3_column_text(st, 6);
+                int is_receipt = sqlite3_column_int(st, 7);
+                hl_money cash_debit = sqlite3_column_int64(st, 8);
+                out->txn_doc_ids[i] = sqlite3_column_int64(st, 0);
+                snprintf(out->txn_dates[i], sizeof out->txn_dates[i], "%s",
+                         (const char *)sqlite3_column_text(st, 3));
+                out->txn_amounts[i] = sqlite3_column_int64(st, 4);
+                out->txn_dirs[i] =
+                    kind == HL_DOC_SALE || kind == HL_DOC_RETURN_PURCHASE ? 1 :
+                    kind == HL_DOC_PURCHASE || kind == HL_DOC_RETURN_SALE ? -1 :
+                    kind == HL_DOC_PAYMENT ? (is_receipt == 1 ? 1 : -1) :
+                    cash_debit > 0 ? 1 : -1;
+                if (kind == HL_DOC_EXPENSE && note && note[0])
+                    snprintf(out->txn_descs[i], sizeof out->txn_descs[i],
+                             "%s · %s", cash_debit > 0 ? "درآمد" : "هزینه",
+                             note);
+                else if (contact && contact[0])
+                    snprintf(out->txn_descs[i], sizeof out->txn_descs[i],
+                             "%s %s · %s", dash_kind_fa(kind),
+                             number ? number : "", contact);
+                else
+                    snprintf(out->txn_descs[i], sizeof out->txn_descs[i],
+                             "%s %s", dash_kind_fa(kind),
+                             number ? number : "");
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    /* Recent financial activity (latest documents, Jalali time). */
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT d.id, d.kind, d.number, d.status, "
+            "COALESCE(c.name,''), d.created_at_jalali "
+            "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+            "ORDER BY d.id DESC LIMIT 6");
+        if (st) {
+            while (sqlite3_step(st) == SQLITE_ROW && out->activity_count < 6) {
+                int i = out->activity_count++;
+                int kind = sqlite3_column_int(st, 1);
+                const char *number = (const char *)sqlite3_column_text(st, 2);
+                const char *status = (const char *)sqlite3_column_text(st, 3);
+                const char *contact = (const char *)sqlite3_column_text(st, 4);
+                out->activity_doc_ids[i] = sqlite3_column_int64(st, 0);
+                snprintf(out->activity_times[i],
+                         sizeof out->activity_times[i], "%s",
+                         (const char *)sqlite3_column_text(st, 5));
+                snprintf(out->activity_descs[i],
+                         sizeof out->activity_descs[i], "%s %s%s%s%s",
+                         dash_kind_fa(kind), number ? number : "",
+                         contact && contact[0] ? " · " : "",
+                         contact ? contact : "",
+                         status && !strcmp(status, "draft") ? " (پیش‌نویس)" :
+                         status && !strcmp(status, "voided") ? " (ابطال‌شده)" : "");
+            }
+            sqlite3_finalize(st);
+        }
+    }
+    return HL_OK;
+}

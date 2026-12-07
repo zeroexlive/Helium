@@ -9,8 +9,8 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v5 (older clients/hosts are rejected at hello/frame
- * version check rather than misparsing buyer-profile/attachment fields):
+ * Wire protocol v6 (older clients/hosts are rejected at hello/frame
+ * version check rather than misparsing dashboard-home fields):
  * 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
  * strings/bytes). No SQL, no file paths, no raw structs from
@@ -58,6 +58,7 @@
 #undef hl_journals_balanced
 #undef hl_dashboard_data
 #undef hl_chart_data
+#undef hl_dashboard_home_data
 #undef hl_route_table
 #undef hl_report_table
 #undef hl_export_route_csv
@@ -127,7 +128,7 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 5
+#define HL_NET_PROTOCOL 6
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
 #define HL_NET_REQ_MAX (12u * 1024u * 1024u)   /* client -> host: 10 MiB screenshot + fields */
 #define HL_NET_STR_MAX (64u * 1024u)
@@ -1923,7 +1924,7 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"contact_balance", PERM_READ}, {"stock", PERM_READ},
     {"net_sales", PERM_READ}, {"cogs", PERM_READ},
     {"journals_balanced", PERM_READ}, {"dashboard", PERM_READ},
-    {"chart", PERM_READ}, {"route_table", PERM_READ},
+    {"chart", PERM_READ}, {"dashboard_home", PERM_READ}, {"route_table", PERM_READ},
     {"report_table", PERM_READ}, {"latest_invoice", PERM_READ},
     {"list_products", PERM_READ}, {"list_contacts", PERM_READ},
     {"list_warehouses", PERM_READ}, {"list_cash", PERM_READ},
@@ -2432,6 +2433,52 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
                 buf_i64(resp, c.sales[i]);
                 buf_i64(resp, c.purchases[i]);
                 buf_str(resp, c.labels[i]);
+            }
+        }
+    } else if (!strcmp(method, "dashboard_home")) {
+        int range_mode = (int)RI();
+        hl_dashboard_home h;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_dashboard_home_data(db, range_mode, &h);
+        if (rc == HL_OK) {
+            buf_str(resp, h.range_from); buf_str(resp, h.range_to);
+            buf_i64(resp, h.sales_today); buf_i64(resp, h.sales_yesterday);
+            buf_i64(resp, h.cash_in_today); buf_i64(resp, h.cash_in_yesterday);
+            buf_i64(resp, h.cash_out_today); buf_i64(resp, h.cash_out_yesterday);
+            for (int i = 0; i < 14; i++) {
+                buf_i64(resp, h.spark_sales[i]);
+                buf_i64(resp, h.spark_in[i]);
+                buf_i64(resp, h.spark_out[i]);
+            }
+            for (int i = 0; i < 7; i++) {
+                buf_i64(resp, h.month_sales[i]);
+                buf_i64(resp, h.month_profit[i]);
+                buf_str(resp, h.month_labels[i]);
+            }
+            buf_i64(resp, h.expense_count); buf_i64(resp, h.expense_total);
+            for (int i = 0; i < 8; i++) {
+                buf_str(resp, h.expense_labels[i]);
+                buf_i64(resp, h.expense_amounts[i]);
+            }
+            buf_i64(resp, h.account_count);
+            for (int i = 0; i < 6; i++) {
+                buf_str(resp, h.account_names[i]);
+                buf_str(resp, h.account_kinds[i]);
+                buf_i64(resp, h.account_balances[i]);
+            }
+            buf_i64(resp, h.txn_count);
+            for (int i = 0; i < 8; i++) {
+                buf_i64(resp, h.txn_doc_ids[i]);
+                buf_str(resp, h.txn_dates[i]);
+                buf_str(resp, h.txn_descs[i]);
+                buf_i64(resp, h.txn_dirs[i]);
+                buf_i64(resp, h.txn_amounts[i]);
+            }
+            buf_i64(resp, h.activity_count);
+            for (int i = 0; i < 6; i++) {
+                buf_i64(resp, h.activity_doc_ids[i]);
+                buf_str(resp, h.activity_descs[i]);
+                buf_str(resp, h.activity_times[i]);
             }
         }
     } else if (!strcmp(method, "route_table") ||
@@ -3504,6 +3551,69 @@ int hl_chart_data(hl_db *db, hl_chart *out) {
             out->sales[i] = rd_i64(&resp);
             out->purchases[i] = rd_i64(&resp);
             rd_str_into(&resp, out->labels[i], sizeof out->labels[i]);
+        }
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_dashboard_home_data(hl_db *db, int range_mode, hl_dashboard_home *out) {
+    if (!REMOTE(db)) return hl_local_dashboard_home_data(db, range_mode, out);
+    REQ_BEGIN;
+    buf_i64(&req, range_mode);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "dashboard_home", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out) {
+        memset(out, 0, sizeof *out);
+        rd_str_into(&resp, out->range_from, sizeof out->range_from);
+        rd_str_into(&resp, out->range_to, sizeof out->range_to);
+        out->sales_today = rd_i64(&resp);
+        out->sales_yesterday = rd_i64(&resp);
+        out->cash_in_today = rd_i64(&resp);
+        out->cash_in_yesterday = rd_i64(&resp);
+        out->cash_out_today = rd_i64(&resp);
+        out->cash_out_yesterday = rd_i64(&resp);
+        for (int i = 0; i < 14; i++) {
+            out->spark_sales[i] = rd_i64(&resp);
+            out->spark_in[i] = rd_i64(&resp);
+            out->spark_out[i] = rd_i64(&resp);
+        }
+        for (int i = 0; i < 7; i++) {
+            out->month_sales[i] = rd_i64(&resp);
+            out->month_profit[i] = rd_i64(&resp);
+            rd_str_into(&resp, out->month_labels[i],
+                        sizeof out->month_labels[i]);
+        }
+        out->expense_count = (int)rd_i64(&resp);
+        out->expense_total = rd_i64(&resp);
+        for (int i = 0; i < 8; i++) {
+            rd_str_into(&resp, out->expense_labels[i],
+                        sizeof out->expense_labels[i]);
+            out->expense_amounts[i] = rd_i64(&resp);
+        }
+        out->account_count = (int)rd_i64(&resp);
+        for (int i = 0; i < 6; i++) {
+            rd_str_into(&resp, out->account_names[i],
+                        sizeof out->account_names[i]);
+            rd_str_into(&resp, out->account_kinds[i],
+                        sizeof out->account_kinds[i]);
+            out->account_balances[i] = rd_i64(&resp);
+        }
+        out->txn_count = (int)rd_i64(&resp);
+        for (int i = 0; i < 8; i++) {
+            out->txn_doc_ids[i] = rd_i64(&resp);
+            rd_str_into(&resp, out->txn_dates[i], sizeof out->txn_dates[i]);
+            rd_str_into(&resp, out->txn_descs[i], sizeof out->txn_descs[i]);
+            out->txn_dirs[i] = (int)rd_i64(&resp);
+            out->txn_amounts[i] = rd_i64(&resp);
+        }
+        out->activity_count = (int)rd_i64(&resp);
+        for (int i = 0; i < 6; i++) {
+            out->activity_doc_ids[i] = rd_i64(&resp);
+            rd_str_into(&resp, out->activity_descs[i],
+                        sizeof out->activity_descs[i]);
+            rd_str_into(&resp, out->activity_times[i],
+                        sizeof out->activity_times[i]);
         }
     }
     buf_free(&storage);

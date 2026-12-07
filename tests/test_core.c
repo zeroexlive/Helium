@@ -1518,6 +1518,53 @@ static int buyer_profiles_and_attachments(void) {
     return 0;
 }
 
+static int dashboard_home(void) {
+    hl_db *db = fresh();
+    int64_t contact, product, wh, cash, doc;
+    CHECK(hl_create_contact(db, "D1", "خریدار داشبورد", "customer", "", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "D-1", "کالای داشبورد", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "DW", "انبار داشبورد", &wh) == HL_OK);
+    CHECK(hl_create_cash_account(db, "بانک داشبورد", "bank", &cash) == HL_OK);
+    char today[16];
+    time_t now = time(NULL);
+    struct tm lt;
+    localtime_r(&now, &lt);
+    snprintf(today, sizeof today, "%04d-%02d-%02d", lt.tm_year + 1900,
+             lt.tm_mon + 1, lt.tm_mday);
+    CHECK(hl_opening_stock(db, product, wh, 100000, 60000, today, &doc) == HL_OK);
+    hl_line ln = {product, 2000, 100000, 0};
+    hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = today, .paid_amount = 50000,
+        .cash_account_id = cash, .lines = &ln, .line_count = 1};
+    int64_t sale_id;
+    CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
+    CHECK(hl_post_payment(db, 1, contact, cash, 30000, today, sale_id,
+                          "dash-pay", &doc) == HL_OK);
+    CHECK(hl_post_expense(db, 0, "اجاره", cash, 20000, today, 0, &doc) == HL_OK);
+    hl_dashboard_home h;
+    CHECK(hl_dashboard_home_data(db, HL_DASH_RANGE_MONTH, &h) == HL_OK);
+    CHECK(h.sales_today == 200000 && h.sales_yesterday == 0);
+    CHECK(h.cash_in_today == 80000);   /* immediate 50k + receipt 30k */
+    CHECK(h.cash_out_today == 20000);
+    CHECK(h.spark_sales[13] == 200000 && h.spark_in[13] == 80000);
+    CHECK(h.month_sales[6] == 200000);
+    /* profit = revenue 200k - COGS 120k - rent 20k */
+    CHECK(h.month_profit[6] == 60000);
+    CHECK(h.expense_total == 20000 && h.expense_count == 1);
+    CHECK(!strcmp(h.expense_labels[0], "اجاره"));
+    CHECK(h.account_count == 1 && h.account_balances[0] == 60000);
+    CHECK(h.txn_count == 3);
+    CHECK(h.txn_dirs[0] == -1); /* latest = expense out */
+    CHECK(h.activity_count >= 3);
+    CHECK(strlen(h.range_from) == 10 && strlen(h.range_to) == 10);
+    hl_dashboard_home h2;
+    CHECK(hl_dashboard_home_data(db, HL_DASH_RANGE_TODAY, &h2) == HL_OK);
+    CHECK(!strcmp(h2.range_from, today) && h2.txn_count == 3);
+    hl_close(db);
+    printf("dashboard home ok\n");
+    return 0;
+}
+
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -1532,6 +1579,7 @@ int main(void) {
     if (item_discount_percent()) return 1;
     if (user_profiles()) return 1;
     if (buyer_profiles_and_attachments()) return 1;
+    if (dashboard_home()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

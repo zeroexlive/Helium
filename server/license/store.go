@@ -126,8 +126,23 @@ type AuditEntry struct {
 	Detail string `json:"detail,omitempty"`
 }
 
+// Admin2FA is the dashboard administrator's TOTP enrollment. The secret is
+// stored only in the 0600 store file; recovery codes are stored hashed.
+// PendingSecret holds an unconfirmed enrollment (expires quickly) and is
+// cleared on confirm. LastUsedStep is the replay-protection watermark.
+type Admin2FA struct {
+	Enabled        bool     `json:"enabled"`
+	Secret         string   `json:"secret,omitempty"`
+	PendingSecret  string   `json:"pending_secret,omitempty"`
+	PendingExpires int64    `json:"pending_expires,omitempty"`
+	RecoveryHashes []string `json:"recovery_hashes,omitempty"`
+	LastUsedStep   int64    `json:"last_used_step,omitempty"`
+	EnrolledAt     int64    `json:"enrolled_at,omitempty"`
+}
+
 type storeData struct {
 	Version       int              `json:"version"`
+	Admin2FA      *Admin2FA        `json:"admin_2fa,omitempty"`
 	Businesses    []*Business      `json:"businesses"`
 	Licenses      []*License       `json:"licenses"`
 	Activations   []*Activation    `json:"activations"`

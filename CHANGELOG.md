@@ -1,6 +1,38 @@
 # Changelog
 
 ## Unreleased
+- Approved New Layouts v2 design + logo: Lucas's provided
+  `helium-approved-logo.png` (two green strokes + Helium wordmark,
+  cropped/downscaled, embedded as base64 text in
+  `src/helium_mark_asset.h`) replaces the previous logo everywhere:
+  sidebar (full logo; H mark when collapsed; light tile in dark
+  mode), onboarding/welcome/login brand panel, invoice detail/print,
+  invoice PDF A4/A5/thermal, and report PDF. Design tokens from the
+  approved board applied app-wide (dark green #064E3B, primary
+  #16A34A, mint #DCFCE7, background #F3F4F6, text #111827, info
+  #0EA5E9, error #EF4444, warning #F59E0B, success #22C55E;
+  Vazirmatn scale 32/24/20/16/14/12/11; radius 4/8/12/16; spacing
+  4/8/12/16/24/32; `assets/tokens.json`), with a coherent dark
+  variant; appearance accent/high-contrast/zoom still apply (default
+  accent is now the approved primary). Sidebar active item is a
+  deep-green filled pill; top bar has search pill with ⌘K hint,
+  green quick-action button, help popover with real shortcuts,
+  notification bell with unread count, and profile menu.
+- Dashboard rebuilt to the approved layout with real database data
+  only (new core `hl_dashboard_home_data`): «داشبورد مالی» title,
+  Jalali date-range selector (ماه جاری/۳۰ روز گذشته/امروز/سال جاری)
+  filtering expense donut + latest transactions, four metric cards
+  (فروش امروز/ورودی وجه/خروجی وجه/جریان خالص) with icon tile,
+  تومان amount, 14-day sparkline, and computed % change vs
+  yesterday («—» when no baseline), monthly نمای کلی عملکرد
+  bar+line chart (فروش/سود خالص, Jalali months), هزینه‌ها بر اساس
+  دسته‌بندی donut with category percentages (honest empty state),
+  عملیات سریع tiles wired to real routes, نمای کلی حساب‌ها with
+  real balances, آخرین تراکنش‌ها table with ورودی/خروجی chips
+  (click opens document), and فعالیت‌های اخیر from real documents.
+  No sample/predefined values; empty workspace shows honest zeros.
+  Network protocol bumped to v6 for the dashboard-home RPC; older
+  hosts/clients must upgrade together.
 - Buyer-profile invoice blocks: invoices (and returns) on the buyer /
   supplier profile are now Instagram-like status-labeled blocks in
   chronological order (oldest/newest toggle kept) in a responsive

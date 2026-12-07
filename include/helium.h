@@ -200,6 +200,44 @@ typedef struct {
     char labels[6][32];
 } hl_chart;
 int hl_chart_data(hl_db *db, hl_chart *out);
+/* Approved dashboard (New Layouts v2): real aggregates only.
+ * range_mode: 0 = current Jalali month, 1 = last 30 days,
+ * 2 = today, 3 = current Jalali year. Range filters the expense
+ * donut and latest transactions; metric cards are today vs
+ * yesterday with 14-day sparklines; performance is the last seven
+ * months (sales bars, net-profit line). Money is int64 minor units. */
+#define HL_DASH_RANGE_MONTH 0
+#define HL_DASH_RANGE_30D 1
+#define HL_DASH_RANGE_TODAY 2
+#define HL_DASH_RANGE_YEAR 3
+typedef struct {
+    char range_from[16], range_to[16]; /* Gregorian ISO bounds */
+    hl_money sales_today, sales_yesterday;
+    hl_money cash_in_today, cash_in_yesterday;
+    hl_money cash_out_today, cash_out_yesterday;
+    hl_money spark_sales[14], spark_in[14], spark_out[14];
+    hl_money month_sales[7], month_profit[7];
+    char month_labels[7][32];
+    int expense_count;
+    char expense_labels[8][96];
+    hl_money expense_amounts[8];
+    hl_money expense_total;
+    int account_count;
+    char account_names[6][128];
+    char account_kinds[6][32];
+    hl_money account_balances[6];
+    int txn_count;
+    int64_t txn_doc_ids[8];
+    char txn_dates[8][16];
+    char txn_descs[8][256];
+    int txn_dirs[8]; /* +1 in, -1 out */
+    hl_money txn_amounts[8];
+    int activity_count;
+    int64_t activity_doc_ids[6];
+    char activity_descs[6][256];
+    char activity_times[6][32]; /* Jalali YYYY/MM/DD HH:MM:SS */
+} hl_dashboard_home;
+int hl_dashboard_home_data(hl_db *db, int range_mode, hl_dashboard_home *out);
 
 /* Generic string grid for UI tables/reports. Caller frees with hl_table_free. */
 typedef struct {

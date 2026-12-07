@@ -43,7 +43,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 
 | Route | Status | Evidence / gap |
 |---|---|---|
-| dashboard | partial | DB KPIs/chart/quick actions, drill-down buttons, refresh, low-stock/overdue; no period selector |
+| dashboard | partial | Approved New Layouts v2: داشبورد مالی, Jalali range selector (ماه جاری/۳۰ روز/امروز/سال جاری), 4 metric cards with sparkline + % vs yesterday, monthly sales/profit bar+line, expense-category donut, quick actions, account balances, latest transactions (click opens doc), recent activity — all real DB data via `hl_dashboard_home_data`, honest empty state; low-stock/overdue banner kept |
 | contacts | partial | search/filter/sort/export, details/edit/archive/reactivate; type/balance filters missing |
 | contact | partial | buyer profile (پروفایل خریدار, suppliers too): header company/phone/national+tax id/address, balance + invoiced/paid/open/returns/standalone totals, Instagram-like status-labeled invoice blocks in chronological order (cover = first payment screenshot or placeholder, chip پرداخت‌شده/جزئی/نشده/پیش‌نویس/قطعی/ابطال‌شده/مرجوعی, total/paid/remaining, item/payment/screenshot counts, whole block opens detail), payments listed below blocks, همه/فاکتورها/پرداخت‌ها filters, Jalali timestamps; timeline capped at 512 events, date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
@@ -122,7 +122,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Multi-business switching | partial | workspace manifest + choose/restore-to-new; login business field is prefill/display, not a full selector |
 | Auto-backup scheduling | partial | preference persisted; no background scheduler while running |
 | English LTR onboarding | partial | language choice persisted; onboarding UI remains Persian-first |
-| Reference visuals/assets | partial | kit `style.css`/`pages.json` layout replicated (1160/990x680 card, 340 brand, eyebrow/chip/steps/notice/actions/footer, kit palette light+dark); provided `helium-mark.png` embedded base64 text (`src/helium_mark_asset.h`) + `illustration.svg`/`background.svg` drawn shape-for-shape, kit SVGs in `assets/onboarding/`; Vazirmatn vs reference Noto Sans Arabic, CUI select/eye-button styling differ slightly |
+| Reference visuals/assets | partial | kit `style.css`/`pages.json` layout replicated (1160/990x680 card, 340 brand, eyebrow/chip/steps/notice/actions/footer, kit palette light+dark); provided approved logo `helium-approved-logo.png` embedded base64 text (`src/helium_mark_asset.h`, replaces previous mark everywhere) + `illustration.svg`/`background.svg` drawn shape-for-shape, kit SVGs in `assets/onboarding/`; Vazirmatn vs reference Noto Sans Arabic, CUI select/eye-button styling differ slightly |
 
 ## Networking (LAN host + clients)
 
