@@ -811,17 +811,12 @@ int hl_add_money(hl_money a, hl_money b, hl_money *out) {
     return HL_OK;
 }
 int hl_mul_qty_price(hl_qty qty_milli, hl_money unit_price, hl_money *out) {
-#if defined(__SIZEOF_INT128__)
-    __int128 v = (__int128)qty_milli * unit_price;
-    __int128 r = v >= 0 ? (v + 500) / 1000 : (v - 500) / 1000;
-    if (r > INT64_MAX || r < INT64_MIN) return HL_ERR_OVERFLOW;
-    *out = (hl_money)r;
-    return HL_OK;
-#else
-    if (unit_price != 0 && qty_milli > INT64_MAX / unit_price) return HL_ERR_OVERFLOW;
-    *out = qty_milli * unit_price / 1000;
-    return HL_OK;
-#endif
+    /* qty*price/1000, rounded half away from zero. Portable: MSVC has
+     * no __int128, so this goes through hl_plat_mul_div_i64_round. */
+    if (!out) return HL_ERR_VALIDATION;
+    return hl_plat_mul_div_i64_round(qty_milli, unit_price, 1000, out, 1)
+               ? HL_ERR_OVERFLOW
+               : HL_OK;
 }
 
 /* Persian/Arabic normalization for search: ي->ی ك->ک ة->ه, strip ZWNJ/diacritics. */
@@ -875,7 +870,8 @@ void hl_format_qty(char *buf, size_t cap, hl_qty qty_milli) {
 }
 int hl_parse_money(const char *text, hl_money *out) {
     if (!text) return HL_ERR_VALIDATION;
-    int neg = 0, any = 0; __int128 v = 0;
+    int neg = 0, any = 0;
+    int64_t v = 0; /* checked int64 accumulation; no __int128 (MSVC) */
     for (const unsigned char *p = (const unsigned char *)text; *p;) {
         unsigned cp; int len;
         if (*p < 0x80) { cp = *p; len = 1; }
@@ -892,7 +888,11 @@ int hl_parse_money(const char *text, hl_money *out) {
         else if (cp == ',' || cp == 0x066C || cp == ' ' || cp == 0x00A0) continue;
         else if (cp == '.') break;
         else continue;
-        if (d >= 0) { v = v * 10 + d; any = 1; if (v > INT64_MAX) return HL_ERR_OVERFLOW; }
+        if (d >= 0) {
+            any = 1;
+            if (v > (INT64_MAX - d) / 10) return HL_ERR_OVERFLOW;
+            v = v * 10 + d;
+        }
     }
     if (!any) return HL_ERR_VALIDATION;
     *out = neg ? -(hl_money)v : (hl_money)v;
