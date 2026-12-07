@@ -617,6 +617,10 @@ int hl_create_account(hl_db *db, const char *code, const char *name,
 int hl_create_user(hl_db *db, const char *username, const char *role, int64_t *out_id) {
     if (!username || !*username)
         return hl_fail(db, HL_ERR_VALIDATION, "username required");
+    if (role && *role && strcmp(role, "owner") && strcmp(role, "accountant") &&
+        strcmp(role, "viewer"))
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "role must be owner, accountant or viewer");
     sqlite3_stmt *st = hl_prep(db,
         "INSERT INTO users(username,role,active) VALUES(?1,?2,1)");
     if (!st) return HL_ERR;

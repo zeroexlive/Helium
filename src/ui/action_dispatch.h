@@ -55,7 +55,8 @@ enum HlActionHandler {
     HL_ACT_APPEARANCE,
     HL_ACT_CONFIRM,
     HL_ACT_CANCEL,
-    HL_ACT_ONBOARDING
+    HL_ACT_ONBOARDING,
+    HL_ACT_NETWORKING
 };
 
 typedef struct { const char *id; int handler; } HlActionDef;
@@ -130,6 +131,7 @@ static const HlActionDef HL_ACTIONS[] = {
     {"appearance.export", HL_ACT_APPEARANCE},
     {"appearance.import", HL_ACT_APPEARANCE},
     {"welcome.new", HL_ACT_ONBOARDING},
+    {"welcome.connect", HL_ACT_ONBOARDING},
     {"welcome.restore", HL_ACT_ONBOARDING},
     {"welcome.exit", HL_ACT_ONBOARDING},
     {"business.name", HL_ACT_ONBOARDING},
@@ -250,6 +252,19 @@ static const HlActionDef HL_ACTIONS[] = {
     {"startup-error.exit", HL_ACT_ONBOARDING},
     {"operation-error.retry", HL_ACT_ONBOARDING},
     {"operation-error.dismiss", HL_ACT_ONBOARDING},
+    {"networking.host-toggle", HL_ACT_NETWORKING},
+    {"networking.host-apply", HL_ACT_NETWORKING},
+    {"networking.probe", HL_ACT_NETWORKING},
+    {"networking.confirm-fingerprint", HL_ACT_NETWORKING},
+    {"networking.connect", HL_ACT_NETWORKING},
+    {"networking.disconnect", HL_ACT_NETWORKING},
+    {"networking.local-mode", HL_ACT_NETWORKING},
+    {"networking.disconnect-client", HL_ACT_NETWORKING},
+    {"connect-host.probe", HL_ACT_NETWORKING},
+    {"connect-host.confirm-fingerprint", HL_ACT_NETWORKING},
+    {"connect-host.connect", HL_ACT_NETWORKING},
+    {"connect-host.local-mode", HL_ACT_NETWORKING},
+    {"connect-host.exit", HL_ACT_NETWORKING},
     {"shell.window-close", HL_ACT_ONBOARDING},
     {"shell.window-minimize", HL_ACT_ONBOARDING},
     {"shell.window-maximize", HL_ACT_ONBOARDING},

@@ -116,7 +116,7 @@ endif()
 
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c
-  src/core/pdf.c src/core/spec.c src/core/auth.c)
+  src/core/pdf.c src/core/spec.c src/core/auth.c src/core/net.c)
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
 # The schema SQL file is read at runtime, never embedded. These are
@@ -150,13 +150,17 @@ else()
   message(WARNING "libsodium unavailable or disabled: password hashing falls back to OpenSSL PBKDF2")
 endif()
 if(WIN32)
-  target_link_libraries(helium-core PUBLIC bcrypt) # BCryptGenRandom CSPRNG
+  # bcrypt: BCryptGenRandom CSPRNG. ws2_32/iphlpapi: networking.
+  target_link_libraries(helium-core PUBLIC bcrypt ws2_32 iphlpapi)
 endif()
 find_package(OpenSSL QUIET)
+find_package(Threads REQUIRED)
+target_link_libraries(helium-core PUBLIC Threads::Threads)
 if(OPENSSL_FOUND)
   target_compile_definitions(helium-core PRIVATE HELIUM_HAVE_OPENSSL)
-  target_link_libraries(helium-core PUBLIC OpenSSL::Crypto)
-  message(STATUS "Helium: password hashing via OpenSSL ${OPENSSL_VERSION}")
+  # Crypto: password hashing. SSL: host/client networking (TLS).
+  target_link_libraries(helium-core PUBLIC OpenSSL::Crypto OpenSSL::SSL)
+  message(STATUS "Helium: password hashing + networking TLS via OpenSSL ${OPENSSL_VERSION}")
 elseif(HELIUM_REQUIRE_OPENSSL)
   message(FATAL_ERROR "HELIUM_REQUIRE_OPENSSL=ON but OpenSSL not found")
 else()
@@ -239,6 +243,18 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(helium-responsive-test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME responsive COMMAND helium-responsive-test)
+
+add_executable(helium-network-test tests/test_network.c)
+target_link_libraries(helium-network-test PRIVATE helium-core)
+helium_defaults(helium-network-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-network-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME network COMMAND helium-network-test)
+if(HELIUM_SANITIZERS)
+  set_tests_properties(network PROPERTIES ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
+endif()
 
 if(NOT HELIUM_CORE_ONLY)
   set(CUI_TEXT_SHAPING ON CACHE BOOL "Shape static Arabic/Persian text" FORCE)

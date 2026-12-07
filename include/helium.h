@@ -398,6 +398,103 @@ int hl_restore_inspect(const char *src_path, hl_workspace_info *out);
 int hl_restore_to_new(const char *src_path, const char *dest_path,
                       hl_workspace_info *out);
 
+/* --- Networking: host-authoritative LAN multi-user -------------------
+ * One Helium system is the host; its SQLite workspace is the only
+ * business database. Authenticated client systems have no artificial
+ * product limit (capacity is host/OS/SQLite resources) and read/write
+ * the same host data over an embedded TLS server
+ * with a typed, versioned RPC protocol (no SQL, no file paths, no
+ * shared database file). Roles: owner (full), accountant (business
+ * read/write; no user/networking/backup/fiscal-close/business-admin),
+ * viewer (read-only). Permissions are enforced server-side.
+ * The host uses a self-signed certificate; clients pin its SHA-256
+ * fingerprint after explicit user confirmation before any password
+ * is sent. Without OpenSSL, networking is unavailable (no plaintext
+ * fallback). */
+#define HL_NET_DEFAULT_PORT 47110
+int hl_net_available(void);
+/* Local, non-secret networking configuration (persisted by the GUI
+ * in the app data dir, separate from the business database; the
+ * client password is never stored). mode: 0 local, 1 client. */
+typedef struct {
+    int mode;
+    int host_enabled;
+    int host_port;
+    int host_autostart;
+    char client_host[256];
+    int client_port;
+    char client_username[128];
+    char pinned_fingerprint[96];
+    char device_name[128];
+} hl_net_config;
+void hl_net_config_defaults(hl_net_config *cfg);
+int hl_net_config_load(const char *path, hl_net_config *cfg);
+int hl_net_config_save(const char *path, const hl_net_config *cfg);
+
+typedef struct {
+    char fingerprint[96];   /* SHA-256 of host cert, colon hex */
+    char business_name[128];
+    int protocol;
+} hl_net_host_info;
+/* Connect (TLS), read the host hello and disconnect. No password is
+ * sent; use this to show the fingerprint for confirmation/pinning. */
+int hl_net_probe(const char *host, int port, int timeout_ms,
+                 hl_net_host_info *out, char *err, size_t err_cap);
+typedef struct {
+    const char *host;
+    int port;
+    const char *username;
+    const char *password;          /* never persisted */
+    const char *device_name;
+    const char *expected_fingerprint; /* pinned; mismatch hard-fails
+                                       * before the password is sent */
+    const char *local_settings_path;  /* client-local ui.* settings */
+    int timeout_ms;
+} hl_net_connect_opts;
+/* Authenticate to a host and return a remote hl_db proxy: the full
+ * core API above then operates on host data. */
+int hl_net_connect(const hl_net_connect_opts *opts, hl_db **out,
+                   char *err, size_t err_cap);
+int hl_db_is_remote(hl_db *db);
+typedef struct {
+    char username[128];
+    char role[32];
+    char business_name[128];
+    char host[256];
+    int port;
+} hl_net_client_info;
+int hl_net_client_info_get(hl_db *db, hl_net_client_info *out);
+
+typedef struct hl_net_server hl_net_server;
+typedef struct {
+    const char *db_path;   /* host workspace file (only database) */
+    const char *cert_dir;  /* host cert/key storage (private perms) */
+    int port;              /* 0 = HL_NET_DEFAULT_PORT */
+} hl_net_server_opts;
+int hl_net_server_start(const hl_net_server_opts *opts,
+                        hl_net_server **out, char *err, size_t err_cap);
+void hl_net_server_stop(hl_net_server *server);
+int hl_net_server_port(hl_net_server *server);
+int hl_net_server_fingerprint(hl_net_server *server, char *buf, size_t cap);
+/* Ensure the host certificate exists and return its fingerprint
+ * (for display in Settings before the server is enabled). */
+int hl_net_host_fingerprint(const char *cert_dir, char *buf, size_t cap,
+                            char *err, size_t err_cap);
+typedef struct {
+    int64_t id;
+    char username[128];
+    char device[128];
+    char ip[64];
+    char since[32]; /* local HH:MM:SS */
+} hl_net_client_entry;
+/* Fills up to cap entries; *count is the total authenticated client
+ * count, which may exceed cap. There is no product client limit. */
+int hl_net_server_clients(hl_net_server *server, hl_net_client_entry *out,
+                          int cap, int *count);
+int hl_net_server_disconnect(hl_net_server *server, int64_t client_id);
+/* This machine's LAN IPv4 addresses (for giving to accountants). */
+int hl_net_lan_addresses(char out[][64], int cap, int *count);
+
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
 /* Jalali date text (Persian/Arabic/Latin digits, / - . separators)
  * -> canonical Gregorian ISO YYYY-MM-DD. HL_ERR_VALIDATION if invalid. */

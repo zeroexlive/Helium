@@ -52,7 +52,14 @@
   low-priority columns (noted in UI; details/CSV carry all data)
   instead of horizontal scrolling.
 - Windows/MSVC: portability layer + GitHub Actions workflow (Linux GCC + Windows MSVC/vcpkg, ctest, artifacts) prepared locally, landing pending GitHub App workflow-file permission; verified on Linux with GCC in this VM, first hosted Windows run still pending — not yet claimed working.
-- First opening shows onboarding/setup. No sample or predefined
+- Networking is LAN host/client only: one host workspace is the only
+  business database, authenticated clients have no artificial product
+  limit (capacity is host/OS/SQLite resources), and the host must stay
+  on/reachable. Do not expose the host port to the internet. Clients
+  have no offline business-data copy and no DB-file sync/merge; backup
+  and restore are host-local. TLS uses a self-signed host certificate
+  with client fingerprint pinning. See `docs/NETWORKING.md`.
+- First opening shows onboarding/setup or connect-to-host. No sample or predefined
   business data is shipped; a fresh install is empty until the user
   creates their business (chart-of-accounts baseline excepted).
 

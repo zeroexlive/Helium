@@ -448,6 +448,37 @@ int hl_authenticate(hl_db *db, const char *username, const char *password,
     if (!remember) hl_set_setting(db, "session.username", "");
     return HL_OK;
 }
+/* Network login: same throttling/protected rules as hl_authenticate
+ * but no local session record is touched (the connection is the
+ * session). Unprotected accounts are refused: network accounts must
+ * have a password. Generic error for every failure mode. */
+int hl_net_authenticate(hl_db *db, const char *username,
+                        const char *password, char *role_out,
+                        size_t role_cap, char *user_out, size_t user_cap,
+                        int *wait_seconds) {
+    int wait = 0;
+    hl_auth_throttle_wait(db, username, &wait);
+    if (wait_seconds) *wait_seconds = wait;
+    if (wait > 0)
+        return hl_fail(db, HL_ERR_VALIDATION, "invalid credentials");
+    UserRow u;
+    int ok = username && password &&
+             find_user(db, username, &u) == HL_OK && u.active &&
+             user_is_protected(&u) &&
+             verify_secret(password, u.hash, u.salt) == HL_OK;
+    if (!ok) {
+        if (username && *username) throttle_record_failure(db, username);
+        hl_auth_throttle_wait(db, username, &wait);
+        if (wait_seconds) *wait_seconds = wait;
+        return hl_fail(db, HL_ERR_VALIDATION, "invalid credentials");
+    }
+    throttle_clear(db, username);
+    if (role_out && role_cap)
+        snprintf(role_out, role_cap, "%s", u.role[0] ? u.role : "viewer");
+    if (user_out && user_cap)
+        snprintf(user_out, user_cap, "%s", u.username);
+    return HL_OK;
+}
 int hl_password_change(hl_db *db, const char *username,
                        const char *current_password,
                        const char *new_password) {

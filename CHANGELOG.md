@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Networking: host-authoritative LAN multi-user in Settings → شبکه.
+  One system hosts its SQLite workspace over an embedded OpenSSL TLS
+  server with typed RPC; authenticated accountant clients have no
+  artificial product limit (verified with 16 concurrent loopback
+  clients plus a viewer), practical capacity is host/OS/SQLite
+  resources. Fingerprint probe/confirm/pin before password, host
+  users with required passwords, owner/accountant/viewer roles
+  enforced server-side, audit actor username@device (IP), remote GUI
+  workflows + PDF bytes, local appearance/network config, backup
+  host-local. Fresh clients can connect from welcome without local
+  setup/data. See `docs/NETWORKING.md`.
 - Discount is a percentage, not an amount: `discount_bps` (basis
   points) on the invoice API and `documents` (migration v4 backfills
   existing amount-only documents from amount/subtotal; computed

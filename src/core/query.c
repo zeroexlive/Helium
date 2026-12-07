@@ -309,7 +309,7 @@ static const RouteQuery QUERIES[] = {
      "WHERE EXISTS(SELECT 1 FROM settings WHERE key='last_backup_path')",
      "sjss"},
     {"audit", "SELECT at,actor,COALESCE((SELECT number FROM documents WHERE id=audit_logs.document_id),'—'),action,detail FROM audit_logs ORDER BY id DESC LIMIT 200", "sssss"},
-    {"users", "SELECT username,role,CASE WHEN active THEN 'فعال' ELSE 'غیرفعال' END FROM users", "sss"},
+    {"users", "SELECT username,CASE role WHEN 'owner' THEN 'مالک' WHEN 'accountant' THEN 'حسابدار' WHEN 'viewer' THEN 'مشاهده‌گر' ELSE role END,CASE WHEN active THEN 'فعال' ELSE 'غیرفعال' END FROM users", "sss"},
     {"invoice-view",
      "SELECT p.name,l.qty_milli,l.unit_price,l.line_total FROM document_lines l JOIN products p ON p.id=l.product_id "
      "WHERE l.document_id=(SELECT id FROM documents WHERE kind=1 ORDER BY id DESC LIMIT 1)", "sqmm"},

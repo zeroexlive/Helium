@@ -35,6 +35,7 @@ typedef struct {
     HlEditorLine lines[8];
     int line_count;
     char discount_pct[32], tax_pct[32];
+    char inv_idem[128], pay_idem[128]; /* stable pending idempotency keys */
     /* reporting date range: Jalali input text + applied ISO bounds */
     char report_from[32], report_to[32];
     char report_from_iso[16], report_to_iso[16];
@@ -116,6 +117,23 @@ typedef struct {
         int show_pw[8];
         char selected_user[128];
     } ob;
+    /* networking: local config separate from business DB; password
+     * is held only in client_pw until the connect attempt ends. */
+    struct {
+        hl_net_config cfg;
+        int loaded;
+        char data_dir[512], config_path[640], cert_dir[640];
+        char client_settings_path[640];
+        hl_net_server *server;
+        char host_port[16], client_host[256], client_port[16];
+        char client_user[128], client_pw[160], device[128];
+        char probe_host[256];
+        int probe_port, probe_ok, fp_confirmed, fp_mismatch;
+        char probe_fp[96], probe_biz[128], host_fp[96];
+        char error[384];
+        char lan[8][64];
+        int lan_count, lan_loaded;
+    } net;
 } App;
 static App A;
 char hl_shot_discount_pct[32] = "", hl_shot_line_price[32] = "";
@@ -129,6 +147,15 @@ static void request_nav(const char *route_id);
 static void ob_action(const char *action_id);
 static int is_onboarding_route(const char *id);
 static void ob_wipe_secrets(void);
+static void net_action(const char *action_id, int64_t entity_id);
+static void net_disconnect_to_connect(const char *msg);
+static int net_is_remote(void);
+static void current_role(char *out, size_t cap);
+static const char *role_fa(const char *role);
+static void manifest_write(const char *path);
+static void net_paths_init(void);
+static int net_host_start(void);
+static int net_host_start_as(int check_role);
 
 static const HlRoute *route_by_id(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
@@ -145,6 +172,10 @@ static void go(const char *id) {
 /* Persisted session: lock/logout write through to the DB so they
  * survive restart; login/setup save an active session (core). */
 static void lock_session_ui(void) {
+    if (net_is_remote()) {
+        net_disconnect_to_connect("نشست شبکه قفل شد؛ برای ادامه دوباره به میزبان وصل شوید.");
+        return;
+    }
     /* Unprotected accounts have no meaningful password lock. */
     if (!A.db || hl_user_protection(A.db, A.auth_user) != 1) {
         set_status_ok("این حساب رمز عبور ندارد؛ قفل رمز برای آن فعال نیست. از «خروج از حساب» استفاده کنید.");
@@ -159,6 +190,10 @@ static void lock_session_ui(void) {
     set_status_ok("نشست قفل شد. برای ادامه وارد شوید.");
 }
 static void logout_session_ui(void) {
+    if (net_is_remote()) {
+        net_disconnect_to_connect("از میزبان جدا شدید.");
+        return;
+    }
     if (A.db) hl_session_logout(A.db);
     A.locked = 1;
     A.authenticated = 0;
@@ -183,6 +218,20 @@ static void current_username(char *out, size_t cap) {
         snprintf(out, cap, "%s", s.username);
     else
         hl_get_setting(A.db, "owner_username", out, cap);
+}
+static void current_role(char *out, size_t cap) {
+    char user[128] = "";
+    out[0] = 0;
+    if (!A.db) return;
+    current_username(user, sizeof user);
+    if (user[0]) hl_user_role(A.db, user, out, cap);
+    if (!out[0] && !net_is_remote())
+        snprintf(out, cap, "owner"); /* legacy local owner */
+}
+static const char *role_fa(const char *role) {
+    if (!strcmp(role, "accountant")) return "حسابدار";
+    if (!strcmp(role, "viewer")) return "مشاهده‌گر";
+    return "مالک";
 }
 static void prefs_defaults(void) {
     memset(&A.prefs, 0, sizeof A.prefs);
@@ -331,6 +380,7 @@ static const char *icon_for(const char *name) {
     if (!strcmp(name, "book")) return CUI_ICON_BOOKMARK;
     if (!strcmp(name, "chart")) return CUI_ICON_CHART_BAR;
     if (!strcmp(name, "settings")) return CUI_ICON_SETTINGS;
+    if (!strcmp(name, "network")) return CUI_ICON_WIFI;
     if (!strcmp(name, "calendar")) return CUI_ICON_CALENDAR;
     if (!strcmp(name, "shield")) return CUI_ICON_SHIELD;
     if (!strcmp(name, "print")) return CUI_ICON_PRINTER;
@@ -1024,7 +1074,7 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
             {"فضای کاری", {"dashboard","contacts","sales","purchases","returns",NULL}},
             {"کالا و انبار", {"products","inventory","warehouses","stock-ledger","stock-adjust","stock-count","stock-transfer",NULL}},
             {"مالی", {"payments","cash","expenses","cheques","accounts","journal","reports",NULL}},
-            {"مدیریت", {"settings","appearance","fiscal","backup","audit","users",NULL}},
+            {"مدیریت", {"settings","networking","appearance","fiscal","backup","audit","users",NULL}},
         };
         cui_scroll(ui, .id = "nav-scroll", .width = CUI_FILL, .height = CUI_FILL, .gap = 2) {
             for (size_t g = 0; g < sizeof GROUPS / sizeof GROUPS[0]; g++) {
@@ -1045,7 +1095,26 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
         }
         cui_separator(ui);
         if (!collapsed) {
-            text_r(ui, "● آفلاین", 11, C_MUTED, 0);
+            char line[320];
+            if (net_is_remote()) {
+                hl_net_client_info ci;
+                if (hl_net_client_info_get(A.db, &ci) == HL_OK)
+                    snprintf(line, sizeof line, "● متصل به میزبان %s:%d · %s",
+                             ci.host, ci.port, role_fa(ci.role));
+                else
+                    snprintf(line, sizeof line, "● متصل به میزبان");
+            } else if (A.net.server) {
+                hl_net_client_entry one;
+                int total = 0;
+                hl_net_server_clients(A.net.server, &one, 1, &total);
+                char total_fa[32];
+                hl_format_money(total_fa, sizeof total_fa, total);
+                snprintf(line, sizeof line,
+                         "● میزبان شبکه فعال · %s حسابدار متصل", total_fa);
+            } else {
+                snprintf(line, sizeof line, "● آفلاین");
+            }
+            text_r(ui, line, 11, C_MUTED, 0);
         }
 }
 static void sidebar(cui_ctx *ui) {
@@ -1105,8 +1174,7 @@ static void header_icons(cui_ctx *ui) {
             current_username(owner, sizeof owner);
             if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
             hl_get_setting(A.db, "business_name", biz, sizeof biz);
-            const char *role_fa = !strcmp(role, "viewer") ? "مشاهده‌گر" :
-                                  !strcmp(role, "owner") || !role[0] ? "مالک" : role;
+            const char *role_label = role_fa(role);
             cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
                     .direction = CUI_DIRECTION_RTL) {
                 cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 10,
@@ -1118,9 +1186,9 @@ static void header_icons(cui_ctx *ui) {
                         text_r(ui, owner[0] ? owner : "کاربر", 14, C_TEXT, 1);
                         char sub[280];
                         if (biz[0])
-                            snprintf(sub, sizeof sub, "%s · %s", role_fa, biz);
+                            snprintf(sub, sizeof sub, "%s · %s", role_label, biz);
                         else
-                            snprintf(sub, sizeof sub, "%s", role_fa);
+                            snprintf(sub, sizeof sub, "%s", role_label);
                         text_r(ui, sub, 12, C_MUTED, 0);
                     }
                 }
@@ -1129,6 +1197,8 @@ static void header_icons(cui_ctx *ui) {
                     go("appearance");
                 if (cui_menu_item(ui, "تنظیمات", .icon = CUI_ICON_SETTINGS))
                     go("settings");
+                if (cui_menu_item(ui, "شبکه", .icon = CUI_ICON_WIFI))
+                    go("networking");
                 if (cui_menu_item(ui, "کاربران و دسترسی", .icon = CUI_ICON_USERS))
                     go("users");
                 if (cui_menu_item(ui, "امنیت و ورود", .icon = CUI_ICON_SHIELD))
@@ -1789,7 +1859,7 @@ static const FormDef FORMS[] = {
  {"warehouses-new",2,{"کد انبار","نام انبار"},{"",""}},
  {"cash-edit",2,{"نام حساب","نوع (نقد/بانک)"},{"","نقد"}},
  {"account-edit",4,{"کد حساب","نام حساب","گروه","ماهیت"},{"","","دارایی","بدهکار"}},
- {"user-edit",3,{"نام کاربری","نقش (owner/viewer)","رمز عبور"},{"","viewer",""}},
+ {"user-edit",3,{"نام کاربری","نقش (مالک/حسابدار/مشاهده‌گر)","رمز عبور"},{"","حسابدار",""}},
 };
 static const FormDef *form_def(const char *route) {
     for (size_t i = 0; i < sizeof FORMS / sizeof FORMS[0]; i++)
@@ -1900,6 +1970,37 @@ static void set_status_err(void) {
          "رمزنگاری رمز عبور در این ساخت فعال نیست."},
         {"username and a 4+ character password required",
          "نام کاربری و رمز عبور حداقل ۴ نویسه‌ای لازم است."},
+        {"permission denied",
+         "نقش شما اجازه این عملیات را ندارد؛ این محدودیت روی میزبان اعمال می‌شود."},
+        {"invalid credentials",
+         "نام کاربری یا رمز عبور صحیح نیست. حساب شبکه‌ای باید روی میزبان رمز عبور داشته باشد."},
+        {"fingerprint mismatch",
+         "اثر انگشت میزبان با مقدار تأییدشده یکسان نیست؛ اتصال متوقف شد."},
+        {"host unreachable",
+         "میزبان در دسترس نیست؛ نشانی، درگاه، روشن بودن میزبان و شبکه محلی را بررسی کنید."},
+        {"connection to host lost",
+         "اتصال به میزبان قطع شد؛ دوباره وصل شوید."},
+        {"host connection lost; outcome unknown",
+         "اتصال هنگام ثبت قطع شد و نتیجه نامعلوم است؛ پیش از ثبت دوباره، سند را روی میزبان بررسی کنید."},
+        {"networking not built: OpenSSL not found",
+         "شبکه در این ساخت فعال نیست، چون OpenSSL یافت نشد؛ اتصال ناامن جایگزین نمی‌شود."},
+        {"host port in use or unavailable",
+         "درگاه میزبان در حال استفاده است یا در دسترس نیست؛ درگاه دیگری انتخاب کنید."},
+        {"cannot create host certificate",
+         "ساخت گواهی میزبان انجام نشد."},
+        {"host certificate corrupt or mismatched",
+         "گواهی میزبان خراب یا ناسازگار است و خودکار جایگزین نمی‌شود."},
+        {"host certificate incomplete",
+         "گواهی میزبان ناقص است و خودکار جایگزین نمی‌شود."},
+        {"backup/restore is host-local only",
+         "پشتیبان‌گیری و بازیابی فقط روی سیستم میزبان انجام می‌شود."},
+        {"setup is host-local only",
+         "راه‌اندازی کسب‌وکار فقط روی سیستم میزبان انجام می‌شود."},
+        {"role must be owner, accountant or viewer",
+         "نقش باید مالک، حسابدار یا مشاهده‌گر باشد."},
+        {"malformed host response", "پاسخ میزبان معتبر نیست؛ اتصال قطع شد."},
+        {"host address required", "نشانی میزبان را وارد کنید."},
+        {"invalid port", "درگاه باید بین ۱ تا ۶۵۵۳۵ باشد."},
     };
     const char *err = hl_last_error(A.db);
     const char *fa = "عملیات انجام نشد. داده‌ها را بررسی و دوباره تلاش کنید.";
@@ -1958,7 +2059,29 @@ static void pdf_controls(cui_ctx *ui) {
             export_invoice_pdf_ui();
     }
 }
+static void make_idem_key(char *out, size_t cap, const char *prefix) {
+    static long counter = 0;
+    if (out[0]) return;
+    counter++;
+    snprintf(out, cap, "%s-%.40s-%lld-%ld", prefix,
+             A.auth_user[0] ? A.auth_user : "user",
+             (long long)time(NULL), counter);
+    for (char *c = out; *c; c++)
+        if (*c == ' ' || *c == '@') *c = '-';
+}
 static void form_save(const char *route) {
+    char role[32] = "";
+    current_role(role, sizeof role);
+    if (!strcmp(role, "viewer")) {
+        set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+        return;
+    }
+    if (!strcmp(role, "accountant") &&
+        (!strcmp(route, "settings") || !strcmp(route, "fiscal") ||
+         !strcmp(route, "user-edit"))) {
+        set_status_ok("حسابدار اجازه مدیریت کاربران، دوره مالی یا تنظیمات کسب‌وکار را ندارد.");
+        return;
+    }
     char today[32]; today_iso(today, sizeof today);
     int64_t id = 0, doc = 0;
     hl_money amount = 0;
@@ -1988,12 +2111,17 @@ static void form_save(const char *route) {
         if (!rc) { set_status_ok("کالا ذخیره شد."); go("products"); }
     } else if (!strcmp(route, "payment-edit")) {
         hl_parse_money(A.form[2], &amount);
+        make_idem_key(A.pay_idem, sizeof A.pay_idem, "gui-pay");
         rc = hl_post_payment(A.db, strstr(A.form[0], "دریافت") != NULL,
                              A.pick_contact_id,
                              A.pick_cash_id,
                              amount, strlen(A.form[4]) == 10 ? A.form[4] : today,
-                             0, NULL, &doc);
-        if (!rc) { set_status_ok("سند دریافت/پرداخت ثبت شد."); go("payments"); }
+                             0, A.pay_idem, &doc);
+        if (!rc || rc == HL_OK_DUPLICATE) {
+            A.pay_idem[0] = 0;
+            set_status_ok("سند دریافت/پرداخت ثبت شد.");
+            go("payments");
+        }
     } else if (!strcmp(route, "cash-transfer")) {
         hl_parse_money(A.form[2], &amount);
         int64_t cash = A.pick_cash_id;
@@ -2026,8 +2154,7 @@ static void form_save(const char *route) {
         if (strstr(A.form[3], "بسته"))
             rc = hl_close_fiscal_period(A.db, A.form[0], today, today);
         else {
-            hl_set_setting(A.db, "fiscal_year", A.form[0]);
-            rc = HL_OK;
+            rc = hl_set_setting(A.db, "fiscal_year", A.form[0]);
         }
         if (!rc) set_status_ok("دوره مالی ذخیره شد.");
     } else if (!strcmp(route, "setup")) {
@@ -2048,10 +2175,10 @@ static void form_save(const char *route) {
             go("dashboard");
         } else set_status_ok("همه فیلدهای راه‌اندازی را کامل کنید.");
     } else if (!strcmp(route, "settings")) {
-        hl_set_setting(A.db, "business_name", A.form[0]);
-        hl_set_setting(A.db, "currency", A.form[1]);
-        hl_set_setting(A.db, "language", A.form[2]);
-        set_status_ok("تنظیمات ذخیره شد.");
+        rc = hl_set_setting(A.db, "business_name", A.form[0]);
+        if (!rc) rc = hl_set_setting(A.db, "currency", A.form[1]);
+        if (!rc) rc = hl_set_setting(A.db, "language", A.form[2]);
+        if (!rc) set_status_ok("تنظیمات ذخیره شد.");
     } else if (!strcmp(route, "login")) {
         const char *user = A.form[1];
         if (!user[0]) {
@@ -2133,7 +2260,18 @@ static void form_save(const char *route) {
         rc = hl_create_account(A.db, A.form[0], A.form[1], A.form[2], A.form[3], &id);
         if (!rc) { set_status_ok("حساب ساخته شد."); go("accounts"); }
     } else if (!strcmp(route, "user-edit")) {
-        rc = hl_create_user(A.db, A.form[0], A.form[1], &id);
+        const char *new_role =
+            strstr(A.form[1], "حسابدار") || !strcmp(A.form[1], "accountant")
+                ? "accountant"
+            : strstr(A.form[1], "مالک") || !strcmp(A.form[1], "owner")
+                ? "owner"
+            : strstr(A.form[1], "مشاهده") || !strcmp(A.form[1], "viewer")
+                ? "viewer" : "";
+        if (!new_role[0]) {
+            set_status_ok("نقش باید مالک، حسابدار یا مشاهده‌گر باشد.");
+            return;
+        }
+        rc = hl_create_user(A.db, A.form[0], new_role, &id);
         if (!rc && A.form[2][0]) rc = hl_set_user_password(A.db, A.form[0], A.form[2]);
         if (!rc) { set_status_ok("کاربر ساخته شد."); go("users"); }
     } else {
@@ -2316,9 +2454,20 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
             rtl_input(ui, "form-note", note, sizeof note,
                       "توضیحات اختیاری", CUI_FILL, 64, 1, 0, 0);
         }
-        if (!strcmp(route->id, "settings") &&
-            cui_button(ui, "ظاهر برنامه (تم، رنگ، فونت…)", .variant = CUI_BUTTON_OUTLINE))
-            go("appearance");
+        if (!strcmp(route->id, "settings")) {
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12,
+                    .gap = 8, .bg = C_SOFT, .radius = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "شبکه", 14, C_TEXT, 1);
+                text_r(ui, "این سیستم را میزبان کنید یا به‌عنوان حسابدار به میزبان شبکه محلی وصل شوید؛ محدودیت مصنوعی برای تعداد حسابداران متصل وجود ندارد.",
+                       12, C_MUTED, 0);
+                if (cui_button(ui, "تنظیمات شبکه", .variant = CUI_BUTTON_PRIMARY,
+                               .icon = CUI_ICON_WIFI))
+                    go("networking");
+            }
+            if (cui_button(ui, "ظاهر برنامه (تم، رنگ، فونت…)", .variant = CUI_BUTTON_OUTLINE))
+                go("appearance");
+        }
         card_end(ui);
         cui_box(ui, .dir = CUI_COLUMN,
                 .width = bp_stacked(ui) ? CUI_FILL : CUI_PX(320),
@@ -2411,6 +2560,12 @@ static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
     return sub;
 }
 static void invoice_post(const HlRoute *route, int draft) {
+    char role[32] = "";
+    current_role(role, sizeof role);
+    if (!strcmp(role, "viewer")) {
+        set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+        return;
+    }
     hl_product_info prods[16]; int nprods = 0;
     hl_list_products(A.db, prods, 16, &nprods);
     if (!nprods) { set_status_ok("ابتدا کالا تعریف کنید."); return; }
@@ -2466,11 +2621,14 @@ static void invoice_post(const HlRoute *route, int draft) {
         .discount_bps = discount_bps, .tax_bps = tax_bps,
         .paid_amount = draft ? 0 : paid,
         .cash_account_id = A.pick_cash_id,
-        .original_document_id = original, .note = A.inv_note,
+        .original_document_id = original,
+        .idempotency_key = A.inv_idem, .note = A.inv_note,
         .lines = lines, .line_count = A.line_count};
+    make_idem_key(A.inv_idem, sizeof A.inv_idem, "gui-inv");
     int64_t doc = 0;
     int rc = draft ? hl_create_draft(A.db, &inv, &doc) : hl_post_invoice(A.db, &inv, &doc);
     if (rc == HL_OK || rc == HL_OK_DUPLICATE) {
+        A.inv_idem[0] = 0;
         if (kind == HL_DOC_SALE && !draft) {
             char buf[32]; snprintf(buf, sizeof buf, "%lld", (long long)doc);
             hl_set_setting(A.db, "latest_sale_id", buf);
@@ -3310,15 +3468,26 @@ static void page_action(const HlRoute *route) {
     if (!strcmp(route->id, "appearance")) return; /* handled in appearance view */
     if (A.locked && strcmp(route->id, "login")) { go("login"); return; }
     {
-        char owner[128] = "", role[32] = "";
-        current_username(owner, sizeof owner);
-        if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
+        char role[32] = "";
+        current_role(role, sizeof role);
         if (!strcmp(role, "viewer") &&
             (!strcmp(route->kind, "invoice") || !strcmp(route->kind, "form") ||
-             !strcmp(route->kind, "stock") || !strcmp(route->kind, "journal"))) {
+             !strcmp(route->kind, "stock") || !strcmp(route->kind, "journal") ||
+             !strcmp(route->id, "backup"))) {
             set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
             return;
         }
+        if (!strcmp(role, "accountant") &&
+            (!strcmp(route->id, "users") || !strcmp(route->id, "fiscal") ||
+             !strcmp(route->id, "backup") || !strcmp(route->id, "settings"))) {
+            set_status_ok("حسابدار اجازه مدیریت کاربران، شبکه میزبان، پشتیبان، دوره مالی یا تنظیمات کسب‌وکار را ندارد.");
+            return;
+        }
+    }
+    if (!strcmp(route->id, "networking")) {
+        A.net.lan_loaded = 0;
+        set_status_ok("وضعیت شبکه بازخوانی شد.");
+        return;
     }
     if (!strcmp(route->kind, "invoice")) { invoice_post(route, 0); return; }
     if (!strcmp(route->kind, "form") || !strcmp(route->kind, "stock") ||
@@ -3327,6 +3496,10 @@ static void page_action(const HlRoute *route) {
         return;
     }
     if (!strcmp(route->id, "backup")) {
+        if (net_is_remote()) {
+            set_status_ok("پشتیبان‌گیری و بازیابی فقط روی سیستم میزبان انجام می‌شود.");
+            return;
+        }
         char path[256], today[32];
         today_iso(today, sizeof today);
         snprintf(path, sizeof path, "helium-%s.db", today);
@@ -3511,6 +3684,11 @@ static void dispatch_action(const char *action_id, int entity_kind,
         return;
     }
     case HL_ACT_ROW_ARCHIVE: {
+        char role[32] = ""; current_role(role, sizeof role);
+        if (!strcmp(role, "viewer")) {
+            set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+            return;
+        }
         int reactivate = strstr(action_id, ".reactivate") != NULL;
         int rc = !strcmp(origin, "contacts")
             ? hl_set_contact_archived(A.db, entity_id, !reactivate)
@@ -3520,6 +3698,11 @@ static void dispatch_action(const char *action_id, int entity_kind,
         return;
     }
     case HL_ACT_ROW_DUPLICATE: {
+        char role[32] = ""; current_role(role, sizeof role);
+        if (!strcmp(role, "viewer")) {
+            set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+            return;
+        }
         int64_t draft = 0;
         if (hl_duplicate_document(A.db, entity_id, &draft) == HL_OK)
             set_status_ok("پیش‌نویس جدید از روی سند ساخته شد (بدون پیوند پرداخت/مرجوعی).");
@@ -3527,11 +3710,18 @@ static void dispatch_action(const char *action_id, int entity_kind,
         return;
     }
     case HL_ACT_ROW_VOID:
-        A.confirm_kind = 1; A.confirm_entity = entity_id; return;
     case HL_ACT_ROW_DELETE:
-        A.confirm_kind = 2; A.confirm_entity = entity_id; return;
-    case HL_ACT_ROW_SETTLE:
-        A.confirm_kind = 3; A.confirm_entity = entity_id; return;
+    case HL_ACT_ROW_SETTLE: {
+        char role[32] = ""; current_role(role, sizeof role);
+        if (!strcmp(role, "viewer")) {
+            set_status_ok("نقش مشاهده‌گر اجازه ثبت ندارد.");
+            return;
+        }
+        A.confirm_kind = handler == HL_ACT_ROW_VOID ? 1 :
+                         handler == HL_ACT_ROW_DELETE ? 2 : 3;
+        A.confirm_entity = entity_id;
+        return;
+    }
     case HL_ACT_CONTACT: {
         A.sel_contact_id = entity_id;
         if (!strcmp(action_id, "contact.new-sale")) go("sale-edit");
@@ -3646,6 +3836,9 @@ static void dispatch_action(const char *action_id, int entity_kind,
     case HL_ACT_ONBOARDING:
         ob_action(action_id);
         return;
+    case HL_ACT_NETWORKING:
+        net_action(action_id, entity_id);
+        return;
     default:
         assert(0 && "handler without implementation");
         set_status_ok("این عملیات پیاده نشده است.");
@@ -3653,10 +3846,697 @@ static void dispatch_action(const char *action_id, int entity_kind,
     }
 }
 
+
+/* --- Networking GUI: host server + client connect -------------------
+ * Config (non-secret) lives in the app data dir, separate from the
+ * business DB. The client password is never persisted and is wiped
+ * after every connect attempt. Fingerprint confirmation happens
+ * after a password-free probe and before any password is sent. */
+static int net_is_remote(void) { return A.db && hl_db_is_remote(A.db); }
+static void net_wipe_pw(void) {
+    volatile char *v = A.net.client_pw;
+    for (size_t i = 0; i < sizeof A.net.client_pw; i++) v[i] = 0;
+}
+static const char *net_error_fa(const char *err) {
+    if (!err) return "عملیات شبکه انجام نشد.";
+    if (strstr(err, "fingerprint"))
+        return "اثر انگشت میزبان با مقدار تأییدشده یکسان نیست؛ اتصال متوقف شد و رمز عبور ارسال نشد.";
+    if (strstr(err, "invalid credentials"))
+        return "نام کاربری یا رمز عبور صحیح نیست. حساب شبکه‌ای باید روی میزبان رمز عبور داشته باشد؛ از مالک بخواهید در «کاربران و دسترسی» برای حساب رمز تعیین کند.";
+    if (strstr(err, "port in use"))
+        return "درگاه میزبان در حال استفاده است یا در دسترس نیست؛ درگاه دیگری انتخاب کنید.";
+    if (strstr(err, "OpenSSL"))
+        return "شبکه در این ساخت فعال نیست، چون OpenSSL یافت نشد؛ اتصال ناامن جایگزین نمی‌شود.";
+    if (strstr(err, "certificate"))
+        return "گواهی میزبان خراب، ناقص یا ناسازگار است و خودکار جایگزین نمی‌شود.";
+    if (strstr(err, "permission"))
+        return "نقش شما اجازه این عملیات را ندارد.";
+    if (strstr(err, "unreachable") || strstr(err, "lost"))
+        return "میزبان در دسترس نیست؛ نشانی، درگاه، روشن بودن سیستم میزبان، شبکه محلی و دیوار آتش را بررسی کنید.";
+    return "عملیات شبکه انجام نشد؛ تنظیمات را بررسی و دوباره تلاش کنید.";
+}
+static void net_set_error(const char *err) {
+    snprintf(A.net.error, sizeof A.net.error, "%s", net_error_fa(err));
+    snprintf(A.ob.error, sizeof A.ob.error, "%.250s", A.net.error);
+    set_status_ok(A.net.error);
+}
+static int net_parse_port(const char *text, int fallback) {
+    if (!text || !*text) return fallback;
+    char *end = NULL;
+    long v = strtol(text, &end, 10);
+    if (!end || *end || v < 1 || v > 65535) return 0;
+    return (int)v;
+}
+static void net_paths_init(void) {
+    if (A.net.loaded) return;
+    A.net.loaded = 1;
+    hl_plat_user_data_dir(A.net.data_dir, sizeof A.net.data_dir);
+    hl_plat_ensure_parents(A.net.data_dir);
+    hl_plat_mkdir(A.net.data_dir);
+    snprintf(A.net.config_path, sizeof A.net.config_path, "%s/network.conf",
+             A.net.data_dir);
+    snprintf(A.net.cert_dir, sizeof A.net.cert_dir, "%s/network-host",
+             A.net.data_dir);
+    snprintf(A.net.client_settings_path,
+             sizeof A.net.client_settings_path, "%s/client-settings.conf",
+             A.net.data_dir);
+    hl_net_config_load(A.net.config_path, &A.net.cfg);
+    snprintf(A.net.host_port, sizeof A.net.host_port, "%d",
+             A.net.cfg.host_port);
+    snprintf(A.net.client_host, sizeof A.net.client_host, "%s",
+             A.net.cfg.client_host);
+    snprintf(A.net.client_port, sizeof A.net.client_port, "%d",
+             A.net.cfg.client_port);
+    snprintf(A.net.client_user, sizeof A.net.client_user, "%s",
+             A.net.cfg.client_username);
+    snprintf(A.net.device, sizeof A.net.device, "%s",
+             A.net.cfg.device_name);
+    if (!A.net.device[0]) {
+        const char *host = getenv("HOSTNAME");
+        if (!host || !*host) host = getenv("COMPUTERNAME");
+        snprintf(A.net.device, sizeof A.net.device, "%s",
+                 host && *host ? host : "Helium");
+    }
+}
+static int net_save_cfg(void) {
+    net_paths_init();
+    int hp = net_parse_port(A.net.host_port, HL_NET_DEFAULT_PORT);
+    int cp = net_parse_port(A.net.client_port, HL_NET_DEFAULT_PORT);
+    if (hp) A.net.cfg.host_port = hp;
+    if (cp) A.net.cfg.client_port = cp;
+    snprintf(A.net.cfg.client_host, sizeof A.net.cfg.client_host, "%s",
+             A.net.client_host);
+    snprintf(A.net.cfg.client_username, sizeof A.net.cfg.client_username,
+             "%s", A.net.client_user);
+    snprintf(A.net.cfg.device_name, sizeof A.net.cfg.device_name, "%s",
+             A.net.device);
+    return hl_net_config_save(A.net.config_path, &A.net.cfg);
+}
+static void net_probe_invalidate_if_stale(void) {
+    if (!A.net.probe_ok) return;
+    int port = net_parse_port(A.net.client_port, 0);
+    if (strcmp(A.net.probe_host, A.net.client_host) || port != A.net.probe_port) {
+        A.net.probe_ok = 0;
+        A.net.fp_confirmed = 0;
+        A.net.fp_mismatch = 0;
+        A.net.probe_fp[0] = 0;
+        A.net.probe_biz[0] = 0;
+    }
+}
+static int net_probe(void) {
+    net_paths_init();
+    A.net.error[0] = 0;
+    A.ob.error[0] = 0;
+    if (!hl_net_available()) {
+        net_set_error("networking not built: OpenSSL not found");
+        return 0;
+    }
+    int port = net_parse_port(A.net.client_port, 0);
+    if (!A.net.client_host[0] || !port) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "نشانی میزبان و درگاه معتبر (۱ تا ۶۵۵۳۵) را وارد کنید.");
+        snprintf(A.ob.error, sizeof A.ob.error, "%.250s", A.net.error);
+        return 0;
+    }
+    hl_net_host_info info;
+    char err[256] = "";
+    if (hl_net_probe(A.net.client_host, port, 8000, &info, err,
+                     sizeof err) != HL_OK) {
+        A.net.probe_ok = 0;
+        net_set_error(err);
+        return 0;
+    }
+    snprintf(A.net.probe_host, sizeof A.net.probe_host, "%s",
+             A.net.client_host);
+    A.net.probe_port = port;
+    snprintf(A.net.probe_fp, sizeof A.net.probe_fp, "%s", info.fingerprint);
+    snprintf(A.net.probe_biz, sizeof A.net.probe_biz, "%s",
+             info.business_name);
+    A.net.probe_ok = 1;
+    A.net.fp_mismatch = 0;
+    A.net.fp_confirmed = 0;
+    if (A.net.cfg.pinned_fingerprint[0]) {
+        if (!strcmp(A.net.cfg.pinned_fingerprint, info.fingerprint))
+            A.net.fp_confirmed = 1;
+        else
+            A.net.fp_mismatch = 1;
+    }
+    net_save_cfg();
+    if (A.net.fp_mismatch)
+        snprintf(A.net.error, sizeof A.net.error,
+                 "هشدار: اثر انگشت این میزبان با اثر انگشت ذخیره‌شده یکسان نیست. فقط اگر از تغییر گواهی میزبان مطمئن هستید آن را تأیید کنید.");
+    else if (A.net.fp_confirmed)
+        set_status_ok("میزبان پیدا شد و اثر انگشت آن با مقدار ذخیره‌شده یکسان است.");
+    else
+        set_status_ok("میزبان پیدا شد؛ اثر انگشت را با صفحه میزبان مقایسه و تأیید کنید.");
+    return 1;
+}
+static void net_confirm_fingerprint(void) {
+    net_probe_invalidate_if_stale();
+    if (!A.net.probe_ok) {
+        if (!net_probe()) return;
+    }
+    snprintf(A.net.cfg.pinned_fingerprint,
+             sizeof A.net.cfg.pinned_fingerprint, "%s", A.net.probe_fp);
+    A.net.fp_confirmed = 1;
+    A.net.fp_mismatch = 0;
+    A.net.error[0] = 0;
+    A.ob.error[0] = 0;
+    net_save_cfg();
+    set_status_ok("اثر انگشت میزبان تأیید و ذخیره شد.");
+}
+static void net_connect(void) {
+    net_paths_init();
+    net_probe_invalidate_if_stale();
+    if (!A.net.probe_ok) {
+        /* Probe first; never send the password before confirmation. */
+        if (net_probe() && !A.net.fp_confirmed)
+            snprintf(A.net.error, sizeof A.net.error,
+                     "ابتدا اثر انگشت میزبان را با صفحه سیستم میزبان مقایسه و تأیید کنید؛ رمز عبور هنوز ارسال نشده است.");
+        return;
+    }
+    if (A.net.fp_mismatch || !A.net.fp_confirmed) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "اثر انگشت میزبان تأیید نشده است؛ رمز عبور ارسال نشد.");
+        snprintf(A.ob.error, sizeof A.ob.error, "%.250s", A.net.error);
+        return;
+    }
+    if (!A.net.client_user[0] || !A.net.client_pw[0]) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "نام کاربری و رمز عبور حساب روی میزبان را وارد کنید. حساب شبکه‌ای باید رمز عبور داشته باشد.");
+        snprintf(A.ob.error, sizeof A.ob.error, "%.250s", A.net.error);
+        return;
+    }
+    if (A.net.server) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "این سیستم هم‌اکنون میزبان است؛ پیش از اتصال به میزبان دیگر، سرور میزبان را خاموش کنید.");
+        return;
+    }
+    hl_net_connect_opts opts;
+    memset(&opts, 0, sizeof opts);
+    opts.host = A.net.client_host;
+    opts.port = A.net.probe_port;
+    opts.username = A.net.client_user;
+    opts.password = A.net.client_pw;
+    opts.device_name = A.net.device;
+    opts.expected_fingerprint = A.net.probe_fp;
+    opts.local_settings_path = A.net.client_settings_path;
+    opts.timeout_ms = 8000;
+    hl_db *remote = NULL;
+    char err[256] = "";
+    int rc = hl_net_connect(&opts, &remote, err, sizeof err);
+    net_wipe_pw();
+    if (rc != HL_OK || !remote) {
+        net_set_error(err);
+        return;
+    }
+    if (A.db) hl_close(A.db);
+    A.db = remote;
+    hl_net_client_info ci;
+    memset(&ci, 0, sizeof ci);
+    hl_net_client_info_get(A.db, &ci);
+    snprintf(A.auth_user, sizeof A.auth_user, "%s", ci.username);
+    A.authenticated = 1;
+    A.locked = 0;
+    A.net.cfg.mode = 1;
+    snprintf(A.net.cfg.pinned_fingerprint,
+             sizeof A.net.cfg.pinned_fingerprint, "%s", A.net.probe_fp);
+    net_save_cfg();
+    A.prefs_loaded = 0;
+    prefs_load();
+    A.net.error[0] = 0;
+    A.ob.error[0] = 0;
+    char msg[384];
+    snprintf(msg, sizeof msg, "به میزبان «%s» با نقش %s متصل شدید.",
+             ci.business_name, role_fa(ci.role));
+    set_status_ok(msg);
+    go("dashboard");
+}
+static void net_disconnect_to_connect(const char *msg) {
+    if (A.db && hl_db_is_remote(A.db)) {
+        hl_close(A.db);
+        A.db = NULL;
+    }
+    net_wipe_pw();
+    A.authenticated = 0;
+    A.locked = 1;
+    A.profile_menu_req = 2;
+    A.net.probe_ok = 0;
+    A.net.fp_confirmed = 0;
+    if (msg) {
+        snprintf(A.net.error, sizeof A.net.error, "%s", msg);
+        set_status_ok(msg);
+    }
+    go("connect-host");
+}
+static void net_enter_local(void) {
+    net_paths_init();
+    if (A.db && hl_db_is_remote(A.db)) {
+        hl_close(A.db);
+        A.db = NULL;
+    }
+    net_wipe_pw();
+    A.net.cfg.mode = 0;
+    net_save_cfg();
+    A.authenticated = 0;
+    A.locked = 0;
+    hl_workspace_info ws;
+    hl_workspace_inspect(A.db_path, &ws);
+    if (ws.state == HL_START_ERROR) {
+        if (A.db) { hl_close(A.db); A.db = NULL; }
+        go("startup-error");
+        return;
+    }
+    if (ws.state == HL_START_WELCOME || !ws.configured) {
+        if (A.db) { hl_close(A.db); A.db = NULL; }
+        go("welcome");
+        set_status_ok("حالت محلی فعال است؛ فضای کاری محلی حذف نشده است.");
+        return;
+    }
+    if (!A.db) {
+        char err[256] = "";
+        A.db = hl_open(A.db_path, err, sizeof err);
+        if (!A.db) {
+            go("startup-error");
+            return;
+        }
+        A.prefs_loaded = 0;
+        prefs_load();
+        manifest_write(A.db_path);
+    }
+    hl_workspace_info st;
+    hl_startup_state(A.db, &st);
+    snprintf(A.ob.login_business, sizeof A.ob.login_business, "%s",
+             st.business_name);
+    snprintf(A.ob.login_user, sizeof A.ob.login_user, "%s", st.username);
+    if (st.state == HL_START_LOGIN) {
+        A.locked = 1;
+        go("login");
+    } else if (st.state == HL_START_ACCOUNT_SELECT) {
+        go("no-password");
+    } else {
+        snprintf(A.auth_user, sizeof A.auth_user, "%s", st.username);
+        A.authenticated = 1;
+        if (st.username[0]) hl_session_start(A.db, st.username);
+        go("dashboard");
+    }
+    set_status_ok("حالت محلی فعال است؛ فضای کاری محلی حذف نشده است.");
+    /* Resume host autostart if it was configured. */
+    if (A.net.cfg.host_enabled && A.net.cfg.host_autostart && !A.net.server) {
+        char err[256] = "";
+        hl_net_server_opts sopts = {A.db_path, A.net.cert_dir,
+                                    A.net.cfg.host_port};
+        if (hl_net_server_start(&sopts, &A.net.server, err,
+                                sizeof err) != HL_OK)
+            net_set_error(err);
+    }
+}
+static int net_host_start_as(int check_role) {
+    net_paths_init();
+    A.net.error[0] = 0;
+    if (!hl_net_available()) {
+        net_set_error("networking not built: OpenSSL not found");
+        return 0;
+    }
+    if (net_is_remote() || !A.db || !hl_is_configured(A.db)) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "میزبان فقط روی سیستم دارای فضای کاری محلی فعال می‌شود.");
+        return 0;
+    }
+    if (check_role) {
+        char role[32] = "";
+        current_role(role, sizeof role);
+        if (strcmp(role, "owner")) {
+            snprintf(A.net.error, sizeof A.net.error,
+                     "فقط مالک می‌تواند میزبان شبکه را مدیریت کند.");
+            return 0;
+        }
+    }
+    int port = net_parse_port(A.net.host_port, 0);
+    if (!port) {
+        snprintf(A.net.error, sizeof A.net.error,
+                 "درگاه میزبان باید بین ۱ تا ۶۵۵۳۵ باشد.");
+        return 0;
+    }
+    if (A.net.server) {
+        if (hl_net_server_port(A.net.server) == port) return 1;
+        hl_net_server_stop(A.net.server);
+        A.net.server = NULL;
+    }
+    hl_net_server_opts sopts = {A.db_path, A.net.cert_dir, port};
+    char err[256] = "";
+    if (hl_net_server_start(&sopts, &A.net.server, err, sizeof err) != HL_OK) {
+        A.net.server = NULL;
+        net_set_error(err);
+        return 0;
+    }
+    A.net.cfg.host_enabled = 1;
+    A.net.cfg.host_port = port;
+    A.net.cfg.mode = 0;
+    net_save_cfg();
+    hl_net_server_fingerprint(A.net.server, A.net.host_fp,
+                              sizeof A.net.host_fp);
+    A.net.lan_loaded = 0;
+    set_status_ok("میزبان شبکه فعال شد؛ حسابداران می‌توانند از شبکه محلی وصل شوند.");
+    return 1;
+}
+static int net_host_start(void) { return net_host_start_as(1); }
+static void net_host_stop(void) {
+    if (A.net.server) {
+        hl_net_server_stop(A.net.server);
+        A.net.server = NULL;
+    }
+    A.net.cfg.host_enabled = 0;
+    net_save_cfg();
+    set_status_ok("میزبان شبکه خاموش شد؛ حسابداران متصل قطع شدند.");
+}
+static void net_action(const char *action_id, int64_t entity_id) {
+    net_paths_init();
+    if (!strcmp(action_id, "networking.host-toggle")) {
+        if (A.net.server) net_host_stop();
+        else net_host_start();
+    } else if (!strcmp(action_id, "networking.host-apply")) {
+        net_host_start();
+    } else if (!strcmp(action_id, "networking.probe") ||
+               !strcmp(action_id, "connect-host.probe")) {
+        net_probe();
+    } else if (!strcmp(action_id, "networking.confirm-fingerprint") ||
+               !strcmp(action_id, "connect-host.confirm-fingerprint")) {
+        net_confirm_fingerprint();
+    } else if (!strcmp(action_id, "networking.connect") ||
+               !strcmp(action_id, "connect-host.connect")) {
+        net_connect();
+    } else if (!strcmp(action_id, "networking.disconnect")) {
+        net_disconnect_to_connect("از میزبان جدا شدید.");
+    } else if (!strcmp(action_id, "networking.local-mode") ||
+               !strcmp(action_id, "connect-host.local-mode")) {
+        net_enter_local();
+    } else if (!strcmp(action_id, "networking.disconnect-client")) {
+        if (A.net.server &&
+            hl_net_server_disconnect(A.net.server, entity_id) == HL_OK)
+            set_status_ok("حسابدار انتخاب‌شده از میزبان قطع شد.");
+        else
+            set_status_ok("آن اتصال دیگر فعال نیست.");
+    } else if (!strcmp(action_id, "connect-host.exit")) {
+        cui_app_quit(NULL);
+    }
+}
+static void net_field(cui_ctx *ui, const char *label, const char *id,
+                      char *buf, size_t cap, int rtl, int password) {
+    cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_MUTED, 0);
+        rtl_input(ui, id, buf, cap, label, CUI_FILL, 40, rtl, password, 0);
+    }
+}
+static void net_fingerprint_text(cui_ctx *ui, const char *fp) {
+    /* Two LTR lines so the full fingerprint is readable/comparable. */
+    char first[64] = "", second[64] = "";
+    size_t n = strlen(fp);
+    size_t cut = n / 2;
+    while (cut > 0 && fp[cut] != ':') cut--;
+    if (cut == 0 || cut >= sizeof first) cut = n < sizeof first ? n : sizeof first - 1;
+    memcpy(first, fp, cut);
+    snprintf(second, sizeof second, "%s", fp[cut] == ':' ? fp + cut + 1 : fp + cut);
+    cui_text(ui, first, .size = 12, .color = C_TEXT,
+             .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_LTR);
+    if (second[0])
+        cui_text(ui, second, .size = 12, .color = C_TEXT,
+                 .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_LTR);
+}
+static void net_client_fields(cui_ctx *ui, const char *prefix) {
+    char id[80];
+    int stacked = bp_stacked(ui);
+    cui_box(ui, .dir = CUI_GRID, .columns = 2,
+            .min_column_width = zpx(stacked ? 600 : 240),
+            .width = CUI_FILL, .gap = 12, .direction = CUI_DIRECTION_RTL) {
+        snprintf(id, sizeof id, "%s-host", prefix);
+        net_field(ui, "نشانی یا نام میزبان", id, A.net.client_host,
+                  sizeof A.net.client_host, 0, 0);
+        snprintf(id, sizeof id, "%s-port", prefix);
+        net_field(ui, "درگاه میزبان", id, A.net.client_port,
+                  sizeof A.net.client_port, 0, 0);
+        snprintf(id, sizeof id, "%s-user", prefix);
+        net_field(ui, "نام کاربری روی میزبان", id, A.net.client_user,
+                  sizeof A.net.client_user, 0, 0);
+        snprintf(id, sizeof id, "%s-device", prefix);
+        net_field(ui, "نام این دستگاه", id, A.net.device,
+                  sizeof A.net.device, 1, 0);
+    }
+    snprintf(id, sizeof id, "%s-password", prefix);
+    net_field(ui, "رمز عبور (ذخیره نمی‌شود)", id, A.net.client_pw,
+              sizeof A.net.client_pw, 0, 1);
+    net_probe_invalidate_if_stale();
+    if (A.net.probe_ok) {
+        char line[256];
+        snprintf(line, sizeof line, "کسب‌وکار میزبان: %s",
+                 A.net.probe_biz[0] ? A.net.probe_biz : "—");
+        text_r(ui, line, 13, C_TEXT, 1);
+        text_r(ui, "اثر انگشت گواهی میزبان (با صفحه میزبان مقایسه کنید):",
+               12, C_MUTED, 0);
+        net_fingerprint_text(ui, A.net.probe_fp);
+        if (A.net.fp_mismatch)
+            text_r(ui, "هشدار: این اثر انگشت با مقدار ذخیره‌شده قبلی یکسان نیست.",
+                   13, C_DANGER, 1);
+        else if (A.net.fp_confirmed)
+            text_r(ui, "اثر انگشت تأیید و ذخیره شده است.", 13, C_ACCENT, 1);
+    }
+}
+static void networking_view(cui_ctx *ui) {
+    net_paths_init();
+    if (!hl_net_available()) {
+        card_begin(ui, "net-unavailable");
+        text_r(ui, "شبکه در این ساخت فعال نیست", 16, C_TEXT, 1);
+        text_r(ui, "OpenSSL در این ساخت یافت نشد، بنابراین میزبان و اتصال شبکه‌ای غیرفعال است. برای امنیت، اتصال بدون رمزنگاری جایگزین نمی‌شود؛ نسخه دارای OpenSSL را نصب کنید.",
+               13, C_MUTED, 0);
+        card_end(ui);
+        return;
+    }
+    if (A.net.error[0]) {
+        cui_box(ui, .width = CUI_FILL, .pad = 12, .bg = C_SOFT, .radius = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, A.net.error, 13, C_DANGER, 0);
+        }
+    }
+    /* --- host card --- */
+    card_begin(ui, "net-host");
+    text_r(ui, "میزبان شبکه محلی", 16, C_TEXT, 1);
+    if (net_is_remote()) {
+        text_r(ui, "مدیریت میزبان فقط روی خود سیستم میزبان انجام می‌شود؛ حسابدار و مشاهده‌گر نمی‌توانند تنظیمات شبکه میزبان را تغییر دهند.",
+               13, C_MUTED, 0);
+    } else {
+        char role[32] = "";
+        current_role(role, sizeof role);
+        int is_owner = !strcmp(role, "owner");
+        char line[320];
+        if (A.net.server) {
+            hl_net_client_entry one;
+            int total = 0;
+            hl_net_server_clients(A.net.server, &one, 1, &total);
+            char total_fa[32], port_fa[32];
+            hl_format_money(total_fa, sizeof total_fa, total);
+            hl_format_money(port_fa, sizeof port_fa,
+                            hl_net_server_port(A.net.server));
+            snprintf(line, sizeof line,
+                     "وضعیت: فعال روی درگاه %s · %s حسابدار متصل (بدون محدودیت مصنوعی)",
+                     port_fa, total_fa);
+        } else {
+            snprintf(line, sizeof line, "وضعیت: خاموش");
+        }
+        text_r(ui, line, 13, A.net.server ? C_ACCENT : C_MUTED, 1);
+        cui_box(ui, .dir = CUI_GRID, .columns = 2,
+                .min_column_width = zpx(bp_stacked(ui) ? 600 : 240),
+                .width = CUI_FILL, .gap = 12,
+                .direction = CUI_DIRECTION_RTL) {
+            net_field(ui, "درگاه میزبان", "net-host-port", A.net.host_port,
+                      sizeof A.net.host_port, 0, 0);
+            cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "شروع خودکار", 12, C_MUTED, 0);
+                bool autostart = A.net.cfg.host_autostart;
+                cui_push_disabled(ui, !is_owner);
+                if (cui_checkbox(ui, "هنگام اجرای هلیوم میزبان فعال شود",
+                                 &autostart)) {
+                    A.net.cfg.host_autostart = autostart;
+                    net_save_cfg();
+                }
+                cui_pop_disabled(ui);
+            }
+        }
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_push_disabled(ui, !is_owner);
+            cui_push_id(ui, "networking.host-toggle");
+            if (cui_button(ui, A.net.server ? "خاموش کردن میزبان"
+                                            : "فعال کردن میزبان",
+                           .variant = A.net.server ? CUI_BUTTON_OUTLINE
+                                                   : CUI_BUTTON_PRIMARY,
+                           .icon = CUI_ICON_WIFI))
+                dispatch_action("networking.host-toggle", HL_ENT_NONE, 0,
+                                "networking");
+            cui_pop_id(ui);
+            if (A.net.server) {
+                cui_push_id(ui, "networking.host-apply");
+                if (cui_button(ui, "اعمال درگاه",
+                               .variant = CUI_BUTTON_OUTLINE))
+                    dispatch_action("networking.host-apply", HL_ENT_NONE, 0,
+                                    "networking");
+                cui_pop_id(ui);
+            }
+            cui_pop_disabled(ui);
+        }
+        if (!is_owner)
+            text_r(ui, "فقط مالک می‌تواند میزبان را فعال یا خاموش کند.",
+                   12, C_MUTED, 0);
+        if (!A.net.lan_loaded) {
+            A.net.lan_count = 0;
+            hl_net_lan_addresses(A.net.lan, 8, &A.net.lan_count);
+            A.net.lan_loaded = 1;
+        }
+        text_r(ui, "نشانی‌های این سیستم در شبکه محلی (به حسابداران بدهید):",
+               13, C_TEXT, 1);
+        if (!A.net.lan_count)
+            text_r(ui, "نشانی شبکه محلی یافت نشد؛ اتصال شبکه این سیستم را بررسی کنید.",
+                   12, C_MUTED, 0);
+        for (int i = 0; i < A.net.lan_count; i++) {
+            char addr[128];
+            snprintf(addr, sizeof addr, "%s:%s", A.net.lan[i],
+                     A.net.host_port);
+            cui_text(ui, addr, .size = 13, .color = C_TEXT,
+                     .align = CUI_TEXT_RIGHT,
+                     .direction = CUI_DIRECTION_LTR);
+        }
+        if (!A.net.host_fp[0] && is_owner) {
+            char err[128] = "";
+            hl_net_host_fingerprint(A.net.cert_dir, A.net.host_fp,
+                                    sizeof A.net.host_fp, err, sizeof err);
+        }
+        if (A.net.host_fp[0]) {
+            text_r(ui, "اثر انگشت گواهی این میزبان:", 13, C_TEXT, 1);
+            net_fingerprint_text(ui, A.net.host_fp);
+        }
+        text_r(ui, "فقط در شبکه محلی (LAN) استفاده کنید و درگاه میزبان را به اینترنت باز نکنید. سیستم میزبان باید روشن و هلیوم روی آن در حال اجرا باشد. اگر دیوار آتش پرسید، اجازه دسترسی هلیوم در شبکه خصوصی را بدهید.",
+               12, C_MUTED, 0);
+        text_r(ui, "حساب‌های شبکه‌ای باید رمز عبور داشته باشند؛ در «کاربران و دسترسی» برای هر حسابدار نقش «حسابدار» و رمز عبور تعیین کنید. پشتیبان‌گیری مسئولیت میزبان است.",
+               12, C_MUTED, 0);
+        if (A.net.server) {
+            hl_net_client_entry one;
+            int total = 0;
+            hl_net_server_clients(A.net.server, &one, 1, &total);
+            char total_fa[32], heading[160];
+            hl_format_money(total_fa, sizeof total_fa, total);
+            snprintf(heading, sizeof heading, "حسابداران متصل: %s", total_fa);
+            text_r(ui, heading, 14, C_TEXT, 1);
+            if (!total)
+                text_r(ui, "هنوز حسابی متصل نشده است.", 12, C_MUTED, 0);
+            hl_net_client_entry *entries = NULL;
+            if (total > 0)
+                entries = malloc((size_t)total * sizeof *entries);
+            if (entries) {
+                int listed = 0;
+                hl_net_server_clients(A.net.server, entries, total, &listed);
+                int show = listed < total ? listed : total;
+                for (int i = 0; i < show; i++) {
+                    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                            .align = CUI_ALIGN_CENTER,
+                            .direction = CUI_DIRECTION_RTL) {
+                        char who[420];
+                        snprintf(who, sizeof who, "%s · %s · %s · از %s",
+                                 entries[i].username, entries[i].device,
+                                 entries[i].ip, entries[i].since);
+                        text_r(ui, who, 12, C_TEXT, 0);
+                        cui_spacer(ui);
+                        char scope[64];
+                        snprintf(scope, sizeof scope, "net-disconnect-%lld",
+                                 (long long)entries[i].id);
+                        cui_push_id(ui, scope);
+                        cui_push_disabled(ui, !is_owner);
+                        if (cui_button(ui, "قطع اتصال",
+                                       .variant = CUI_BUTTON_OUTLINE,
+                                       .size = CUI_SIZE_SM))
+                            dispatch_action("networking.disconnect-client",
+                                            HL_ENT_NONE, entries[i].id,
+                                            "networking");
+                        cui_pop_disabled(ui);
+                        cui_pop_id(ui);
+                    }
+                }
+                free(entries);
+            }
+        }
+    }
+    card_end(ui);
+    /* --- client card --- */
+    card_begin(ui, "net-client");
+    text_r(ui, "اتصال به میزبان", 16, C_TEXT, 1);
+    if (net_is_remote()) {
+        hl_net_client_info ci;
+        memset(&ci, 0, sizeof ci);
+        hl_net_client_info_get(A.db, &ci);
+        char line[640];
+        snprintf(line, sizeof line,
+                 "متصل به «%.100s» روی %.100s:%d با کاربر %.100s و نقش %s. داده‌ها روی میزبان ذخیره می‌شوند.",
+                 ci.business_name, ci.host, ci.port, ci.username,
+                 role_fa(ci.role));
+        text_r(ui, line, 13, C_ACCENT, 1);
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_push_id(ui, "networking.disconnect");
+            if (cui_button(ui, "قطع اتصال از میزبان",
+                           .variant = CUI_BUTTON_OUTLINE))
+                dispatch_action("networking.disconnect", HL_ENT_NONE, 0,
+                                "networking");
+            cui_pop_id(ui);
+            cui_push_id(ui, "networking.local-mode");
+            if (cui_button(ui, "بازگشت به حالت محلی",
+                           .variant = CUI_BUTTON_GHOST))
+                dispatch_action("networking.local-mode", HL_ENT_NONE, 0,
+                                "networking");
+            cui_pop_id(ui);
+        }
+        text_r(ui, "بازگشت به حالت محلی فضای کاری محلی این سیستم را حذف نمی‌کند.",
+               12, C_MUTED, 0);
+    } else {
+        text_r(ui, "به‌عنوان حسابدار به سیستم میزبان وصل شوید. ابتدا میزبان را بررسی کنید، اثر انگشت را با صفحه میزبان مقایسه و تأیید کنید، سپس رمز عبور ارسال می‌شود.",
+               12, C_MUTED, 0);
+        net_client_fields(ui, "net-client");
+        cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_push_id(ui, "networking.probe");
+            if (cui_button(ui, "بررسی میزبان",
+                           .variant = CUI_BUTTON_OUTLINE,
+                           .icon = CUI_ICON_SEARCH))
+                dispatch_action("networking.probe", HL_ENT_NONE, 0,
+                                "networking");
+            cui_pop_id(ui);
+            if (A.net.probe_ok && !A.net.fp_confirmed) {
+                cui_push_id(ui, "networking.confirm-fingerprint");
+                if (cui_button(ui, A.net.fp_mismatch
+                                       ? "تأیید اثر انگشت جدید"
+                                       : "تأیید اثر انگشت",
+                               .variant = CUI_BUTTON_OUTLINE))
+                    dispatch_action("networking.confirm-fingerprint",
+                                    HL_ENT_NONE, 0, "networking");
+                cui_pop_id(ui);
+            }
+            cui_push_disabled(ui, !A.net.probe_ok || !A.net.fp_confirmed ||
+                                      !A.net.client_user[0] ||
+                                      !A.net.client_pw[0]);
+            cui_push_id(ui, "networking.connect");
+            if (cui_button(ui, "اتصال", .variant = CUI_BUTTON_PRIMARY,
+                           .icon = CUI_ICON_WIFI))
+                dispatch_action("networking.connect", HL_ENT_NONE, 0,
+                                "networking");
+            cui_pop_id(ui);
+            cui_pop_disabled(ui);
+        }
+    }
+    card_end(ui);
+}
+
 /* --- Offline onboarding / login / security (split-card design) --- */
 static int is_onboarding_route(const char *id) {
     static const char *ids[] = {
-        "welcome", "setup-business", "setup-fiscal", "setup-warehouse",
+        "welcome", "connect-host", "setup-business", "setup-fiscal",
+        "setup-warehouse",
         "admin", "recovery-key", "setup-backup", "review", "success",
         "login", "login-error", "security", "set-password",
         "change-password", "remove-password", "confirm-remove",
@@ -3745,7 +4625,11 @@ static void ob_cancel_setup(const char *from) {
 }
 static void ob_action(const char *id) {
     A.ob.error[0] = 0;
-    if (!strcmp(id, "welcome.new")) {
+    if (!strcmp(id, "welcome.connect")) {
+        net_paths_init();
+        A.net.error[0] = 0;
+        ob_go("connect-host");
+    } else if (!strcmp(id, "welcome.new")) {
         char keep_user[128], keep_biz[128];
         snprintf(keep_user, sizeof keep_user, "%s", A.ob.login_user);
         snprintf(keep_biz, sizeof keep_biz, "%s", A.ob.login_business);
@@ -4002,14 +4886,24 @@ static void ob_action(const char *id) {
         else if (hl_session_start(A.db, A.ob.selected_user) == HL_OK)
             ob_enter_dashboard(A.ob.selected_user);
         else ob_error("ورود انجام نشد.");
-    } else if (!strcmp(id, "security.set")) ob_go("set-password");
+    } else if (!strcmp(id, "security.set")) {
+        if (net_is_remote())
+            ob_error("تعریف یا حذف رمز و کلید اضطراری فقط روی سیستم میزبان انجام می‌شود.");
+        else ob_go("set-password");
+    }
     else if (!strcmp(id, "security.change")) ob_go("change-password");
     else if (!strcmp(id, "security.remove")) {
+        if (net_is_remote()) {
+            ob_error("تعریف یا حذف رمز و کلید اضطراری فقط روی سیستم میزبان انجام می‌شود.");
+            return;
+        }
         snprintf(A.ob.remove_origin, sizeof A.ob.remove_origin, "security");
         A.ob.remove_method = 0;
         ob_go("remove-password");
     } else if (!strcmp(id, "security.rotate")) {
-        A.ob.rotate_auth_open = 1;
+        if (net_is_remote())
+            ob_error("تعریف یا حذف رمز و کلید اضطراری فقط روی سیستم میزبان انجام می‌شود.");
+        else A.ob.rotate_auth_open = 1;
     } else if (!strcmp(id, "security.rotate-auth.verify")) {
         if (hl_auth_grant(A.db, A.auth_user, "rotate", 0, A.ob.rotate_pw,
                           A.ob.grant_token, sizeof A.ob.grant_token) == HL_OK) {
@@ -4047,6 +4941,11 @@ static void ob_action(const char *id) {
             ob_error("رمز جدید و تکرار آن یکسان نیست.");
         else if (hl_password_change(A.db, A.auth_user, A.ob.change_cur,
                                     A.ob.change_new) == HL_OK) {
+            if (net_is_remote()) {
+                net_disconnect_to_connect(
+                    "رمز عبور روی میزبان تغییر کرد؛ با رمز جدید دوباره وصل شوید.");
+                return;
+            }
             hl_session_start(A.db, A.auth_user); /* fresh current session */
             set_status_ok("رمز عبور تغییر کرد؛ نشست‌های قبلی باطل شدند.");
             ob_go("security");
@@ -4365,7 +5264,8 @@ static int ob_step_for(const char *id) {
     return 0;
 }
 static const char *ob_note_for(const char *id) {
-    if (!strcmp(id, "welcome")) return "تمام اطلاعات روی دستگاه شما باقی می‌ماند.";
+    if (!strcmp(id, "welcome")) return "در حالت محلی اطلاعات روی همین دستگاه می‌ماند؛ در حالت شبکه داده‌ها روی سیستم میزبان ذخیره می‌شوند.";
+    if (!strcmp(id, "connect-host")) return "فقط در شبکه محلی وصل شوید. رمز عبور پیش از تأیید اثر انگشت میزبان ارسال نمی‌شود و روی این سیستم ذخیره نمی‌شود.";
     if (!strcmp(id, "setup-warehouse")) return "موجودی و مانده اولیه صفر است؛ بعداً سند افتتاحیه ثبت کنید.";
     if (!strcmp(id, "admin")) return "در حالت بدون رمز هر شخص دارای دسترسی به دستگاه می‌تواند وارد شود.";
     if (!strcmp(id, "recovery-key")) return "کلید واقعی فقط یک بار نمایش داده می‌شود.";
@@ -4507,7 +5407,18 @@ static void ob_readonly(cui_ctx *ui, const char *label, const char *value) {
     }
 }
 static void ob_fields(cui_ctx *ui, const char *id, int small) {
-    if (!strcmp(id, "setup-business")) {
+    (void)small;
+    if (!strcmp(id, "connect-host")) {
+        net_paths_init();
+        if (!hl_net_available()) {
+            text_r(ui, "شبکه در این ساخت فعال نیست، چون OpenSSL یافت نشد؛ اتصال ناامن جایگزین نمی‌شود.",
+                   13, C_DANGER, 1);
+        } else {
+            net_client_fields(ui, "connect-host");
+            if (A.net.error[0])
+                text_r(ui, A.net.error, 13, C_DANGER, 0);
+        }
+    } else if (!strcmp(id, "setup-business")) {
         ob_pair_begin(ui, small);
         ob_half_begin(ui, small);
         ob_field(ui, "نام کسب‌وکار *", "business.name", A.ob.biz_name,
@@ -4736,9 +5647,24 @@ static void ob_actions(cui_ctx *ui, const char *id) {
             .direction = CUI_DIRECTION_RTL) {
         if (!strcmp(id, "welcome")) {
             ob_btn(ui, "راه‌اندازی کسب‌وکار", "welcome.new", 1, 0);
+            ob_btn(ui, "اتصال به میزبان", "welcome.connect", 0, 0);
             ob_btn(ui, "بازیابی نسخه پشتیبان", "welcome.restore", 0, 0);
             cui_spacer(ui);
             ob_btn(ui, "خروج", "welcome.exit", 0, 0);
+        } else if (!strcmp(id, "connect-host")) {
+            ob_btn(ui, "بررسی میزبان", "connect-host.probe", 0,
+                   !hl_net_available());
+            if (A.net.probe_ok && !A.net.fp_confirmed)
+                ob_btn(ui, A.net.fp_mismatch ? "تأیید اثر انگشت جدید"
+                                             : "تأیید اثر انگشت",
+                       "connect-host.confirm-fingerprint", 0, 0);
+            ob_btn(ui, "اتصال", "connect-host.connect", 1,
+                   !hl_net_available() || !A.net.probe_ok ||
+                       !A.net.fp_confirmed || !A.net.client_user[0] ||
+                       !A.net.client_pw[0]);
+            ob_btn(ui, "حالت محلی", "connect-host.local-mode", 0, 0);
+            cui_spacer(ui);
+            ob_btn(ui, "خروج", "connect-host.exit", 0, 0);
         } else if (!strcmp(id, "setup-business")) {
             ob_btn(ui, "ادامه", "business.next", 1, 0);
             ob_btn(ui, "بازگشت", "business.back", 0, 0);
@@ -4794,6 +5720,11 @@ static void ob_actions(cui_ctx *ui, const char *id) {
                 ob_btn(ui, "تأیید", "security.rotate-auth.verify", 1, 0);
                 cui_spacer(ui);
                 ob_btn(ui, "انصراف", "security.rotate-auth.cancel", 0, 0);
+            } else if (net_is_remote()) {
+                ob_btn(ui, "تغییر رمز عبور", "security.change", 1, prot != 1);
+                ob_btn(ui, "قفل نشست", "security.lock", 0, 0);
+                cui_spacer(ui);
+                ob_btn(ui, "بازگشت", "security.back", 0, 0);
             } else {
                 ob_btn(ui, "تعریف رمز جدید", "security.set", prot != 1,
                        prot == 1);
@@ -4868,6 +5799,7 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
             {"change-password", "change-password.save"},
             {"remove-password", "remove-password.verify"},
             {"restore", "restore.inspect"},
+            {"connect-host", "connect-host.connect"},
         };
         for (size_t i = 0; i < sizeof PRIMARY / sizeof PRIMARY[0]; i++)
             if (!strcmp(route->id, PRIMARY[i].route))
@@ -4995,8 +5927,13 @@ static void frame(cui_ctx *ui) {
     if (P_.theme_mode == 2) A.dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
     apply_theme(ui);
     if (!strcmp(ROUTES[A.route].id, "setup")) go("welcome");
-    if (!A.authenticated && !is_onboarding_route(ROUTES[A.route].id))
-        go(A.db && hl_is_configured(A.db) ? "login" : "welcome");
+    if (!A.authenticated && !is_onboarding_route(ROUTES[A.route].id)) {
+        net_paths_init();
+        if (A.net.cfg.mode == 1 && !net_is_remote())
+            go("connect-host");
+        else
+            go(A.db && hl_is_configured(A.db) ? "login" : "welcome");
+    }
     const HlRoute *route = &ROUTES[A.route];
     /* Keyboard shortcuts (spec defaults). Zoom: Ctrl+Plus (the '='
      * key, with or without Shift), Ctrl+Minus, Ctrl+0 reset. These
@@ -5196,7 +6133,8 @@ static void frame(cui_ctx *ui) {
                         if (!open) dispatch_action("dirty-dialog.stay",
                                                    HL_ENT_NONE, 0, route->id);
                     }
-                    if (!strcmp(route->id, "appearance")) appearance_view(ui);
+                    if (!strcmp(route->id, "networking")) networking_view(ui);
+                    else if (!strcmp(route->id, "appearance")) appearance_view(ui);
                     else if (!strcmp(route->id, "contact")) contact_view(ui);
                     else if (!strcmp(route->kind, "dashboard")) dashboard(ui);
                     else if (!strcmp(route->kind, "invoice")) invoice_view(ui, route);
@@ -5214,7 +6152,12 @@ static void frame(cui_ctx *ui) {
                     }
                     cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
                             .direction = CUI_DIRECTION_RTL) {
-                        text_r(ui, "داده‌های محلی کسب‌وکار", 11, C_MUTED, 0);
+                        text_r(ui, net_is_remote()
+                                       ? "داده‌های کسب‌وکار روی میزبان شبکه"
+                                       : A.net.server
+                                             ? "میزبان شبکه محلی فعال است"
+                                             : "داده‌های محلی کسب‌وکار",
+                               11, C_MUTED, 0);
                         cui_spacer(ui);
                         cui_text(ui, "HELIUM", .size = 11, .color = C_MUTED);
                     }
@@ -5238,6 +6181,10 @@ int main(int argc, char **argv) {
     const char *db_path = NULL, *route = "dashboard", *shot = NULL;
     const char *pdf_doc = NULL, *pdf_path = NULL;
     int pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0, dark_arg = 0;
+    int net_host_port_arg = 0;
+    const char *connect_host_arg = NULL, *connect_user_arg = NULL;
+    const char *connect_fp_arg = NULL;
+    int connect_port_arg = 0;
     int win_w = 1440, win_h = 900;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--db") && i + 1 < argc) db_path = argv[++i];
@@ -5255,6 +6202,16 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dark")) { A.dark = 1; dark_arg = 1; }
         else if (!strcmp(argv[i], "--nav-open")) A.nav_open = 1;
         else if (!strcmp(argv[i], "--profile-menu")) A.profile_menu_req = 1; /* dev/screenshot preset */
+        else if (!strcmp(argv[i], "--net-host-port") && i + 1 < argc)
+            net_host_port_arg = atoi(argv[++i]); /* dev/screenshot preset */
+        else if (!strcmp(argv[i], "--connect-host") && i + 1 < argc)
+            connect_host_arg = argv[++i];
+        else if (!strcmp(argv[i], "--connect-port") && i + 1 < argc)
+            connect_port_arg = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--connect-user") && i + 1 < argc)
+            connect_user_arg = argv[++i];
+        else if (!strcmp(argv[i], "--connect-fingerprint") && i + 1 < argc)
+            connect_fp_arg = argv[++i];
         else if (!strcmp(argv[i], "--zoom") && i + 1 < argc)
             zoom_arg = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--search") && i + 1 < argc) {
@@ -5296,8 +6253,10 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--help")) {
             printf("helium [--db PATH] [--route ID] [--dark] [--screenshot FILE.ppm]\n"
                    "       [--export-pdf DOC_ID|latest PATH [--page a4|a5|thermal]]\n"
-                   "  First use opens offline onboarding; protected accounts\n"
-                   "  always log in at startup, unprotected go to dashboard.\n"
+                   "  First use opens onboarding (local business or connect\n"
+                   "  to a LAN host); protected accounts always log in at\n"
+                   "  startup, unprotected go to dashboard. Client mode\n"
+                   "  starts at host connect and never uses local data.\n"
                    "  A fresh install contains no business data.\n");
             return 0;
         }
@@ -5327,13 +6286,62 @@ int main(int argc, char **argv) {
     snprintf(A.db_path, sizeof A.db_path, "%s", db_path);
     A.ob.remember = 1;
     prefs_defaults();
+    net_paths_init();
     /* Startup state machine: inspect without modifying. No workspace
      * -> welcome (no DB file is created yet); corrupt -> error;
      * protected -> login; unprotected -> dashboard/account select. */
     hl_workspace_info ws;
     hl_workspace_inspect(db_path, &ws);
     char err[256] = "";
-    if (pdf_path || ws.configured) {
+    int client_mode = !pdf_path &&
+                      (connect_host_arg || A.net.cfg.mode == 1);
+    if (connect_host_arg) {
+        /* Dev/screenshot preset: password only from the environment,
+         * fingerprint must be supplied and confirmed before login. */
+        snprintf(A.net.client_host, sizeof A.net.client_host, "%s",
+                 connect_host_arg);
+        if (connect_port_arg)
+            snprintf(A.net.client_port, sizeof A.net.client_port, "%d",
+                     connect_port_arg);
+        if (connect_user_arg)
+            snprintf(A.net.client_user, sizeof A.net.client_user, "%s",
+                     connect_user_arg);
+        const char *pw = getenv("HELIUM_CONNECT_PASSWORD");
+        if (pw) snprintf(A.net.client_pw, sizeof A.net.client_pw, "%s", pw);
+        if (!connect_fp_arg || !pw) {
+            /* Probe-only preset: show fingerprint confirmation screen;
+             * no password is sent. */
+            if (!net_probe()) {
+                fprintf(stderr, "helium: connect preset failed: %s\n",
+                        A.net.error);
+                return 1;
+            }
+            route = "connect-host";
+        } else if (!net_probe() ||
+            strcmp(A.net.probe_fp, connect_fp_arg)) {
+            fprintf(stderr, "helium: connect preset failed: %s\n",
+                    A.net.error[0] ? A.net.error : A.net.probe_fp);
+            return 1;
+        }
+        else {
+            net_action("connect-host.confirm-fingerprint", 0);
+            net_action("connect-host.connect", 0);
+            if (!net_is_remote()) {
+                fprintf(stderr, "helium: connect preset failed: %s\n",
+                        A.net.error);
+                return 1;
+            }
+            if (!route_explicit) route = "dashboard";
+        }
+    } else if (client_mode) {
+        /* Client startup: host login/connect only. Never silently
+         * fall back to local business data. */
+        A.authenticated = 0;
+        A.locked = 1;
+        if (!route_explicit || !is_onboarding_route(route))
+            route = "connect-host";
+        set_status_ok("حالت شبکه فعال است؛ برای ادامه به میزبان وصل شوید. داده محلی استفاده نمی‌شود.");
+    } else if (pdf_path || ws.configured) {
         A.db = hl_open(db_path, err, sizeof err);
         if (!A.db) { fprintf(stderr, "helium: %s\n", err); return 1; }
     }
@@ -5352,7 +6360,9 @@ int main(int argc, char **argv) {
         hl_close(A.db);
         return 0;
     }
-    if (ws.state == HL_START_ERROR) {
+    if (client_mode) {
+        /* already routed to connect-host / connected dashboard */
+    } else if (ws.state == HL_START_ERROR) {
         if (A.db) { hl_close(A.db); A.db = NULL; }
         route = "startup-error";
     } else if (ws.state == HL_START_WELCOME) {
@@ -5389,6 +6399,15 @@ int main(int argc, char **argv) {
             if (!route_explicit) route = "dashboard";
         }
     }
+    if (!client_mode && !pdf_path && A.db && hl_is_configured(A.db) &&
+        (net_host_port_arg ||
+         (A.net.cfg.host_enabled && A.net.cfg.host_autostart))) {
+        if (net_host_port_arg)
+            snprintf(A.net.host_port, sizeof A.net.host_port, "%d",
+                     net_host_port_arg);
+        if (!net_host_start_as(0))
+            set_status_ok(A.net.error);
+    }
     prefs_load();
     if (dark_arg) { A.prefs.theme_mode = 1; A.dark = 1; }
     if (zoom_arg) { /* dev/screenshot override, not persisted */
@@ -5419,6 +6438,10 @@ int main(int argc, char **argv) {
         }
     }
     cui_app_destroy(app);
+    if (A.net.server) {
+        hl_net_server_stop(A.net.server);
+        A.net.server = NULL;
+    }
     if (A.db) hl_close(A.db);
     return 0;
 }

@@ -49,11 +49,13 @@ int64_t hl_scalar_i64(hl_db *db, const char *sql, int64_t p1, int *found) {
     return v;
 }
 int hl_audit(hl_db *db, const char *action, int64_t doc_id, const char *detail) {
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO audit_logs(action,document_id,detail) VALUES(?1,?2,?3)");
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO audit_logs(actor,action,document_id,detail) VALUES(?1,?2,?3,?4)");
     if (!st) return HL_ERR;
-    sqlite3_bind_text(st, 1, action, -1, SQLITE_TRANSIENT);
-    if (doc_id) sqlite3_bind_int64(st, 2, doc_id); else sqlite3_bind_null(st, 2);
-    sqlite3_bind_text(st, 3, detail ? detail : "", -1, SQLITE_TRANSIENT);
+    /* Network clients get "username@device (ip)"; local default مدیر. */
+    sqlite3_bind_text(st, 1, db->actor[0] ? db->actor : "مدیر", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, action, -1, SQLITE_TRANSIENT);
+    if (doc_id) sqlite3_bind_int64(st, 3, doc_id); else sqlite3_bind_null(st, 3);
+    sqlite3_bind_text(st, 4, detail ? detail : "", -1, SQLITE_TRANSIENT);
     return hl_step_done(db, st);
 }
 int64_t hl_account_id(hl_db *db, const char *code) {
@@ -204,6 +206,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
 }
 void hl_close(hl_db *db) {
     if (!db) return;
+    if (db->remote) hl_remote_free(db->remote);
     if (db->sq) sqlite3_close(db->sq);
     free(db);
 }

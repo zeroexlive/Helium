@@ -10,7 +10,7 @@ Status meanings: **implemented** = handler + service + persistence work;
 **blocked** = not implemented / cannot work yet. Rendered-only controls
 are never marked done. Alpha: not production-ready, no tax compliance.
 
-Summary (routes): 0 fully implemented, 50 partial, 0 blocked (plus 21 onboarding/security routes, all partial).
+Summary (routes): 0 fully implemented, 51 partial, 0 blocked (plus 22 onboarding/security/connect routes, all partial).
 Core acceptance §6.2 and the original acceptance scenario are tested.
 
 ## Global shell
@@ -71,11 +71,12 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | journal-edit | partial | two-line balanced manual journal; multi-line editor missing |
 | reports | partial | hub links to 9 reports + Jalali date-range controls applied to the opened report |
 | report-contacts/sales/stock/profit/balance/trial/ledger/cash/returns | partial | DB-derived; Jalali time-range filter (period reports in [from,to], snapshot reports as-of end date; tested), filtered CSV + branded A4 report PDF (all filtered rows, repeated header, page numbers); drill-down missing |
-| settings | partial | business/currency/language save, link to appearance; numbering/defaults missing |
+| settings | partial | business/currency/language save (owner), Networking section + link to appearance; numbering/defaults missing |
+| networking | partial | Settings → شبکه + management nav: host enable/disable/port/autostart/LAN addresses/fingerprint/connected-client list+disconnect, client probe/fingerprint confirm/connect/disconnect/local-mode; no artificial authenticated-client limit; see `docs/NETWORKING.md` |
 | fiscal | partial | rename/close period; create/edit periods, opening wizard, reopen missing |
 | backup | partial | real SQLite backup + last-backup row from settings; schedule/retention/verify/restore UI missing (core restore exists) |
 | audit | partial | append-only list + export; search/filter missing |
-| users | partial | list + create user/role/password; role matrix/reset/disable UI missing |
+| users | partial | list + create user with owner/accountant/viewer role + password; network accounts require password; role matrix/reset/disable UI missing |
 | print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
 | setup | partial | authenticated shell/nav hidden; first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
 | login | partial | authenticated shell/nav hidden; password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |
@@ -96,7 +97,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Backup/restore (SQLite backup API) | tested | backup/restore test |
 | Password hashing PBKDF2-HMAC-SHA256 (OpenSSL) | tested | set/verify/wrong-password; clear error if OpenSSL absent |
 | Persisted session (setup/login/lock/logout/legacy) | tested | `hl_session_*`; restart = close+reopen in tests; no password/token stored |
-| Role checks | partial | viewer blocked from posting in UI; no service-layer matrix |
+| Role checks | partial | local UI gates for viewer/accountant; network RPC permissions enforced server-side per method (owner/accountant/viewer) |
 | Backdated recosting | blocked | not replayed |
 | Single-instance, clean shutdown | partial | not enforced |
 | Windows/MSVC | partial | platform layer + CI workflow (MSVC/vcpkg, ctest, artifact) prepared locally, landing pending workflow permission; first hosted run pending |
@@ -121,3 +122,15 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Auto-backup scheduling | partial | preference persisted; no background scheduler while running |
 | English LTR onboarding | partial | language choice persisted; onboarding UI remains Persian-first |
 | Reference visuals/assets | partial | kit `style.css`/`pages.json` layout replicated (1160/990x680 card, 340 brand, eyebrow/chip/steps/notice/actions/footer, kit palette light+dark); provided `helium-mark.png` embedded base64 text (`src/helium_mark_asset.h`) + `illustration.svg`/`background.svg` drawn shape-for-shape, kit SVGs in `assets/onboarding/`; Vazirmatn vs reference Noto Sans Arabic, CUI select/eye-button styling differ slightly |
+
+## Networking (LAN host + clients)
+
+| Capability | Status | Evidence / gap |
+|---|---|---|
+| Host-authoritative TLS RPC | implemented, tested | Embedded OpenSSL TLS server in host process; typed/versioned/length-prefixed frames, limits/timeouts, no SQL/file paths/raw structs; `src/core/net.c`, `tests/test_network.c` |
+| Authenticated clients | implemented, tested | No artificial product limit; loopback test proves 16 concurrent accountant clients read/write plus a 17th viewer connection; practical capacity is host/OS/SQLite resources. Only unauthenticated handshakes are DoS-bounded |
+| Fingerprint pinning | implemented, tested | Password-free probe, explicit confirmation, pin stored locally, mismatch hard-fails before password |
+| Roles | implemented, tested | owner full; accountant business read/write without user/networking/backup/fiscal/business-admin; viewer read-only; enforced server-side |
+| Remote GUI coverage | partial | Remote core proxy covers dashboard/search/tables/reports/pickers/documents/master data/invoices/payments/stock/cheques/journals/settings/users/password/PDF bytes; backup/restore host-local; appearance/network config local |
+| Client caching | implemented | Short-TTL read cache with host version invalidation; mutations never cached |
+| Docs | implemented | `docs/NETWORKING.md` host/client setup, LAN-only warning, firewall, backup responsibility, security model/limits |
