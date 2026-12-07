@@ -1228,6 +1228,268 @@ static int user_profiles(void) {
     return 0;
 }
 
+/* Buyer profiles + payment screenshot attachments. */
+static int buyer_profiles_and_attachments(void) {
+    hl_db *db = NULL;
+    const char *path = "helium-buyer-test.db";
+    remove_db_files(path);
+    remove("helium-buyer-test.db.license");
+    remove("helium-buyer-test.db.license.key");
+    remove("helium-buyer-backup.db");
+    remove("helium-buyer-backup.db.license");
+    remove("helium-buyer-backup.db.license.key");
+    remove_db_files("helium-buyer-restore.db");
+    remove("helium-buyer-restore.db.license");
+    remove("helium-buyer-restore.db.license.key");
+    char err[256] = "";
+    db = hl_open(path, err, sizeof err);
+    CHECK(db != NULL);
+    hl_setup st = {.business_name = "کسب‌وکار خریدار", .currency = "تومان",
+        .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
+        .fiscal_end = "2027-03-20", .warehouse_name = "انبار",
+        .cash_account_name = "صندوق", .bank_account_name = "",
+        .owner_username = "مالک"};
+    CHECK(hl_setup_business(db, &st) == HL_OK);
+    if (hl_license_available())
+        CHECK(hl_license_activate_for_test(db, 86400) == HL_OK);
+    int64_t owner_id = 0, acc_id, viewer_id;
+    CHECK(hl_current_user_id(db, &owner_id) == HL_OK && owner_id > 0);
+    CHECK(hl_create_user(db, "acc", "accountant", &acc_id) == HL_OK);
+    CHECK(hl_create_user(db, "view", "viewer", &viewer_id) == HL_OK);
+    (void)viewer_id;
+    int64_t buyer, supplier, product, doc;
+    CHECK(hl_create_contact(db, "B1", "خریدار آزمون", "customer", "", 0,
+                            &buyer) == HL_OK);
+    CHECK(hl_create_contact(db, "S1", "تأمین‌کننده آزمون", "supplier", "",
+                            0, &supplier) == HL_OK);
+    hl_contact_details det;
+    memset(&det, 0, sizeof det);
+    snprintf(det.company, sizeof det.company, "شرکت آزمون");
+    snprintf(det.phone, sizeof det.phone, "021000");
+    snprintf(det.mobile, sizeof det.mobile, "0912000");
+    snprintf(det.national_id, sizeof det.national_id, "001");
+    snprintf(det.tax_id, sizeof det.tax_id, "TAX-1");
+    snprintf(det.address, sizeof det.address, "تهران");
+    CHECK(hl_contact_details_update(db, buyer, &det) == HL_OK);
+    hl_contact_details det2;
+    CHECK(hl_contact_details_get(db, buyer, &det2) == HL_OK);
+    CHECK(!strcmp(det2.company, "شرکت آزمون") &&
+          !strcmp(det2.tax_id, "TAX-1"));
+    CHECK(hl_create_product(db, "P", "کالا", "عدد", 0, 40000, 100000, 0,
+                            &product) == HL_OK);
+    hl_named whs[4], cashes[4]; int nw = 0, nc = 0;
+    CHECK(hl_list_warehouses(db, whs, 4, &nw) == HL_OK && nw == 1);
+    CHECK(hl_list_cash_accounts(db, cashes, 4, &nc) == HL_OK && nc == 1);
+    int64_t wh = whs[0].id, cash = cashes[0].id;
+    CHECK(hl_opening_stock(db, product, wh, 100000, 40000, "2026-01-01",
+                           &doc) == HL_OK);
+    hl_line l5 = {product, 5000, 100000, 0};
+    hl_invoice sale_a = {.kind = HL_DOC_SALE, .contact_id = buyer,
+        .warehouse_id = wh, .date = "2026-01-02", .paid_amount = 200000,
+        .cash_account_id = cash, .assigned_user_id = acc_id,
+        .idempotency_key = "buyer-a", .lines = &l5, .line_count = 1};
+    int64_t a_id, b_id, pay1, pay2, pay3, ret_id;
+    CHECK(hl_post_invoice(db, &sale_a, &a_id) == HL_OK);
+    CHECK(hl_post_payment_assigned(db, 1, buyer, cash, 100000,
+                                   "2026-01-03", a_id, acc_id,
+                                   "buyer-pay1", &pay1) == HL_OK);
+    hl_line l3 = {product, 3000, 100000, 0};
+    hl_invoice sale_b = {.kind = HL_DOC_SALE, .contact_id = buyer,
+        .warehouse_id = wh, .date = "2026-01-04",
+        .assigned_user_id = acc_id, .idempotency_key = "buyer-b",
+        .lines = &l3, .line_count = 1};
+    CHECK(hl_post_invoice(db, &sale_b, &b_id) == HL_OK);
+    CHECK(hl_post_payment_assigned(db, 1, buyer, cash, 50000,
+                                   "2026-01-05", b_id, acc_id,
+                                   "buyer-pay2", &pay2) == HL_OK);
+    CHECK(hl_post_payment_assigned(db, 1, buyer, cash, 70000,
+                                   "2026-01-06", 0, acc_id,
+                                   "buyer-pay3", &pay3) == HL_OK);
+    hl_line l1 = {product, 1000, 100000, 0};
+    hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = buyer,
+        .warehouse_id = wh, .date = "2026-01-07",
+        .original_document_id = b_id, .assigned_user_id = acc_id,
+        .idempotency_key = "buyer-ret", .lines = &l1, .line_count = 1};
+    CHECK(hl_post_invoice(db, &ret, &ret_id) == HL_OK);
+
+    hl_buyer_profile prof;
+    CHECK(hl_buyer_profile_get(db, buyer, &prof) == HL_OK);
+    CHECK(!strcmp(prof.company, "شرکت آزمون") &&
+          !strcmp(prof.tax_id, "TAX-1") && !strcmp(prof.mobile, "0912000"));
+    CHECK(prof.invoice_count == 2 && prof.invoiced_total == 800000);
+    CHECK(prof.paid_total == 350000 && prof.standalone_total == 70000);
+    CHECK(prof.returns_total == 100000 && prof.open_amount == 350000);
+    CHECK(prof.balance == 280000 && prof.standalone_count == 1);
+    hl_buyer_event ev[16]; int n = 0;
+    CHECK(hl_buyer_profile_timeline(db, buyer, HL_PROFILE_ALL, 0, ev, 16,
+                                    &n) == HL_OK);
+    CHECK(n == 7);
+    CHECK(ev[0].type == HL_PROFILE_EVENT_INVOICE &&
+          ev[0].document_id == a_id && ev[0].paid == 300000 &&
+          ev[0].remaining == 200000);
+    CHECK(ev[1].type == HL_PROFILE_EVENT_IMMEDIATE &&
+          ev[1].amount == 200000);
+    CHECK(ev[2].type == HL_PROFILE_EVENT_PAYMENT &&
+          ev[2].document_id == pay1 &&
+          ev[2].related_document_id == a_id);
+    CHECK(ev[3].document_id == b_id && ev[3].paid == 50000 &&
+          ev[3].remaining == 150000);
+    CHECK(ev[4].document_id == pay2);
+    CHECK(ev[5].type == HL_PROFILE_EVENT_RETURN &&
+          ev[5].document_id == ret_id);
+    CHECK(ev[6].document_id == pay3 && ev[6].related_document_id == 0);
+    for (int i = 0; i < n; i++)
+        CHECK(strlen(ev[i].created_at_jalali) == 19);
+    CHECK(hl_buyer_profile_timeline(db, buyer, HL_PROFILE_INVOICES, 0,
+                                    ev, 16, &n) == HL_OK && n == 3);
+    CHECK(hl_buyer_profile_timeline(db, buyer, HL_PROFILE_RECEIPTS, 0,
+                                    ev, 16, &n) == HL_OK && n == 4);
+
+    /* Supplier profile: purchase + payments + return purchase. */
+    hl_line lp = {product, 2000, 40000, 0};
+    hl_invoice purch = {.kind = HL_DOC_PURCHASE, .contact_id = supplier,
+        .warehouse_id = wh, .date = "2026-01-08", .paid_amount = 30000,
+        .cash_account_id = cash, .idempotency_key = "buyer-purch",
+        .lines = &lp, .line_count = 1};
+    int64_t purch_id, spay, spay2, sret_id;
+    CHECK(hl_post_invoice(db, &purch, &purch_id) == HL_OK);
+    CHECK(hl_post_payment(db, 0, supplier, cash, 20000, "2026-01-09",
+                          purch_id, "buyer-spay", &spay) == HL_OK);
+    CHECK(hl_post_payment(db, 0, supplier, cash, 5000, "2026-01-10",
+                          0, "buyer-spay2", &spay2) == HL_OK);
+    hl_line lr = {product, 1000, 40000, 0};
+    hl_invoice sret = {.kind = HL_DOC_RETURN_PURCHASE,
+        .contact_id = supplier, .warehouse_id = wh, .date = "2026-01-11",
+        .original_document_id = purch_id,
+        .idempotency_key = "buyer-sret", .lines = &lr, .line_count = 1};
+    CHECK(hl_post_invoice(db, &sret, &sret_id) == HL_OK);
+    CHECK(hl_buyer_profile_get(db, supplier, &prof) == HL_OK);
+    CHECK(prof.invoiced_total == 80000 && prof.paid_total == 50000 &&
+          prof.standalone_total == 5000 && prof.returns_total == 40000 &&
+          prof.open_amount == 0);
+    CHECK(hl_buyer_profile_timeline(db, supplier, HL_PROFILE_ALL, 0, ev,
+                                    16, &n) == HL_OK && n == 5);
+    CHECK(ev[0].document_id == purch_id && ev[0].kind == HL_DOC_PURCHASE);
+
+    /* Attachments: PNG/JPEG/WebP by magic bytes, byte-exact + SHA. */
+    static const unsigned char png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,
+        8,6,0,0,0,169,241,158,126,0,0,0,18,73,68,65,84,120,156,99,224,
+        168,47,248,143,140,25,72,23,0,0,20,144,31,97,9,97,91,58,0,0,0,0,
+        73,69,78,68,174,66,96,130};
+    static const unsigned char jpg[] = {
+        0xff,0xd8,0xff,0xe0,0,16,'J','F','I','F',0,1,1,0,0,1,0,1,0,0,
+        0xff,0xd9};
+    static const unsigned char webp[] = {
+        'R','I','F','F',16,0,0,0,'W','E','B','P','V','P','8','L',
+        5,0,0,0,0x2f,0,0,0};
+    int64_t att1, att2, att3;
+    CHECK(hl_attachment_add(db, a_id, pay1, "/tmp/receipt.png", png,
+                            sizeof png, "رسید بانکی", acc_id,
+                            &att1) == HL_OK);
+    CHECK(hl_attachment_add(db, a_id, 0, "receipt.jpg", jpg, sizeof jpg,
+                            "", 0, &att2) == HL_OK);
+    CHECK(hl_attachment_add(db, a_id, 0, "receipt.webp", webp,
+                            sizeof webp, "", 0, &att3) == HL_OK);
+    hl_attachment_info items[8]; int na = 0;
+    CHECK(hl_attachment_list(db, a_id, items, 8, &na) == HL_OK && na == 3);
+    CHECK(!strcmp(items[0].filename, "receipt.png") &&
+          !strcmp(items[0].mime, "image/png") &&
+          items[0].contact_id == buyer &&
+          items[0].payment_document_id == pay1 &&
+          items[0].payment_id > 0 &&
+          items[0].created_by_user_id == owner_id &&
+          items[0].assigned_user_id == acc_id &&
+          strlen(items[0].created_at_jalali) == 19 &&
+          items[0].created_at_jalali[4] == '/');
+    CHECK(!strcmp(items[0].sha256,
+                  "8d542a39bf126bb7f6d81a3c9fe39b26721d8ee25a1ae0f1729102e0300aa150"));
+    hl_attachment_info info;
+    unsigned char *data = NULL; size_t size = 0;
+    CHECK(hl_attachment_get(db, att1, &info, &data, &size) == HL_OK);
+    CHECK(size == sizeof png && !memcmp(data, png, size));
+    hl_attachment_free(data); data = NULL;
+    CHECK(hl_buyer_profile_get(db, buyer, &prof) == HL_OK &&
+          prof.attachment_count == 3);
+    /* Invalid magic (extension lies), oversize, wrong payment. */
+    static const unsigned char not_image[] = "not an image at all......";
+    int64_t dummy = 0;
+    CHECK(hl_attachment_add(db, a_id, 0, "fake.png", not_image,
+                            sizeof not_image - 1, "", 0, &dummy) ==
+          HL_ERR_VALIDATION);
+    CHECK(strstr(hl_last_error(db), "PNG") != NULL);
+    unsigned char *big = malloc((size_t)HL_ATTACHMENT_MAX_BYTES + 1);
+    CHECK(big != NULL);
+    memcpy(big, png, sizeof png);
+    memset(big + sizeof png, 0,
+           (size_t)HL_ATTACHMENT_MAX_BYTES + 1 - sizeof png);
+    CHECK(hl_attachment_add(db, a_id, 0, "big.png", big,
+                            (size_t)HL_ATTACHMENT_MAX_BYTES + 1, "", 0,
+                            &dummy) == HL_ERR_VALIDATION);
+    CHECK(strstr(hl_last_error(db), "۱۰ مگابایت") != NULL);
+    free(big);
+    CHECK(hl_attachment_add(db, a_id, pay3, "x.png", png, sizeof png,
+                            "", 0, &dummy) == HL_ERR_VALIDATION);
+    /* Viewer: view only. Accountant: add/delete. */
+    CHECK(hl_session_start(db, "view") == HL_OK);
+    CHECK(hl_attachment_list(db, a_id, items, 8, &na) == HL_OK && na == 3);
+    CHECK(hl_attachment_get(db, att1, &info, &data, &size) == HL_OK);
+    hl_attachment_free(data); data = NULL;
+    CHECK(hl_attachment_add(db, a_id, 0, "v.png", png, sizeof png, "",
+                            0, &dummy) == HL_ERR_PERMISSION);
+    CHECK(hl_attachment_delete(db, att3) == HL_ERR_PERMISSION);
+    CHECK(hl_contact_details_update(db, buyer, &det) == HL_ERR_PERMISSION);
+    CHECK(hl_session_start(db, "acc") == HL_OK);
+    CHECK(hl_attachment_delete(db, att3) == HL_OK);
+    CHECK(hl_attachment_list(db, a_id, items, 8, &na) == HL_OK && na == 2);
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+
+    /* Backup/restore retains attachment bytes. */
+    CHECK(hl_backup(db, "helium-buyer-backup.db") == HL_OK);
+    hl_db *db2 = hl_open("helium-buyer-restore.db", err, sizeof err);
+    CHECK(db2 != NULL);
+    if (hl_license_available())
+        CHECK(hl_license_activate_for_test(db2, 86400) == HL_OK);
+    CHECK(hl_restore(db2, "helium-buyer-backup.db") == HL_OK);
+    CHECK(hl_attachment_list(db2, a_id, items, 8, &na) == HL_OK && na == 2);
+    CHECK(hl_attachment_get(db2, att1, &info, &data, &size) == HL_OK);
+    CHECK(size == sizeof png && !memcmp(data, png, size));
+    hl_attachment_free(data); data = NULL;
+    hl_close(db2);
+    remove_db_files("helium-buyer-restore.db");
+    remove("helium-buyer-restore.db.license");
+    remove("helium-buyer-restore.db.license.key");
+    hl_close(db);
+
+    /* Migration v7: pre-v7 DB gains tax_id + attachments on open. */
+    sqlite3 *raw = NULL;
+    CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+    char *sqlerr = NULL;
+    CHECK(sqlite3_exec(raw,
+        "DROP TABLE attachments;"
+        "ALTER TABLE contacts DROP COLUMN tax_id;"
+        "DELETE FROM schema_migrations WHERE version=7;",
+        NULL, NULL, &sqlerr) == SQLITE_OK);
+    sqlite3_close(raw);
+    db = hl_open(path, err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+    CHECK(hl_buyer_profile_get(db, buyer, &prof) == HL_OK);
+    CHECK(prof.attachment_count == 0 && prof.tax_id[0] == 0);
+    CHECK(hl_attachment_add(db, a_id, 0, "after-migration.png", png,
+                            sizeof png, "", 0, &dummy) == HL_OK);
+    CHECK(hl_attachment_list(db, a_id, items, 8, &na) == HL_OK && na == 1);
+    hl_close(db);
+    remove_db_files(path);
+    remove("helium-buyer-test.db.license");
+    remove("helium-buyer-test.db.license.key");
+    remove("helium-buyer-backup.db");
+    remove("helium-buyer-backup.db.license");
+    remove("helium-buyer-backup.db.license.key");
+    printf("buyer profiles + attachments ok\n");
+    return 0;
+}
+
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -1241,6 +1503,7 @@ int main(void) {
     if (discount_percent_and_reports()) return 1;
     if (item_discount_percent()) return 1;
     if (user_profiles()) return 1;
+    if (buyer_profiles_and_attachments()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

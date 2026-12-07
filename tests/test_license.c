@@ -63,7 +63,7 @@ int main(void) {
     CHECK(st.state == HL_LIC_NONE && !st.can_write);
     CHECK(!strcmp(st.endpoint, HL_LICENSE_DEFAULT_ENDPOINT));
     /* Read-only: writes denied, reads/backup/appearance allowed. */
-    int64_t id = 0;
+    int64_t id = 0, lic_contact = 0;
     CHECK(hl_create_contact(db, NULL, "مشتری", "customer", "", 0, &id)
           == HL_ERR_LICENSE);
     CHECK(hl_create_user(db, "acc1", "accountant", &id)
@@ -94,6 +94,7 @@ int main(void) {
     int64_t provisional_expiry = st.expires_at;
     CHECK(hl_create_contact(db, NULL, "مشتری", "customer", "", 0, &id)
           == HL_OK);
+    lic_contact = id;
     CHECK(hl_create_user(db, "acc1", "accountant", &id) == HL_OK);
     CHECK(hl_set_user_password(db, "acc1", "accountant-pass-1") == HL_OK);
     /* Provisional grace never renews by re-entering the code, even
@@ -160,6 +161,26 @@ int main(void) {
     CHECK(hl_post_payment_assigned(db, 1, 1, 1, 1000, "2026-01-01", 0,
                                    me, "lic-prof-pay", &id) ==
           HL_ERR_LICENSE);
+    /* Buyer profile/screenshots: viewable read-only, writes denied. */
+    hl_buyer_profile bprof;
+    CHECK(hl_buyer_profile_get(db, lic_contact, &bprof) == HL_OK);
+    hl_buyer_event bev[8]; int nb = 0;
+    CHECK(hl_buyer_profile_timeline(db, lic_contact, HL_PROFILE_ALL, 0,
+                                    bev, 8, &nb) == HL_OK);
+    hl_attachment_info atts[4]; int natt = 0;
+    CHECK(hl_attachment_list(db, 1, atts, 4, &natt) == HL_OK);
+    static const unsigned char lic_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,
+        8,6,0,0,0,169,241,158,126,0,0,0,18,73,68,65,84,120,156,99,224,
+        168,47,248,143,140,25,72,23,0,0,20,144,31,97,9,97,91,58,0,0,0,0,
+        73,69,78,68,174,66,96,130};
+    CHECK(hl_attachment_add(db, 1, 0, "lic.png", lic_png, sizeof lic_png,
+                            "", 0, &id) == HL_ERR_LICENSE);
+    CHECK(hl_attachment_delete(db, 1) == HL_ERR_LICENSE);
+    hl_contact_details ldet;
+    memset(&ldet, 0, sizeof ldet);
+    CHECK(hl_contact_details_update(db, lic_contact, &ldet) ==
+          HL_ERR_LICENSE);
     CHECK(hl_backup(db, "helium-license-backup.db") == HL_OK);
     CHECK(hl_restore(db, "helium-license-backup.db") == HL_ERR_LICENSE);
 
@@ -205,6 +226,11 @@ int main(void) {
             CHECK(hl_post_invoice(client, &dinv, &id) == HL_ERR_LICENSE);
         }
         CHECK(hl_dashboard_data(client, &dash) == HL_OK);
+        CHECK(hl_buyer_profile_get(client, lic_contact, &bprof) == HL_OK);
+        CHECK(hl_attachment_list(client, 1, atts, 4, &natt) == HL_OK);
+        CHECK(hl_attachment_add(client, 1, 0, "lic.png", lic_png,
+                                sizeof lic_png, "", 0, &id) ==
+              HL_ERR_LICENSE);
         /* Renewal on host restores client writing (same connection:
          * host checks entitlement file per mutation). */
         CHECK(hl_license_activate_for_test(db, 30LL * 86400LL) == HL_OK);

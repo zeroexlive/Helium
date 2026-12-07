@@ -1,11 +1,11 @@
--- Helium schema (fresh installs include migrations through v6). Money: int64 minor units. Qty: int64 milli-units.
+-- Helium schema (fresh installs include migrations through v7). Money: int64 minor units. Qty: int64 milli-units.
 PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')));
 CREATE TABLE IF NOT EXISTS businesses(id INTEGER PRIMARY KEY, name TEXT NOT NULL, currency TEXT NOT NULL DEFAULT 'toman');
 CREATE TABLE IF NOT EXISTS fiscal_periods(id INTEGER PRIMARY KEY, name TEXT NOT NULL, start_date TEXT NOT NULL, end_date TEXT NOT NULL, closed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE, role TEXT NOT NULL DEFAULT 'owner', active INTEGER NOT NULL DEFAULT 1);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, name_norm TEXT NOT NULL DEFAULT '', company TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'customer', phone TEXT NOT NULL DEFAULT '', mobile TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', credit_limit INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS contacts(id INTEGER PRIMARY KEY, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, name_norm TEXT NOT NULL DEFAULT '', company TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL DEFAULT 'customer', phone TEXT NOT NULL DEFAULT '', mobile TEXT NOT NULL DEFAULT '', national_id TEXT NOT NULL DEFAULT '', tax_id TEXT NOT NULL DEFAULT '', address TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', credit_limit INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS categories(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS units(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE);
 CREATE TABLE IF NOT EXISTS products(id INTEGER PRIMARY KEY, sku TEXT NOT NULL UNIQUE, barcode TEXT NOT NULL DEFAULT '', name TEXT NOT NULL, name_norm TEXT NOT NULL DEFAULT '', category TEXT NOT NULL DEFAULT '', unit TEXT NOT NULL DEFAULT 'عدد', is_service INTEGER NOT NULL DEFAULT 0, purchase_price INTEGER NOT NULL DEFAULT 0, sale_price INTEGER NOT NULL DEFAULT 0, tax_bps INTEGER NOT NULL DEFAULT 0, low_stock_milli INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1);
@@ -26,6 +26,9 @@ CREATE TABLE IF NOT EXISTS payments(id INTEGER PRIMARY KEY, document_id INTEGER 
 CREATE TABLE IF NOT EXISTS payment_allocations(id INTEGER PRIMARY KEY, payment_id INTEGER NOT NULL REFERENCES payments(id), document_id INTEGER NOT NULL REFERENCES documents(id), amount INTEGER NOT NULL CHECK(amount>0));
 CREATE TABLE IF NOT EXISTS cheques(id INTEGER PRIMARY KEY, document_id INTEGER REFERENCES documents(id), contact_id INTEGER REFERENCES contacts(id), is_received INTEGER NOT NULL, number TEXT NOT NULL, bank TEXT NOT NULL DEFAULT '', amount INTEGER NOT NULL CHECK(amount>0), due_date TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open');
 CREATE TABLE IF NOT EXISTS audit_logs(id INTEGER PRIMARY KEY, at TEXT NOT NULL DEFAULT (datetime('now')), actor TEXT NOT NULL DEFAULT 'مدیر', action TEXT NOT NULL, document_id INTEGER, detail TEXT NOT NULL DEFAULT '', at_jalali TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS attachments(id INTEGER PRIMARY KEY, document_id INTEGER NOT NULL REFERENCES documents(id), payment_id INTEGER REFERENCES payments(id), contact_id INTEGER NOT NULL REFERENCES contacts(id), filename TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>0), sha256 TEXT NOT NULL, data BLOB NOT NULL, note TEXT NOT NULL DEFAULT '', created_by_user_id INTEGER REFERENCES users(id), assigned_user_id INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), created_at_jalali TEXT NOT NULL DEFAULT '');
+CREATE INDEX IF NOT EXISTS idx_attachments_document ON attachments(document_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_attachments_contact ON attachments(contact_id, created_at, id);
 CREATE INDEX IF NOT EXISTS idx_docs_kind_date ON documents(kind, date);
 CREATE INDEX IF NOT EXISTS idx_lines_doc ON document_lines(document_id);
 CREATE INDEX IF NOT EXISTS idx_moves_product ON stock_movements(product_id, warehouse_id, date);

@@ -9,8 +9,8 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v3 (older clients/hosts are rejected at hello/frame
- * version check rather than misparsing assignment/profile fields):
+ * Wire protocol v4 (older clients/hosts are rejected at hello/frame
+ * version check rather than misparsing buyer-profile/attachment fields):
  * 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
  * strings/bytes). No SQL, no file paths, no raw structs from
@@ -105,6 +105,14 @@
 #undef hl_user_profile_timeline
 #undef hl_list_user_profiles
 #undef hl_user_profile_get
+#undef hl_buyer_profile_get
+#undef hl_buyer_profile_timeline
+#undef hl_contact_details_get
+#undef hl_contact_details_update
+#undef hl_attachment_add
+#undef hl_attachment_list
+#undef hl_attachment_get
+#undef hl_attachment_delete
 #undef hl_current_user_id
 #undef hl_list_assignable_users
 #undef hl_startup_state
@@ -118,9 +126,9 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 3
+#define HL_NET_PROTOCOL 4
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
-#define HL_NET_REQ_MAX (1024u * 1024u)         /* client -> host */
+#define HL_NET_REQ_MAX (12u * 1024u * 1024u)   /* client -> host: 10 MiB screenshot + fields */
 #define HL_NET_STR_MAX (64u * 1024u)
 #define HL_NET_CACHE_TTL_MS 1000
 
@@ -1932,7 +1940,9 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"user_protection", PERM_READ}, {"list_users", PERM_READ},
     {"list_assignable_users", PERM_READ}, {"current_user", PERM_READ},
     {"user_profile", PERM_READ}, {"list_user_profiles", PERM_READ},
-    {"user_timeline", PERM_READ},
+    {"user_timeline", PERM_READ}, {"buyer_profile", PERM_READ},
+    {"buyer_timeline", PERM_READ}, {"contact_details", PERM_READ},
+    {"attachment_list", PERM_READ}, {"attachment_get", PERM_READ},
     {"startup_state", PERM_READ}, {"license_notifications", PERM_READ},
     {"export_invoice_pdf", PERM_READ}, {"export_report_pdf", PERM_READ},
     {"create_contact", PERM_WRITE}, {"create_product", PERM_WRITE},
@@ -1947,6 +1957,8 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"set_product_active", PERM_WRITE}, {"update_contact", PERM_WRITE},
     {"update_product", PERM_WRITE}, {"duplicate_document", PERM_WRITE},
     {"delete_draft", PERM_WRITE}, {"create_account", PERM_WRITE},
+    {"contact_details_update", PERM_WRITE},
+    {"attachment_add", PERM_WRITE}, {"attachment_delete", PERM_WRITE},
     {"opening_balance", PERM_ADMIN}, {"close_fiscal", PERM_ADMIN},
     {"create_user", PERM_ADMIN}, {"set_user_password", PERM_ADMIN},
     {"credential_commit", PERM_ADMIN},
@@ -2007,8 +2019,33 @@ static void enc_profile_event(Buf *b, const hl_profile_event *e) {
     buf_i64(b, e->total);
     buf_i64(b, e->amount);
     buf_i64(b, e->remaining);
+    buf_i64(b, e->paid);
     buf_str(b, e->created_at);
     buf_str(b, e->created_at_jalali);
+}
+static void enc_buyer_profile(Buf *b, const hl_buyer_profile *p) {
+    buf_i64(b, p->id);
+    buf_str(b, p->code); buf_str(b, p->name); buf_str(b, p->company);
+    buf_str(b, p->kind); buf_str(b, p->phone); buf_str(b, p->mobile);
+    buf_str(b, p->national_id); buf_str(b, p->tax_id);
+    buf_str(b, p->address);
+    buf_i64(b, p->archived); buf_i64(b, p->balance);
+    buf_i64(b, p->invoice_count); buf_i64(b, p->payment_count);
+    buf_i64(b, p->return_count); buf_i64(b, p->standalone_count);
+    buf_i64(b, p->attachment_count);
+    buf_i64(b, p->invoiced_total); buf_i64(b, p->paid_total);
+    buf_i64(b, p->standalone_total); buf_i64(b, p->returns_total);
+    buf_i64(b, p->open_amount);
+}
+static void enc_attachment_info(Buf *b, const hl_attachment_info *a) {
+    buf_i64(b, a->id); buf_i64(b, a->document_id);
+    buf_i64(b, a->payment_id); buf_i64(b, a->payment_document_id);
+    buf_i64(b, a->contact_id);
+    buf_str(b, a->filename); buf_str(b, a->mime); buf_i64(b, a->size);
+    buf_str(b, a->sha256); buf_str(b, a->note);
+    buf_i64(b, a->created_by_user_id); buf_i64(b, a->assigned_user_id);
+    buf_str(b, a->created_by); buf_str(b, a->assigned_to);
+    buf_str(b, a->created_at); buf_str(b, a->created_at_jalali);
 }
 static int setting_key_admin(const char *key) {
     static const char *admin_keys[] = {
@@ -2607,6 +2644,105 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             for (int i = 0; i < n; i++) enc_profile_event(resp, &items[i]);
         }
         free(items);
+    } else if (!strcmp(method, "buyer_profile")) {
+        int64_t id = RI();
+        hl_buyer_profile prof;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_buyer_profile_get(db, id, &prof);
+        if (rc == HL_OK) enc_buyer_profile(resp, &prof);
+    } else if (!strcmp(method, "buyer_timeline")) {
+        int64_t id = RI();
+        int filter = (int)RI();
+        int descending = (int)RI();
+        int cap = (int)RI();
+        if (cap < 0 || cap > 2048) cap = 2048;
+        hl_profile_event *items =
+            malloc(sizeof *items * (size_t)(cap ? cap : 1));
+        int n = 0;
+        rc = rd.err || !items ? HL_ERR_VALIDATION
+                              : hl_local_buyer_profile_timeline(
+                                    db, id, filter, descending, items, cap, &n);
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            for (int i = 0; i < n; i++) enc_profile_event(resp, &items[i]);
+        }
+        free(items);
+    } else if (!strcmp(method, "contact_details")) {
+        int64_t id = RI();
+        hl_contact_details det;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_contact_details_get(db, id, &det);
+        if (rc == HL_OK) {
+            buf_str(resp, det.company); buf_str(resp, det.phone);
+            buf_str(resp, det.mobile); buf_str(resp, det.national_id);
+            buf_str(resp, det.tax_id); buf_str(resp, det.address);
+        }
+    } else if (!strcmp(method, "contact_details_update")) {
+        int64_t id = RI();
+        char *company = RS(), *phone = RS(), *mobile = RS();
+        char *national = RS(), *tax = RS(), *address = RS();
+        hl_contact_details det;
+        memset(&det, 0, sizeof det);
+        snprintf(det.company, sizeof det.company, "%s", company ? company : "");
+        snprintf(det.phone, sizeof det.phone, "%s", phone ? phone : "");
+        snprintf(det.mobile, sizeof det.mobile, "%s", mobile ? mobile : "");
+        snprintf(det.national_id, sizeof det.national_id, "%s",
+                 national ? national : "");
+        snprintf(det.tax_id, sizeof det.tax_id, "%s", tax ? tax : "");
+        snprintf(det.address, sizeof det.address, "%s",
+                 address ? address : "");
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_contact_details_update(db, id, &det);
+        free(company); free(phone); free(mobile);
+        free(national); free(tax); free(address);
+    } else if (!strcmp(method, "attachment_add")) {
+        int64_t doc_id = RI(), payment_doc = RI();
+        char *filename = RS();
+        size_t bytes_len = 0;
+        unsigned char *bytes = rd_blob(&rd, &bytes_len);
+        char *note = RS();
+        int64_t assigned = RI(), out = 0;
+        if (rd.err || bytes_len > (size_t)HL_ATTACHMENT_MAX_BYTES)
+            rc = hl_fail(db, HL_ERR_VALIDATION,
+                         "حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است.");
+        else
+            rc = hl_local_attachment_add(db, doc_id, payment_doc, filename,
+                                         bytes, bytes_len, note, assigned,
+                                         &out);
+        if (rc == HL_OK) buf_i64(resp, out);
+        free(filename); free(bytes); free(note);
+    } else if (!strcmp(method, "attachment_list")) {
+        int64_t doc_id = RI();
+        int cap = (int)RI();
+        if (cap < 0 || cap > 512) cap = 512;
+        hl_attachment_info *items =
+            malloc(sizeof *items * (size_t)(cap ? cap : 1));
+        int n = 0;
+        rc = rd.err || !items ? HL_ERR_VALIDATION
+                              : hl_local_attachment_list(db, doc_id, items,
+                                                         cap, &n);
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            for (int i = 0; i < n; i++) enc_attachment_info(resp, &items[i]);
+        }
+        free(items);
+    } else if (!strcmp(method, "attachment_get")) {
+        int64_t id = RI();
+        hl_attachment_info info;
+        unsigned char *bytes = NULL;
+        size_t bytes_len = 0;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_attachment_get(db, id, &info, &bytes,
+                                              &bytes_len);
+        if (rc == HL_OK) {
+            enc_attachment_info(resp, &info);
+            buf_bytes(resp, bytes, bytes_len);
+        }
+        free(bytes);
+    } else if (!strcmp(method, "attachment_delete")) {
+        int64_t id = RI();
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_attachment_delete(db, id);
     } else if (!strcmp(method, "search")) {
         char *query = RS();
         int cap = (int)RI();
@@ -3609,6 +3745,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
             ev.total = rd_i64(&resp);
             ev.amount = rd_i64(&resp);
             ev.remaining = rd_i64(&resp);
+            ev.paid = rd_i64(&resp);
             rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
             rd_str_into(&resp, ev.created_at_jalali,
                         sizeof ev.created_at_jalali);
@@ -3619,6 +3756,233 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
     }
     buf_free(&storage);
     return rc;
+}
+static void dec_buyer_profile(Reader *resp, hl_buyer_profile *p) {
+    memset(p, 0, sizeof *p);
+    p->id = rd_i64(resp);
+    rd_str_into(resp, p->code, sizeof p->code);
+    rd_str_into(resp, p->name, sizeof p->name);
+    rd_str_into(resp, p->company, sizeof p->company);
+    rd_str_into(resp, p->kind, sizeof p->kind);
+    rd_str_into(resp, p->phone, sizeof p->phone);
+    rd_str_into(resp, p->mobile, sizeof p->mobile);
+    rd_str_into(resp, p->national_id, sizeof p->national_id);
+    rd_str_into(resp, p->tax_id, sizeof p->tax_id);
+    rd_str_into(resp, p->address, sizeof p->address);
+    p->archived = (int)rd_i64(resp);
+    p->balance = rd_i64(resp);
+    p->invoice_count = (int)rd_i64(resp);
+    p->payment_count = (int)rd_i64(resp);
+    p->return_count = (int)rd_i64(resp);
+    p->standalone_count = (int)rd_i64(resp);
+    p->attachment_count = (int)rd_i64(resp);
+    p->invoiced_total = rd_i64(resp);
+    p->paid_total = rd_i64(resp);
+    p->standalone_total = rd_i64(resp);
+    p->returns_total = rd_i64(resp);
+    p->open_amount = rd_i64(resp);
+}
+int hl_buyer_profile_get(hl_db *db, int64_t contact_id,
+                         hl_buyer_profile *out) {
+    if (!REMOTE(db)) return hl_local_buyer_profile_get(db, contact_id, out);
+    REQ_BEGIN;
+    buf_i64(&req, contact_id);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "buyer_profile", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out) {
+        dec_buyer_profile(&resp, out);
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
+                              int descending, hl_buyer_event *out,
+                              int cap, int *count) {
+    if (!REMOTE(db))
+        return hl_local_buyer_profile_timeline(db, contact_id, filter,
+                                               descending, out, cap, count);
+    REQ_BEGIN;
+    buf_i64(&req, contact_id);
+    buf_i64(&req, filter);
+    buf_i64(&req, descending);
+    buf_i64(&req, cap);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "buyer_timeline", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        int n = (int)rd_i64(&resp);
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < n; i++) {
+            hl_profile_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = (int)rd_i64(&resp);
+            ev.document_id = rd_i64(&resp);
+            ev.related_document_id = rd_i64(&resp);
+            ev.kind = (int)rd_i64(&resp);
+            ev.is_receipt = (int)rd_i64(&resp);
+            rd_str_into(&resp, ev.number, sizeof ev.number);
+            rd_str_into(&resp, ev.contact, sizeof ev.contact);
+            rd_str_into(&resp, ev.cash_account, sizeof ev.cash_account);
+            rd_str_into(&resp, ev.status, sizeof ev.status);
+            ev.created_by_user_id = rd_i64(&resp);
+            ev.assigned_user_id = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_by, sizeof ev.created_by);
+            rd_str_into(&resp, ev.assigned_to, sizeof ev.assigned_to);
+            ev.total = rd_i64(&resp);
+            ev.amount = rd_i64(&resp);
+            ev.remaining = rd_i64(&resp);
+            ev.paid = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
+            rd_str_into(&resp, ev.created_at_jalali,
+                        sizeof ev.created_at_jalali);
+            if (i < fill && out) out[i] = ev;
+        }
+        if (count) *count = fill;
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_contact_details_get(hl_db *db, int64_t contact_id,
+                           hl_contact_details *out) {
+    if (!REMOTE(db)) return hl_local_contact_details_get(db, contact_id, out);
+    REQ_BEGIN;
+    buf_i64(&req, contact_id);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "contact_details", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out) {
+        memset(out, 0, sizeof *out);
+        rd_str_into(&resp, out->company, sizeof out->company);
+        rd_str_into(&resp, out->phone, sizeof out->phone);
+        rd_str_into(&resp, out->mobile, sizeof out->mobile);
+        rd_str_into(&resp, out->national_id, sizeof out->national_id);
+        rd_str_into(&resp, out->tax_id, sizeof out->tax_id);
+        rd_str_into(&resp, out->address, sizeof out->address);
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_contact_details_update(hl_db *db, int64_t contact_id,
+                              const hl_contact_details *details) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
+    if (!REMOTE(db))
+        return hl_local_contact_details_update(db, contact_id, details);
+    REQ_BEGIN;
+    buf_i64(&req, contact_id);
+    buf_str(&req, details ? details->company : "");
+    buf_str(&req, details ? details->phone : "");
+    buf_str(&req, details ? details->mobile : "");
+    buf_str(&req, details ? details->national_id : "");
+    buf_str(&req, details ? details->tax_id : "");
+    buf_str(&req, details ? details->address : "");
+    REQ_END("contact_details_update", 0, NULL);
+}
+static void dec_attachment_info(Reader *resp, hl_attachment_info *a) {
+    memset(a, 0, sizeof *a);
+    a->id = rd_i64(resp);
+    a->document_id = rd_i64(resp);
+    a->payment_id = rd_i64(resp);
+    a->payment_document_id = rd_i64(resp);
+    a->contact_id = rd_i64(resp);
+    rd_str_into(resp, a->filename, sizeof a->filename);
+    rd_str_into(resp, a->mime, sizeof a->mime);
+    a->size = rd_i64(resp);
+    rd_str_into(resp, a->sha256, sizeof a->sha256);
+    rd_str_into(resp, a->note, sizeof a->note);
+    a->created_by_user_id = rd_i64(resp);
+    a->assigned_user_id = rd_i64(resp);
+    rd_str_into(resp, a->created_by, sizeof a->created_by);
+    rd_str_into(resp, a->assigned_to, sizeof a->assigned_to);
+    rd_str_into(resp, a->created_at, sizeof a->created_at);
+    rd_str_into(resp, a->created_at_jalali, sizeof a->created_at_jalali);
+}
+int hl_attachment_add(hl_db *db, int64_t document_id,
+                      int64_t payment_document_id, const char *filename,
+                      const unsigned char *data, size_t size,
+                      const char *note, int64_t assigned_user_id,
+                      int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
+    if (!REMOTE(db))
+        return hl_local_attachment_add(db, document_id, payment_document_id,
+                                       filename, data, size, note,
+                                       assigned_user_id, out_id);
+    if (!data || size > (size_t)HL_ATTACHMENT_MAX_BYTES)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است.");
+    REQ_BEGIN;
+    buf_i64(&req, document_id);
+    buf_i64(&req, payment_document_id);
+    buf_str(&req, filename);
+    buf_bytes(&req, data, size);
+    buf_str(&req, note);
+    buf_i64(&req, assigned_user_id);
+    REQ_END("attachment_add", 0, out_id);
+}
+int hl_attachment_list(hl_db *db, int64_t document_id,
+                       hl_attachment_info *out, int cap, int *count) {
+    if (!REMOTE(db))
+        return hl_local_attachment_list(db, document_id, out, cap, count);
+    REQ_BEGIN;
+    buf_i64(&req, document_id);
+    buf_i64(&req, cap);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "attachment_list", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        int n = (int)rd_i64(&resp);
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < n; i++) {
+            hl_attachment_info info;
+            dec_attachment_info(&resp, &info);
+            if (i < fill && out) out[i] = info;
+        }
+        if (count) *count = fill;
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_attachment_get(hl_db *db, int64_t attachment_id,
+                      hl_attachment_info *info_out,
+                      unsigned char **data_out, size_t *size_out) {
+    if (data_out) *data_out = NULL;
+    if (size_out) *size_out = 0;
+    if (!REMOTE(db))
+        return hl_local_attachment_get(db, attachment_id, info_out,
+                                       data_out, size_out);
+    REQ_BEGIN;
+    buf_i64(&req, attachment_id);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "attachment_get", &req, 0, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        hl_attachment_info info;
+        dec_attachment_info(&resp, &info);
+        size_t bytes_len = 0;
+        unsigned char *bytes = rd_blob(&resp, &bytes_len);
+        if (resp.err || bytes_len > (size_t)HL_ATTACHMENT_MAX_BYTES) {
+            free(bytes);
+            rc = HL_ERR;
+        } else {
+            if (info_out) *info_out = info;
+            if (size_out) *size_out = bytes_len;
+            if (data_out) *data_out = bytes;
+            else free(bytes);
+        }
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_attachment_delete(hl_db *db, int64_t attachment_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
+    if (!REMOTE(db)) return hl_local_attachment_delete(db, attachment_id);
+    REQ_BEGIN;
+    buf_i64(&req, attachment_id);
+    REQ_END("attachment_delete", 0, NULL);
 }
 int hl_set_contact_archived(hl_db *db, int64_t contact_id, int archived) {
     if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;

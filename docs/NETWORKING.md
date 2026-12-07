@@ -102,12 +102,15 @@ Backup and restore are host-local only.
   replaced.
 - Clients pin the SHA-256 certificate fingerprint after explicit user
   confirmation. A mismatch hard-fails before the password is sent.
-- Typed, versioned, length-prefixed RPC protocol (v3; carries
-  per-item line discounts, document assignee, and user
-  profile/timeline reads — older hosts/clients are rejected and must
-  upgrade together) with frame limits and
-  timeouts. Clients cannot send arbitrary SQL, file paths, or raw C
-  structs.
+- Typed, versioned, length-prefixed RPC protocol (v4; carries
+  per-item line discounts, document assignee, user and buyer
+  profile/timeline reads, contact details, and payment-screenshot
+  attachment upload/download — older hosts/clients are rejected and
+  must upgrade together) with frame limits (16 MiB frame, 12 MiB
+  client request so a 10 MiB screenshot fits) and timeouts. Clients
+  cannot send arbitrary SQL, file paths, or raw C structs. Attachment
+  bytes live only in the host workspace DB; they are never sent to
+  the licensing server.
 - Login uses host workspace users, generic errors, and persistent
   throttling. Sessions are bound to the TLS connection.
 - Account role, active state, and password verifier are rechecked on
@@ -118,7 +121,10 @@ Backup and restore are host-local only.
   `username@device (IP)`. Document creator is stamped by the host
   from the authenticated connection; clients only choose the
   assignee (an active user). Profile/timeline RPCs enforce
-  owner-sees-all, others-own-only on the host.
+  owner-sees-all, others-own-only on the host. Buyer-profile reads
+  are open to every authenticated role; attachment add/delete and
+  contact-detail updates require owner/accountant (viewer view-only,
+  license read-only view-only), enforced on the host.
 - Each connection uses its own SQLite connection to the host database
   with WAL and busy timeout. Mutating RPCs are serialized on the host
   to avoid stock/journal races. Invoice and payment submissions use

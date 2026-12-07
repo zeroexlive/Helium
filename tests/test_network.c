@@ -381,6 +381,58 @@ CHECK(table.rows >= 16);
     CHECK(hl_user_profile_timeline(clients[0], acc2_id, HL_PROFILE_ALL, 0,
                                    ev, 64, &nev) == HL_ERR_PERMISSION);
 
+    /* Buyer profile + payment screenshot over RPC (protocol v4):
+     * upload/download bytes, host stamps creator. */
+    static const unsigned char net_png[] = {
+        137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,4,0,0,0,4,
+        8,6,0,0,0,169,241,158,126,0,0,0,18,73,68,65,84,120,156,99,224,
+        168,47,248,143,140,25,72,23,0,0,20,144,31,97,9,97,91,58,0,0,0,0,
+        73,69,78,68,174,66,96,130};
+    hl_contact_details ndet;
+    memset(&ndet, 0, sizeof ndet);
+    snprintf(ndet.company, sizeof ndet.company, "شرکت شبکه");
+    snprintf(ndet.tax_id, sizeof ndet.tax_id, "NET-TAX");
+    snprintf(ndet.mobile, sizeof ndet.mobile, "0912");
+    CHECK(hl_contact_details_update(clients[0], net_contact, &ndet) ==
+          HL_OK);
+    hl_buyer_profile bprof;
+    CHECK(hl_buyer_profile_get(clients[0], net_contact, &bprof) == HL_OK);
+    CHECK(!strcmp(bprof.company, "شرکت شبکه") &&
+          !strcmp(bprof.tax_id, "NET-TAX"));
+    CHECK(bprof.invoiced_total == 1800 && bprof.paid_total == 400 &&
+          bprof.open_amount == 1400);
+    hl_buyer_event bev[16]; int nb = 0;
+    CHECK(hl_buyer_profile_timeline(clients[0], net_contact,
+                                    HL_PROFILE_ALL, 0, bev, 16, &nb) ==
+          HL_OK);
+    int saw_buyer_pay = 0;
+    for (int i = 0; i < nb; i++)
+        if (bev[i].document_id == prof_pay &&
+            bev[i].related_document_id == prof_doc)
+            saw_buyer_pay = 1;
+    CHECK(saw_buyer_pay);
+    int64_t net_att = 0;
+    CHECK(hl_attachment_add(clients[0], prof_doc, prof_pay, "net.png",
+                            net_png, sizeof net_png, "رسید شبکه",
+                            acc1_id, &net_att) == HL_OK && net_att > 0);
+    hl_attachment_info atts[4]; int natt = 0;
+    CHECK(hl_attachment_list(clients[0], prof_doc, atts, 4, &natt) ==
+          HL_OK && natt == 1);
+    CHECK(atts[0].created_by_user_id == acc1_id &&
+          atts[0].contact_id == net_contact &&
+          atts[0].payment_document_id == prof_pay);
+    hl_attachment_info ainfo;
+    unsigned char *abytes = NULL; size_t asize = 0;
+    CHECK(hl_attachment_get(clients[0], net_att, &ainfo, &abytes,
+                            &asize) == HL_OK);
+    CHECK(asize == sizeof net_png && !memcmp(abytes, net_png, asize));
+    CHECK(!strcmp(ainfo.sha256,
+                  "8d542a39bf126bb7f6d81a3c9fe39b26721d8ee25a1ae0f1729102e0300aa150"));
+    hl_attachment_free(abytes);
+    /* Host sees the same BLOB. */
+    CHECK(hl_attachment_list(host, prof_doc, atts, 4, &natt) == HL_OK &&
+          natt == 1);
+
     /* Client-local appearance setting stays on the client. */
     CHECK(hl_set_setting(clients[0], "ui.zoom", "125") == HL_OK);
     char zoom[32] = "";
@@ -446,7 +498,22 @@ CHECK(table.rows >= 16);
     CHECK(hl_dashboard_data(viewer, &dash) == HL_OK);
     CHECK(hl_create_contact(viewer, "V-1", "نباید", "customer", "", 0,
                             &dummy) != HL_OK);
+    /* Viewer may view buyer profile/screenshots, never add/delete. */
+    CHECK(hl_buyer_profile_get(viewer, net_contact, &bprof) == HL_OK);
+    CHECK(hl_attachment_list(viewer, prof_doc, atts, 4, &natt) == HL_OK &&
+          natt == 1);
+    CHECK(hl_attachment_get(viewer, net_att, &ainfo, &abytes, &asize) ==
+          HL_OK);
+    hl_attachment_free(abytes);
+    CHECK(hl_attachment_add(viewer, prof_doc, 0, "v.png", net_png,
+                            sizeof net_png, "", 0, &dummy) != HL_OK);
+    CHECK(hl_attachment_delete(viewer, net_att) != HL_OK);
+    CHECK(hl_contact_details_update(viewer, net_contact, &ndet) != HL_OK);
     hl_close(viewer);
+    /* Accountant deletes over RPC. */
+    CHECK(hl_attachment_delete(clients[0], net_att) == HL_OK);
+    CHECK(hl_attachment_list(clients[0], prof_doc, atts, 4, &natt) ==
+          HL_OK && natt == 0);
 
     /* Disconnect/reconnect works while the others stay connected. */
     hl_close(clients[15]);

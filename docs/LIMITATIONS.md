@@ -48,9 +48,9 @@
   discount on each line first, then the optional whole-invoice
   discount on the net subtotal, then tax. `line_total` is net of
   the per-item discount; returns must match the original line
-  percent. Network protocol v3 carries per-item discounts, document
-  assignment, and user profiles; older hosts/clients must upgrade
-  together.
+  percent. Network protocol v4 carries per-item discounts, document
+  assignment, user/buyer profiles, and payment-screenshot
+  attachments; older hosts/clients must upgrade together.
 - User profiles: creator/assignee attribution starts with migration
   v6; legacy documents are backfilled only where the audit actor
   reliably maps to a user and otherwise remain in the owner's
@@ -59,6 +59,12 @@
   changing the host timezone does not rewrite stored Jalali text.
   The GUI timeline shows at most 512 events (no pagination/export),
   and only active users can be newly assigned.
+- Buyer profiles are a financial log only (invoices, related and
+  standalone payments, returns), not a full action log; the GUI
+  timeline shows at most 512 events. Payment screenshots are PNG/
+  JPEG/WebP up to 10 MiB stored as DB BLOBs; WebP bytes are stored
+  and downloadable but CUI/stb_image cannot decode WebP, so WebP
+  thumbnails/viewer show a placeholder instead of a preview.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide

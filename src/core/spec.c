@@ -890,7 +890,7 @@ static int bag_push(RowBag *bag, const ProfileRow *row) {
  * 0 doc_id 1 related_id 2 kind 3 is_receipt 4 number 5 contact
  * 6 cash 7 status 8 creator_id 9 assigned_id 10 creator 11 assigned
  * 12 total 13 amount 14 remaining 15 created_at 16 jalali
- * 17 group_created 18 group_id */
+ * 17 group_created 18 group_id 19 paid */
 static int collect_events(hl_db *db, const char *sql, int64_t user_id,
                           int type, int seq, RowBag *bag) {
     sqlite3_stmt *st = hl_prep(db, sql);
@@ -922,6 +922,7 @@ static int collect_events(hl_db *db, const char *sql, int64_t user_id,
                   sizeof row.ev.created_at_jalali, st, 16);
         copy_text(row.group_created, sizeof row.group_created, st, 17);
         row.group_id = sqlite3_column_int64(st, 18);
+        row.ev.paid = sqlite3_column_int64(st, 19);
         rc = bag_push(bag, &row);
         if (rc) break;
     }
@@ -950,7 +951,9 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "d.total,d.total,"
         "d.total-d.immediate_paid_amount-COALESCE((SELECT SUM(amount) "
         "FROM payment_allocations WHERE document_id=d.id),0),"
-        "d.created_at,d.created_at_jalali,d.created_at,d.id "
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,"
+        "d.immediate_paid_amount+COALESCE((SELECT SUM(amount) "
+        "FROM payment_allocations WHERE document_id=d.id),0) "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
         "LEFT JOIN users ca ON ca.id=d.assigned_user_id "
@@ -969,7 +972,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
-        "d.created_at,d.id "
+        "d.created_at,d.id,0 "
         "FROM payment_allocations a "
         "JOIN payments p ON p.id=a.payment_id "
         "JOIN documents pd ON pd.id=p.document_id "
@@ -989,7 +992,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "d.total,d.immediate_paid_amount,0,"
-        "d.created_at,d.created_at_jalali,d.created_at,d.id "
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,0 "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
         "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
@@ -1003,7 +1006,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "r.total,r.total,0,r.created_at,r.created_at_jalali,"
-        "d.created_at,d.id "
+        "d.created_at,d.id,0 "
         "FROM documents r JOIN documents d ON d.id=r.original_document_id "
         "LEFT JOIN contacts c ON c.id=r.contact_id "
         "LEFT JOIN users cu ON cu.id=r.created_by_user_id "
@@ -1018,7 +1021,7 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
         "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
         "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
         "p.amount,p.amount,0,p.created_at,p.created_at_jalali,"
-        "p.created_at,pd.id "
+        "p.created_at,pd.id,0 "
         "FROM payments p JOIN documents pd ON pd.id=p.document_id "
         "LEFT JOIN contacts c ON c.id=p.contact_id "
         "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
@@ -1045,4 +1048,582 @@ int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
     free(bag.rows);
     if (count) *count = n;
     return HL_OK;
+}
+
+/* --- Buyer/contact profiles: financial log only ------------------ */
+int hl_buyer_profile_get(hl_db *db, int64_t contact_id,
+                         hl_buyer_profile *out) {
+    if (!out) return hl_fail(db, HL_ERR_VALIDATION, "profile out required");
+    memset(out, 0, sizeof *out);
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT id,code,name,company,kind,phone,mobile,national_id,"
+        "tax_id,address,archived FROM contacts WHERE id=?1");
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, contact_id);
+    int found = sqlite3_step(st) == SQLITE_ROW;
+    if (found) {
+        out->id = sqlite3_column_int64(st, 0);
+        copy_text(out->code, sizeof out->code, st, 1);
+        copy_text(out->name, sizeof out->name, st, 2);
+        copy_text(out->company, sizeof out->company, st, 3);
+        copy_text(out->kind, sizeof out->kind, st, 4);
+        copy_text(out->phone, sizeof out->phone, st, 5);
+        copy_text(out->mobile, sizeof out->mobile, st, 6);
+        copy_text(out->national_id, sizeof out->national_id, st, 7);
+        copy_text(out->tax_id, sizeof out->tax_id, st, 8);
+        copy_text(out->address, sizeof out->address, st, 9);
+        out->archived = sqlite3_column_int(st, 10);
+    }
+    sqlite3_finalize(st);
+    if (!found) return hl_fail(db, HL_ERR_NOT_FOUND, "contact not found");
+    out->balance = profile_scalar(db,
+        "SELECT COALESCE(SUM(debit-credit),0) FROM journal_lines "
+        "WHERE contact_id=?1", contact_id);
+    out->invoice_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM documents WHERE contact_id=?1 "
+        "AND kind IN (1,2) AND status='posted'", contact_id);
+    out->return_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM documents WHERE contact_id=?1 "
+        "AND kind IN (3,4) AND status='posted'", contact_id);
+    out->payment_count = (int)profile_scalar(db,
+        "SELECT (SELECT COUNT(*) FROM payments p JOIN documents pd "
+        "ON pd.id=p.document_id WHERE p.contact_id=?1 "
+        "AND pd.status='posted') + (SELECT COUNT(*) FROM documents "
+        "WHERE contact_id=?1 AND kind IN (1,2) AND status='posted' "
+        "AND immediate_paid_amount>0)", contact_id);
+    out->standalone_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM payments p JOIN documents pd "
+        "ON pd.id=p.document_id WHERE p.contact_id=?1 "
+        "AND pd.status='posted' AND NOT EXISTS(SELECT 1 FROM "
+        "payment_allocations a WHERE a.payment_id=p.id)", contact_id);
+    out->attachment_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM attachments WHERE contact_id=?1",
+        contact_id);
+    out->invoiced_total = profile_scalar(db,
+        "SELECT COALESCE(SUM(total),0) FROM documents "
+        "WHERE contact_id=?1 AND kind IN (1,2) AND status='posted'",
+        contact_id);
+    out->returns_total = profile_scalar(db,
+        "SELECT COALESCE(SUM(total),0) FROM documents "
+        "WHERE contact_id=?1 AND kind IN (3,4) AND status='posted'",
+        contact_id);
+    out->paid_total = profile_scalar(db,
+        "SELECT (SELECT COALESCE(SUM(a.amount),0) "
+        "FROM payment_allocations a JOIN documents d "
+        "ON d.id=a.document_id WHERE d.contact_id=?1 "
+        "AND d.kind IN (1,2) AND d.status='posted') + "
+        "(SELECT COALESCE(SUM(immediate_paid_amount),0) FROM documents "
+        "WHERE contact_id=?1 AND kind IN (1,2) AND status='posted')",
+        contact_id);
+    out->standalone_total = profile_scalar(db,
+        "SELECT COALESCE(SUM(p.amount),0) FROM payments p "
+        "JOIN documents pd ON pd.id=p.document_id "
+        "WHERE p.contact_id=?1 AND pd.status='posted' AND NOT EXISTS("
+        "SELECT 1 FROM payment_allocations a WHERE a.payment_id=p.id)",
+        contact_id);
+    out->open_amount = profile_scalar(db,
+        "SELECT COALESCE(SUM(MAX(total-immediate_paid_amount-COALESCE("
+        "(SELECT SUM(amount) FROM payment_allocations "
+        "WHERE document_id=documents.id),0)-COALESCE("
+        "(SELECT SUM(total) FROM documents r "
+        "WHERE r.original_document_id=documents.id AND r.kind IN (3,4) "
+        "AND r.status='posted'),0),0)),0) FROM documents "
+        "WHERE contact_id=?1 AND kind IN (1,2) AND status='posted'",
+        contact_id);
+    return HL_OK;
+}
+int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
+                              int descending, hl_buyer_event *out,
+                              int cap, int *count) {
+    if (count) *count = 0;
+    if (filter < HL_PROFILE_ALL || filter > HL_PROFILE_RECEIPTS)
+        return hl_fail(db, HL_ERR_VALIDATION, "invalid profile filter");
+    if (!hl_scalar_i64(db, "SELECT COUNT(*) FROM contacts WHERE id=?1",
+                       contact_id, NULL))
+        return hl_fail(db, HL_ERR_NOT_FOUND, "contact not found");
+    RowBag bag = {0};
+    bag.descending = descending ? 1 : 0;
+    int rc = collect_events(db,
+        "SELECT d.id,d.id,d.kind,0,d.number,COALESCE(c.name,'—'),'',d.status,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "d.total,d.total,"
+        "CASE WHEN d.kind=5 OR d.status<>'posted' THEN 0 ELSE MAX("
+        "d.total-d.immediate_paid_amount-COALESCE((SELECT SUM(amount) "
+        "FROM payment_allocations WHERE document_id=d.id),0)-COALESCE("
+        "(SELECT SUM(total) FROM documents r "
+        "WHERE r.original_document_id=d.id AND r.kind IN (3,4) "
+        "AND r.status='posted'),0),0) END,"
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,"
+        "d.immediate_paid_amount+COALESCE((SELECT SUM(amount) "
+        "FROM payment_allocations WHERE document_id=d.id),0) "
+        "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users au ON au.id=d.assigned_user_id "
+        "WHERE d.contact_id=?1 AND d.kind IN (1,2,5) "
+        "AND d.status<>'void'",
+        contact_id, HL_PROFILE_EVENT_INVOICE, 0, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT pd.id,d.id,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
+        "COALESCE(ca2.name,'—'),pd.status,"
+        "COALESCE(p.created_by_user_id,0),COALESCE(p.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
+        "d.created_at,d.id,0 "
+        "FROM payment_allocations a "
+        "JOIN payments p ON p.id=a.payment_id "
+        "JOIN documents pd ON pd.id=p.document_id "
+        "JOIN documents d ON d.id=a.document_id "
+        "LEFT JOIN contacts c ON c.id=p.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
+        "LEFT JOIN users cu ON cu.id=p.created_by_user_id "
+        "LEFT JOIN users au ON au.id=p.assigned_user_id "
+        "WHERE d.contact_id=?1 AND d.kind IN (1,2) "
+        "AND pd.status='posted'",
+        contact_id, HL_PROFILE_EVENT_PAYMENT, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT d.id,d.id,d.kind,"
+        "CASE WHEN d.kind=1 THEN 1 ELSE 0 END,"
+        "d.number,COALESCE(c.name,'—'),COALESCE(ca2.name,'—'),d.status,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "d.total,d.immediate_paid_amount,0,"
+        "d.created_at,d.created_at_jalali,d.created_at,d.id,0 "
+        "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users au ON au.id=d.assigned_user_id "
+        "WHERE d.contact_id=?1 AND d.kind IN (1,2) "
+        "AND d.immediate_paid_amount>0 AND d.status='posted'",
+        contact_id, HL_PROFILE_EVENT_IMMEDIATE, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT r.id,d.id,r.kind,0,r.number,COALESCE(c.name,'—'),'',r.status,"
+        "COALESCE(r.created_by_user_id,0),COALESCE(r.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "r.total,r.total,0,r.created_at,r.created_at_jalali,"
+        "d.created_at,d.id,0 "
+        "FROM documents r JOIN documents d ON d.id=r.original_document_id "
+        "LEFT JOIN contacts c ON c.id=r.contact_id "
+        "LEFT JOIN users cu ON cu.id=r.created_by_user_id "
+        "LEFT JOIN users au ON au.id=r.assigned_user_id "
+        "WHERE r.kind IN (3,4) AND r.status<>'void' AND "
+        "(d.contact_id=?1 OR r.contact_id=?1)",
+        contact_id, HL_PROFILE_EVENT_RETURN, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT pd.id,0,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
+        "COALESCE(ca2.name,'—'),pd.status,"
+        "COALESCE(p.created_by_user_id,0),COALESCE(p.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "p.amount,p.amount,0,p.created_at,p.created_at_jalali,"
+        "p.created_at,pd.id,0 "
+        "FROM payments p JOIN documents pd ON pd.id=p.document_id "
+        "LEFT JOIN contacts c ON c.id=p.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
+        "LEFT JOIN users cu ON cu.id=p.created_by_user_id "
+        "LEFT JOIN users au ON au.id=p.assigned_user_id "
+        "WHERE p.contact_id=?1 AND pd.status='posted' "
+        "AND NOT EXISTS(SELECT 1 FROM payment_allocations a "
+        "WHERE a.payment_id=p.id)",
+        contact_id, HL_PROFILE_EVENT_PAYMENT, 2, &bag);
+    if (rc) { free(bag.rows); return rc; }
+    if (bag.n > 1) qsort(bag.rows, bag.n, sizeof *bag.rows, profile_row_cmp);
+    int n = 0;
+    for (size_t i = 0; i < bag.n && n < cap; i++) {
+        int type = bag.rows[i].ev.type;
+        if (filter == HL_PROFILE_INVOICES &&
+            type != HL_PROFILE_EVENT_INVOICE &&
+            type != HL_PROFILE_EVENT_RETURN) continue;
+        if (filter == HL_PROFILE_RECEIPTS &&
+            type != HL_PROFILE_EVENT_PAYMENT &&
+            type != HL_PROFILE_EVENT_IMMEDIATE) continue;
+        if (out) out[n] = bag.rows[i].ev;
+        n++;
+    }
+    free(bag.rows);
+    if (count) *count = n;
+    return HL_OK;
+}
+int hl_contact_details_get(hl_db *db, int64_t contact_id,
+                           hl_contact_details *out) {
+    if (!out) return hl_fail(db, HL_ERR_VALIDATION, "details out required");
+    memset(out, 0, sizeof *out);
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT company,phone,mobile,national_id,tax_id,address "
+        "FROM contacts WHERE id=?1");
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, contact_id);
+    int found = sqlite3_step(st) == SQLITE_ROW;
+    if (found) {
+        copy_text(out->company, sizeof out->company, st, 0);
+        copy_text(out->phone, sizeof out->phone, st, 1);
+        copy_text(out->mobile, sizeof out->mobile, st, 2);
+        copy_text(out->national_id, sizeof out->national_id, st, 3);
+        copy_text(out->tax_id, sizeof out->tax_id, st, 4);
+        copy_text(out->address, sizeof out->address, st, 5);
+    }
+    sqlite3_finalize(st);
+    if (!found) return hl_fail(db, HL_ERR_NOT_FOUND, "contact not found");
+    return HL_OK;
+}
+static int write_role_authorize(hl_db *db) {
+    char role[32] = "";
+    int64_t current = hl_current_user(db, NULL, 0, role, sizeof role);
+    if (current && !strcmp(role, "viewer"))
+        return hl_fail(db, HL_ERR_PERMISSION, "permission denied");
+    return HL_OK;
+}
+int hl_contact_details_update(hl_db *db, int64_t contact_id,
+                              const hl_contact_details *details) {
+    if (!details)
+        return hl_fail(db, HL_ERR_VALIDATION, "details required");
+    int rc = write_role_authorize(db);
+    if (rc) return rc;
+    sqlite3_stmt *st = hl_prep(db,
+        "UPDATE contacts SET company=?1,phone=?2,mobile=?3,"
+        "national_id=?4,tax_id=?5,address=?6 WHERE id=?7");
+    if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, details->company, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, details->phone, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, details->mobile, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, details->national_id, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, details->tax_id, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 6, details->address, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 7, contact_id);
+    rc = hl_step_done(db, st);
+    if (rc == HL_OK && sqlite3_changes(db->sq) == 0)
+        return hl_fail(db, HL_ERR_NOT_FOUND, "contact not found");
+    if (rc == HL_OK) hl_audit(db, "ویرایش مشخصات شخص", 0, "");
+    return rc;
+}
+
+/* --- Payment screenshot attachments (BLOB in workspace DB) ------- */
+/* Dependency-free SHA-256 (FIPS 180-4) so attachment integrity works
+ * in builds without OpenSSL/libsodium too. */
+typedef struct {
+    uint32_t h[8];
+    uint64_t len;
+    unsigned char buf[64];
+    size_t buflen;
+} HlSha256;
+static const uint32_t HL_SHA_K[64] = {
+    0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
+    0xd807aa98u,0x12835b01u,0x243185beu,0x550c7dc3u,0x72be5d74u,0x80deb1feu,0x9bdc06a7u,0xc19bf174u,
+    0xe49b69c1u,0xefbe4786u,0x0fc19dc6u,0x240ca1ccu,0x2de92c6fu,0x4a7484aau,0x5cb0a9dcu,0x76f988dau,
+    0x983e5152u,0xa831c66du,0xb00327c8u,0xbf597fc7u,0xc6e00bf3u,0xd5a79147u,0x06ca6351u,0x14292967u,
+    0x27b70a85u,0x2e1b2138u,0x4d2c6dfcu,0x53380d13u,0x650a7354u,0x766a0abbu,0x81c2c92eu,0x92722c85u,
+    0xa2bfe8a1u,0xa81a664bu,0xc24b8b70u,0xc76c51a3u,0xd192e819u,0xd6990624u,0xf40e3585u,0x106aa070u,
+    0x19a4c116u,0x1e376c08u,0x2748774cu,0x34b0bcb5u,0x391c0cb3u,0x4ed8aa4au,0x5b9cca4fu,0x682e6ff3u,
+    0x748f82eeu,0x78a5636fu,0x84c87814u,0x8cc70208u,0x90befffau,0xa4506cebu,0xbef9a3f7u,0xc67178f2u};
+#define HL_ROTR(x,n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void hl_sha256_block(HlSha256 *s, const unsigned char *p) {
+    uint32_t w[64];
+    for (int i = 0; i < 16; i++)
+        w[i] = ((uint32_t)p[i*4] << 24) | ((uint32_t)p[i*4+1] << 16) |
+               ((uint32_t)p[i*4+2] << 8) | (uint32_t)p[i*4+3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = HL_ROTR(w[i-15],7) ^ HL_ROTR(w[i-15],18) ^ (w[i-15] >> 3);
+        uint32_t s1 = HL_ROTR(w[i-2],17) ^ HL_ROTR(w[i-2],19) ^ (w[i-2] >> 10);
+        w[i] = w[i-16] + s0 + w[i-7] + s1;
+    }
+    uint32_t a=s->h[0],b=s->h[1],c=s->h[2],d=s->h[3];
+    uint32_t e=s->h[4],f=s->h[5],g=s->h[6],h=s->h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t S1 = HL_ROTR(e,6) ^ HL_ROTR(e,11) ^ HL_ROTR(e,25);
+        uint32_t ch = (e & f) ^ (~e & g);
+        uint32_t t1 = h + S1 + ch + HL_SHA_K[i] + w[i];
+        uint32_t S0 = HL_ROTR(a,2) ^ HL_ROTR(a,13) ^ HL_ROTR(a,22);
+        uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+        uint32_t t2 = S0 + mj;
+        h=g; g=f; f=e; e=d+t1; d=c; c=b; b=a; a=t1+t2;
+    }
+    s->h[0]+=a; s->h[1]+=b; s->h[2]+=c; s->h[3]+=d;
+    s->h[4]+=e; s->h[5]+=f; s->h[6]+=g; s->h[7]+=h;
+}
+static void hl_sha256_hex(const unsigned char *data, size_t size,
+                          char out[65]) {
+    HlSha256 s = {{0x6a09e667u,0xbb67ae85u,0x3c6ef372u,0xa54ff53au,
+                   0x510e527fu,0x9b05688cu,0x1f83d9abu,0x5be0cd19u},
+                  0, {0}, 0};
+    const unsigned char *p = data;
+    size_t left = size;
+    s.len = size;
+    while (left >= 64) { hl_sha256_block(&s, p); p += 64; left -= 64; }
+    memcpy(s.buf, p, left);
+    s.buflen = left;
+    size_t i = s.buflen;
+    s.buf[i++] = 0x80;
+    if (i > 56) {
+        while (i < 64) s.buf[i++] = 0;
+        hl_sha256_block(&s, s.buf);
+        i = 0;
+    }
+    while (i < 56) s.buf[i++] = 0;
+    uint64_t bits = s.len * 8;
+    for (int j = 7; j >= 0; j--) s.buf[56 + (7 - j)] = (unsigned char)(bits >> (j * 8));
+    hl_sha256_block(&s, s.buf);
+    static const char hexd[] = "0123456789abcdef";
+    for (int j = 0; j < 8; j++)
+        for (int k = 0; k < 8; k++)
+            out[j*8+k] = hexd[(s.h[j] >> (28 - k*4)) & 15];
+    out[64] = 0;
+}
+static const char *attachment_mime(const unsigned char *d, size_t n) {
+    static const unsigned char png_sig[8] =
+        {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+    if (n >= 33 && !memcmp(d, png_sig, 8) &&
+        !memcmp(d + 12, "IHDR", 4))
+        return "image/png";
+    if (n >= 4 && d[0] == 0xff && d[1] == 0xd8 && d[2] == 0xff &&
+        d[n-2] == 0xff && d[n-1] == 0xd9)
+        return "image/jpeg";
+    if (n >= 21 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4)) {
+        uint32_t riff = (uint32_t)d[4] | ((uint32_t)d[5] << 8) |
+                        ((uint32_t)d[6] << 16) | ((uint32_t)d[7] << 24);
+        if ((uint64_t)riff + 8 <= n) return "image/webp";
+    }
+    return NULL;
+}
+static void attachment_filename(const char *in, char *out, size_t cap) {
+    const char *base = in ? in : "";
+    for (const char *p = base; *p; p++)
+        if (*p == '/' || *p == '\\') base = p + 1;
+    if (!*base) base = "payment-screenshot";
+    size_t n = strlen(base);
+    if (n >= cap) {
+        n = cap - 1;
+        while (n > 0 && ((unsigned char)base[n] & 0xc0) == 0x80) n--;
+    }
+    memcpy(out, base, n);
+    out[n] = 0;
+}
+#define ATTACHMENT_COLS \
+    "a.id,a.document_id,COALESCE(a.payment_id,0)," \
+    "COALESCE(p.document_id,0),a.contact_id,a.filename,a.mime,a.size," \
+    "a.sha256,a.note,COALESCE(a.created_by_user_id,0)," \
+    "COALESCE(a.assigned_user_id,0)," \
+    "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص')," \
+    "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول')," \
+    "a.created_at,a.created_at_jalali"
+#define ATTACHMENT_JOINS \
+    "FROM attachments a LEFT JOIN payments p ON p.id=a.payment_id " \
+    "LEFT JOIN users cu ON cu.id=a.created_by_user_id " \
+    "LEFT JOIN users au ON au.id=a.assigned_user_id "
+static void fill_attachment_info(hl_attachment_info *o, sqlite3_stmt *st) {
+    memset(o, 0, sizeof *o);
+    o->id = sqlite3_column_int64(st, 0);
+    o->document_id = sqlite3_column_int64(st, 1);
+    o->payment_id = sqlite3_column_int64(st, 2);
+    o->payment_document_id = sqlite3_column_int64(st, 3);
+    o->contact_id = sqlite3_column_int64(st, 4);
+    copy_text(o->filename, sizeof o->filename, st, 5);
+    copy_text(o->mime, sizeof o->mime, st, 6);
+    o->size = sqlite3_column_int64(st, 7);
+    copy_text(o->sha256, sizeof o->sha256, st, 8);
+    copy_text(o->note, sizeof o->note, st, 9);
+    o->created_by_user_id = sqlite3_column_int64(st, 10);
+    o->assigned_user_id = sqlite3_column_int64(st, 11);
+    copy_text(o->created_by, sizeof o->created_by, st, 12);
+    copy_text(o->assigned_to, sizeof o->assigned_to, st, 13);
+    copy_text(o->created_at, sizeof o->created_at, st, 14);
+    copy_text(o->created_at_jalali, sizeof o->created_at_jalali, st, 15);
+}
+int hl_attachment_add(hl_db *db, int64_t document_id,
+                      int64_t payment_document_id, const char *filename,
+                      const unsigned char *data, size_t size,
+                      const char *note, int64_t assigned_user_id,
+                      int64_t *out_id) {
+    if (out_id) *out_id = 0;
+    if (!data || size == 0)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "اسکرین‌شات پرداخت خالی یا خراب است؛ فقط تصویر PNG، JPEG یا WebP مجاز است.");
+    if (size > (size_t)HL_ATTACHMENT_MAX_BYTES)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است.");
+    const char *mime = attachment_mime(data, size);
+    if (!mime)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "اسکرین‌شات پرداخت خالی یا خراب است؛ فقط تصویر PNG، JPEG یا WebP مجاز است.");
+    if (note && strlen(note) >= 512)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "توضیح اسکرین‌شات پرداخت بیش از حد طولانی است.");
+    int64_t assigned = 0;
+    int rc = hl_validate_assignee(db, assigned_user_id, &assigned);
+    if (rc) return rc;
+    int64_t creator = hl_current_user(db, NULL, 0, NULL, 0);
+    /* Invoice must be a sale/purchase with a buyer/supplier. */
+    int64_t contact_id = 0;
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT contact_id FROM documents WHERE id=?1 "
+            "AND kind IN (1,2) AND status<>'void' "
+            "AND contact_id IS NOT NULL");
+        if (!st) return HL_ERR;
+        sqlite3_bind_int64(st, 1, document_id);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            contact_id = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+    }
+    if (!contact_id)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "اسکرین‌شات پرداخت فقط به فاکتور فروش یا خرید شخص اختصاص می‌یابد.");
+    int64_t payment_id = 0;
+    if (payment_document_id) {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT p.id FROM payments p "
+            "JOIN payment_allocations a ON a.payment_id=p.id "
+            "WHERE p.document_id=?1 AND a.document_id=?2 "
+            "AND p.contact_id=?3 LIMIT 1");
+        if (!st) return HL_ERR;
+        sqlite3_bind_int64(st, 1, payment_document_id);
+        sqlite3_bind_int64(st, 2, document_id);
+        sqlite3_bind_int64(st, 3, contact_id);
+        if (sqlite3_step(st) == SQLITE_ROW)
+            payment_id = sqlite3_column_int64(st, 0);
+        sqlite3_finalize(st);
+        if (!payment_id)
+            return hl_fail(db, HL_ERR_VALIDATION,
+                           "سند دریافت/پرداخت انتخاب‌شده به این فاکتور اختصاص نیافته است.");
+    }
+    char fname[256], sha[65], utc[32], jalali[32];
+    attachment_filename(filename, fname, sizeof fname);
+    hl_sha256_hex(data, size, sha);
+    hl_now_timestamps(utc, sizeof utc, jalali, sizeof jalali);
+    if (hl_begin(db)) return HL_ERR;
+    sqlite3_stmt *st = hl_prep(db,
+        "INSERT INTO attachments(document_id,payment_id,contact_id,"
+        "filename,mime,size,sha256,data,note,created_by_user_id,"
+        "assigned_user_id,created_at,created_at_jalali) "
+        "VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)");
+    if (!st) { hl_rollback(db); return HL_ERR; }
+    sqlite3_bind_int64(st, 1, document_id);
+    if (payment_id) sqlite3_bind_int64(st, 2, payment_id);
+    else sqlite3_bind_null(st, 2);
+    sqlite3_bind_int64(st, 3, contact_id);
+    sqlite3_bind_text(st, 4, fname, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, mime, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int64(st, 6, (int64_t)size);
+    sqlite3_bind_text(st, 7, sha, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_blob(st, 8, data, (int)size, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, note ? note : "", -1, SQLITE_TRANSIENT);
+    if (creator) sqlite3_bind_int64(st, 10, creator);
+    else sqlite3_bind_null(st, 10);
+    if (assigned) sqlite3_bind_int64(st, 11, assigned);
+    else sqlite3_bind_null(st, 11);
+    sqlite3_bind_text(st, 12, utc, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 13, jalali, -1, SQLITE_TRANSIENT);
+    rc = hl_step_done(db, st);
+    int64_t id = rc == HL_OK ? sqlite3_last_insert_rowid(db->sq) : 0;
+    if (rc == HL_OK) {
+        char detail[320];
+        snprintf(detail, sizeof detail, "اسکرین‌شات پرداخت: %s", fname);
+        rc = hl_audit(db, "افزودن اسکرین‌شات پرداخت", document_id, detail);
+    }
+    if (rc != HL_OK) { hl_rollback(db); return rc; }
+    rc = hl_commit(db);
+    if (rc == HL_OK && out_id) *out_id = id;
+    return rc;
+}
+int hl_attachment_list(hl_db *db, int64_t document_id,
+                       hl_attachment_info *out, int cap, int *count) {
+    if (count) *count = 0;
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT " ATTACHMENT_COLS " " ATTACHMENT_JOINS
+        "WHERE a.document_id=?1 ORDER BY a.created_at,a.id");
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, document_id);
+    int n = 0;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        if (out && n < cap) fill_attachment_info(&out[n], st);
+        n++;
+        if (n >= cap && cap > 0) break;
+    }
+    sqlite3_finalize(st);
+    if (count) *count = n < cap ? n : cap;
+    return HL_OK;
+}
+int hl_attachment_get(hl_db *db, int64_t attachment_id,
+                      hl_attachment_info *info_out,
+                      unsigned char **data_out, size_t *size_out) {
+    if (data_out) *data_out = NULL;
+    if (size_out) *size_out = 0;
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT " ATTACHMENT_COLS ",a.data " ATTACHMENT_JOINS
+        "WHERE a.id=?1");
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, attachment_id);
+    int rc = HL_ERR_NOT_FOUND;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        hl_attachment_info info;
+        fill_attachment_info(&info, st);
+        const void *blob = sqlite3_column_blob(st, 16);
+        int bytes = sqlite3_column_bytes(st, 16);
+        if (!blob || bytes <= 0 || bytes != info.size ||
+            bytes > HL_ATTACHMENT_MAX_BYTES) {
+            rc = hl_fail(db, HL_ERR_VALIDATION,
+                         "اسکرین‌شات پرداخت ذخیره‌شده خراب است.");
+        } else {
+            char sha[65];
+            hl_sha256_hex(blob, (size_t)bytes, sha);
+            if (strcmp(sha, info.sha256)) {
+                rc = hl_fail(db, HL_ERR_VALIDATION,
+                             "اسکرین‌شات پرداخت ذخیره‌شده خراب است.");
+            } else {
+                if (info_out) *info_out = info;
+                if (size_out) *size_out = (size_t)bytes;
+                if (data_out) {
+                    *data_out = malloc((size_t)bytes);
+                    if (!*data_out) rc = HL_ERR;
+                    else {
+                        memcpy(*data_out, blob, (size_t)bytes);
+                        rc = HL_OK;
+                    }
+                } else rc = HL_OK;
+            }
+        }
+    }
+    sqlite3_finalize(st);
+    if (rc == HL_ERR_NOT_FOUND)
+        hl_fail(db, rc, "اسکرین‌شات پرداخت یافت نشد.");
+    return rc;
+}
+void hl_attachment_free(void *data) { free(data); }
+int hl_attachment_delete(hl_db *db, int64_t attachment_id) {
+    int rc = write_role_authorize(db);
+    if (rc) return rc;
+    int64_t document_id = 0;
+    char fname[256] = "";
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT document_id,filename FROM attachments WHERE id=?1");
+        if (!st) return HL_ERR;
+        sqlite3_bind_int64(st, 1, attachment_id);
+        if (sqlite3_step(st) == SQLITE_ROW) {
+            document_id = sqlite3_column_int64(st, 0);
+            copy_text(fname, sizeof fname, st, 1);
+        }
+        sqlite3_finalize(st);
+    }
+    if (!document_id)
+        return hl_fail(db, HL_ERR_NOT_FOUND,
+                       "اسکرین‌شات پرداخت یافت نشد.");
+    if (hl_begin(db)) return HL_ERR;
+    sqlite3_stmt *st = hl_prep(db,
+        "DELETE FROM attachments WHERE id=?1");
+    if (!st) { hl_rollback(db); return HL_ERR; }
+    sqlite3_bind_int64(st, 1, attachment_id);
+    rc = hl_step_done(db, st);
+    if (rc == HL_OK && sqlite3_changes(db->sq) == 0)
+        rc = hl_fail(db, HL_ERR_NOT_FOUND, "اسکرین‌شات پرداخت یافت نشد.");
+    if (rc == HL_OK) {
+        char detail[320];
+        snprintf(detail, sizeof detail, "اسکرین‌شات پرداخت: %s", fname);
+        rc = hl_audit(db, "حذف اسکرین‌شات پرداخت", document_id, detail);
+    }
+    if (rc != HL_OK) { hl_rollback(db); return rc; }
+    return hl_commit(db);
 }

@@ -70,6 +70,15 @@ typedef struct {
     int64_t pick_contact_id, pick_warehouse_id, pick_cash_id;
     int64_t pick_assignee_id, sel_user_id;
     int profile_filter, profile_desc;
+    int buyer_filter, buyer_desc;
+    /* payment screenshot attachments */
+    char att_caption[256];
+    char att_staged_path[1024], att_staged_caption[256];
+    int64_t att_viewer_id;
+    cui_image_view att_viewer_view;
+    struct { int64_t id; char sha[65]; cui_texture tex; int w, h, failed; }
+        att_tex[64];
+    int att_tex_next;
     int64_t pick_contact2_id, pick_warehouse2_id, pick_cash2_id, pick_product_id;
     int picker_kind; /* 0 none 1 contact 2 product 3 warehouse 4 cash 5 assignee */
     int picker_target; /* form field index or invoice line or -1 invoice */
@@ -79,7 +88,7 @@ typedef struct {
     int confirm_void, confirm_delete;
     int contact_tab; /* 0 ledger 1 invoices 2 payments 3 returns 4 info */
     int64_t sel_journal_id, sel_cash_id, sel_cheque_id;
-    int confirm_kind; /* 0 none 1 void 2 delete-draft 3 cheque-settle */
+    int confirm_kind; /* 0 none 1 void 2 delete-draft 3 cheque-settle 4 delete-attachment */
     int64_t confirm_entity;
     int dirty; char pending_nav[48];
     char theme_path[256];
@@ -173,6 +182,10 @@ static void net_paths_init(void);
 static int net_host_start(void);
 static int net_host_start_as(int check_role);
 static void lic_reload(void);
+static int attachment_can_write(void);
+static int attachment_add_from_path(int64_t document_id,
+                                    int64_t payment_document_id,
+                                    const char *path, const char *caption);
 static void license_view(cui_ctx *ui);
 
 static const HlRoute *route_by_id(const char *id) {
@@ -1904,7 +1917,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 if (!no_detail) {
                     snprintf(act,sizeof act,"%s.detail",route->id);
                     cui_push_disabled(ui, eid==0 && strcmp(route->id,"backup") && strcmp(route->id,"users"));
-                    if (cui_button(ui, !strcmp(route->id, "users") ? "پروفایل" : "جزئیات",
+                    if (cui_button(ui, !strcmp(route->id, "users") ? "پروفایل" :
+                                   !strcmp(route->id, "contacts") ? "پروفایل خریدار" : "جزئیات",
                                    .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
                         dispatch_action(act, ekind, eid, route->id);
                     cui_pop_disabled(ui);
@@ -1985,8 +1999,8 @@ typedef struct { const char *route; int n; const char *label[12]; const char *de
 /* Labels only: field values come from the database or start empty.
  * No business data is hard-coded here; fields start empty. */
 static const FormDef FORMS[] = {
- {"contact-edit",10,{"نام و نام خانوادگی","نوع شخص","موبایل","کد ملی","نام شرکت","تلفن","مانده اولیه","نوع مانده","سقف اعتبار","آدرس"},
-  {"","مشتری","","","","","","بدون مانده","",""}},
+ {"contact-edit",11,{"نام و نام خانوادگی","نوع شخص","موبایل","کد ملی","نام شرکت","تلفن","مانده اولیه","نوع مانده","سقف اعتبار","آدرس","شناسه مالیاتی"},
+  {"","مشتری","","","","","","بدون مانده","","",""}},
  {"product-edit",10,{"نام کالا","کد کالا","بارکد","نوع","واحد","دسته","قیمت خرید","قیمت فروش","حداقل موجودی","مالیات درصد"},
   {"","","","کالا","","","","","",""}},
  {"payment-edit",9,{"نوع سند","شخص","مبلغ","حساب","تاریخ","فاکتور مرتبط","شماره پیگیری","روش","مسئول سند"},
@@ -2134,6 +2148,19 @@ static void set_status_err(void) {
          "نام کاربری و رمز عبور حداقل ۴ نویسه‌ای لازم است."},
         {"assigned user not found or inactive",
          "کاربر مسئول یافت نشد یا فعال نیست."},
+        {"اسکرین‌شات پرداخت خالی یا خراب است؛ فقط تصویر PNG، JPEG یا WebP مجاز است.",
+         "اسکرین‌شات پرداخت خالی یا خراب است؛ فقط تصویر PNG، JPEG یا WebP مجاز است."},
+        {"حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است.",
+         "حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است."},
+        {"اسکرین‌شات پرداخت فقط به فاکتور فروش یا خرید شخص اختصاص می‌یابد.",
+         "اسکرین‌شات پرداخت فقط به فاکتور فروش یا خرید شخص اختصاص می‌یابد."},
+        {"سند دریافت/پرداخت انتخاب‌شده به این فاکتور اختصاص نیافته است.",
+         "سند دریافت/پرداخت انتخاب‌شده به این فاکتور اختصاص نیافته است."},
+        {"توضیح اسکرین‌شات پرداخت بیش از حد طولانی است.",
+         "توضیح اسکرین‌شات پرداخت بیش از حد طولانی است."},
+        {"اسکرین‌شات پرداخت ذخیره‌شده خراب است.",
+         "اسکرین‌شات پرداخت ذخیره‌شده خراب است."},
+        {"اسکرین‌شات پرداخت یافت نشد.", "اسکرین‌شات پرداخت یافت نشد."},
         {"permission denied",
          "نقش شما اجازه این عملیات را ندارد؛ این محدودیت روی میزبان اعمال می‌شود."},
         {"invalid credentials",
@@ -2272,13 +2299,32 @@ static void form_save(const char *route) {
         const char *kind = strstr(A.form[1], "تأمین") ? "supplier" :
                            strstr(A.form[1], "هر") ? "both" : "customer";
         hl_money credit = 0; hl_parse_money(A.form[8], &credit);
-        if (A.sel_contact_id > 0) {
-            rc = hl_update_contact(A.db, A.sel_contact_id, A.form[0], kind,
+        int64_t contact_id = A.sel_contact_id;
+        if (contact_id > 0) {
+            rc = hl_update_contact(A.db, contact_id, A.form[0], kind,
                                    A.form[2], credit);
+        } else {
+            rc = hl_create_contact(A.db, NULL, A.form[0], kind, A.form[2],
+                                   credit, &id);
+            contact_id = id;
+        }
+        if (!rc && contact_id > 0) {
+            hl_contact_details det;
+            memset(&det, 0, sizeof det);
+            snprintf(det.company, sizeof det.company, "%s", A.form[4]);
+            snprintf(det.phone, sizeof det.phone, "%.63s",
+                     A.form[5][0] ? A.form[5] : A.form[2]);
+            snprintf(det.mobile, sizeof det.mobile, "%.63s", A.form[2]);
+            snprintf(det.national_id, sizeof det.national_id, "%.63s", A.form[3]);
+            snprintf(det.tax_id, sizeof det.tax_id, "%.63s", A.form[10]);
+            snprintf(det.address, sizeof det.address, "%s", A.form[9]);
+            rc = hl_contact_details_update(A.db, contact_id, &det);
+        }
+        if (!rc) {
             A.sel_contact_id = 0;
-        } else
-            rc = hl_create_contact(A.db, NULL, A.form[0], kind, A.form[2], credit, &id);
-        if (!rc) { set_status_ok("شخص ذخیره شد."); go("contacts"); }
+            set_status_ok("شخص ذخیره شد.");
+            go("contacts");
+        }
     } else if (!strcmp(route, "product-edit")) {
         hl_money buy = 0, sell = 0, low = 0;
         hl_parse_money(A.form[6], &buy); hl_parse_money(A.form[7], &sell);
@@ -2297,6 +2343,10 @@ static void form_save(const char *route) {
         int64_t alloc_doc = 0;
         if (A.form[5][0])
             hl_find_document_by_number(A.db, A.form[5], &alloc_doc, NULL);
+        if (A.att_staged_path[0] && !alloc_doc) {
+            set_status_ok("برای اختصاص اسکرین‌شات پرداخت، ابتدا فاکتور مرتبط را انتخاب کنید.");
+            return;
+        }
         rc = hl_post_payment_assigned(
             A.db, strstr(A.form[0], "دریافت") != NULL,
             A.pick_contact_id, A.pick_cash_id, amount,
@@ -2304,7 +2354,19 @@ static void form_save(const char *route) {
             alloc_doc, A.pick_assignee_id, A.pay_idem, &doc);
         if (!rc || rc == HL_OK_DUPLICATE) {
             A.pay_idem[0] = 0;
-            set_status_ok("سند دریافت/پرداخت ثبت شد.");
+            if (A.att_staged_path[0] && alloc_doc) {
+                if (attachment_add_from_path(alloc_doc, doc,
+                                             A.att_staged_path,
+                                             A.att_staged_caption)) {
+                    A.att_staged_path[0] = 0;
+                    A.att_staged_caption[0] = 0;
+                    set_status_ok("سند دریافت/پرداخت و اسکرین‌شات آن ثبت شد.");
+                } else {
+                    set_status_ok("سند دریافت/پرداخت ثبت شد، اما افزودن اسکرین‌شات انجام نشد؛ از پروفایل خریدار یا جزئیات فاکتور دوباره تلاش کنید.");
+                }
+            } else {
+                set_status_ok("سند دریافت/پرداخت ثبت شد.");
+            }
             go("payments");
         }
     } else if (!strcmp(route, "cash-transfer")) {
@@ -2689,6 +2751,56 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
             static char note[256];
             rtl_input(ui, "form-note", note, sizeof note,
                       "توضیحات اختیاری", CUI_FILL, 64, 1, 0, 0);
+        }
+        if (!strcmp(route->id, "payment-edit")) {
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12,
+                    .gap = 8, .bg = C_SOFT, .radius = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "اسکرین‌شات پرداخت (اختیاری)", 14, C_TEXT, 1);
+                text_r(ui, "اگر فاکتور مرتبط انتخاب شده باشد، پس از ثبت سند دریافت/پرداخت، تصویر به همان فاکتور اختصاص می‌یابد. PNG، JPEG یا WebP، حداکثر ۱۰ مگابایت.",
+                       12, C_MUTED, 0);
+                if (A.att_staged_path[0]) {
+                    const char *base = A.att_staged_path;
+                    for (const char *q = base; *q; q++)
+                        if (*q == '/' || *q == '\\') base = q + 1;
+                    char line[320];
+                    snprintf(line, sizeof line, "تصویر انتخاب‌شده: %.200s", base);
+                    text_r(ui, line, 12, C_TEXT, 0);
+                }
+                rtl_input(ui, "payment-att-caption", A.att_staged_caption,
+                          sizeof A.att_staged_caption,
+                          "توضیح اسکرین‌شات (اختیاری)", CUI_FILL, 36, 1, 0, 0);
+                cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 10,
+                        .direction = CUI_DIRECTION_RTL) {
+                    cui_push_disabled(ui, !attachment_can_write());
+                    if (cui_button(ui, "افزودن اسکرین‌شات پرداخت",
+                                   .variant = CUI_BUTTON_OUTLINE,
+                                   .icon = CUI_ICON_PLUS)) {
+                        if (have_file_dialog()) {
+                            char path[1024] = "";
+                            cui_file_dialog_opts opts = {
+                                .kind = CUI_FILE_OPEN,
+                                .title = "افزودن اسکرین‌شات پرداخت",
+                                .filter_name = "تصویر (PNG/JPEG/WebP)",
+                                .filter = "png;jpg;jpeg;webp"};
+                            if (cui_app_file_dialog(NULL, &opts, path,
+                                                    sizeof path))
+                                snprintf(A.att_staged_path,
+                                         sizeof A.att_staged_path,
+                                         "%s", path);
+                        } else {
+                            set_status_ok("انتخاب فایل در این سیستم در دسترس نیست (zenity یا kdialog لازم است).");
+                        }
+                    }
+                    cui_pop_disabled(ui);
+                    if (A.att_staged_path[0] &&
+                        cui_button(ui, "حذف تصویر انتخاب‌شده",
+                                   .variant = CUI_BUTTON_GHOST)) {
+                        A.att_staged_path[0] = 0;
+                        A.att_staged_caption[0] = 0;
+                    }
+                }
+            }
         }
         if (!strcmp(route->id, "settings")) {
             cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12,
@@ -3226,21 +3338,349 @@ static void render_grid(cui_ctx *ui, hl_table *t, const char *const *heads,
     }
     if (!t->rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
 }
+/* --- payment screenshot attachments (buyer profile + invoice) --- */
+static const char *doc_kind_fa(int kind);
+static const char *doc_status_fa(const char *status);
+static void profile_stat(cui_ctx *ui, const char *label, hl_money value,
+                         int money);
+static int attachment_can_write(void) {
+    char role[32] = "";
+    current_role(role, sizeof role);
+    if (!strcmp(role, "viewer")) return 0;
+    if (A.lic.loaded && !A.lic.status.can_write) return 0;
+    return 1;
+}
+static int read_file_bytes_ui(const char *path, unsigned char **out,
+                              size_t *size) {
+    *out = NULL; *size = 0;
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return -1; }
+    if (n > HL_ATTACHMENT_MAX_BYTES) { fclose(f); return -2; }
+    unsigned char *buf = malloc((size_t)n);
+    if (!buf) { fclose(f); return -1; }
+    if (fread(buf, 1, (size_t)n, f) != (size_t)n) {
+        free(buf); fclose(f); return -1;
+    }
+    fclose(f);
+    *out = buf; *size = (size_t)n;
+    return 0;
+}
+static int attachment_add_from_path(int64_t document_id,
+                                    int64_t payment_document_id,
+                                    const char *path, const char *caption) {
+    unsigned char *data = NULL;
+    size_t size = 0;
+    int frc = read_file_bytes_ui(path, &data, &size);
+    if (frc == -2) {
+        set_status_ok("خطا: حجم اسکرین‌شات پرداخت بیش از ۱۰ مگابایت است.");
+        return 0;
+    }
+    if (frc != 0) {
+        set_status_ok("خطا: خواندن فایل اسکرین‌شات پرداخت ممکن نشد.");
+        return 0;
+    }
+    int64_t assigned = 0;
+    hl_current_user_id(A.db, &assigned);
+    int64_t att_id = 0;
+    int rc = hl_attachment_add(A.db, document_id, payment_document_id, path,
+                               data, size, caption, assigned, &att_id);
+    free(data);
+    if (rc != HL_OK) { set_status_err(); return 0; }
+    set_status_ok("اسکرین‌شات پرداخت به فاکتور اختصاص یافت.");
+    return 1;
+}
+static void attachment_pick_and_add(int64_t document_id) {
+    if (!attachment_can_write()) {
+        set_status_ok("نقش یا مجوز شما اجازه افزودن اسکرین‌شات پرداخت را ندارد؛ مشاهده ممکن است.");
+        return;
+    }
+    char path[1024] = "";
+    if (have_file_dialog()) {
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_OPEN,
+            .title = "افزودن اسکرین‌شات پرداخت",
+            .filter_name = "تصویر (PNG/JPEG/WebP)",
+            .filter = "png;jpg;jpeg;webp"};
+        if (!cui_app_file_dialog(NULL, &opts, path, sizeof path))
+            return; /* user cancelled */
+    } else {
+        set_status_ok("انتخاب فایل در این سیستم در دسترس نیست (zenity یا kdialog لازم است).");
+        return;
+    }
+    if (attachment_add_from_path(document_id, 0, path, A.att_caption))
+        A.att_caption[0] = 0;
+}
+static cui_texture attachment_texture(cui_ctx *ui,
+                                      const hl_attachment_info *info,
+                                      int *w, int *h, int *failed) {
+    *w = 0; *h = 0; *failed = 0;
+    for (int i = 0; i < 64; i++) {
+        if (A.att_tex[i].id == info->id &&
+            !strcmp(A.att_tex[i].sha, info->sha256)) {
+            *w = A.att_tex[i].w; *h = A.att_tex[i].h;
+            *failed = A.att_tex[i].failed;
+            return A.att_tex[i].tex;
+        }
+    }
+    int slot = A.att_tex_next;
+    A.att_tex_next = (A.att_tex_next + 1) % 64;
+    if (A.att_tex[slot].tex) cui_image_destroy(ui, A.att_tex[slot].tex);
+    memset(&A.att_tex[slot], 0, sizeof A.att_tex[slot]);
+    A.att_tex[slot].id = info->id;
+    snprintf(A.att_tex[slot].sha, sizeof A.att_tex[slot].sha, "%s",
+             info->sha256);
+    if (!strcmp(info->mime, "image/webp")) {
+        /* CUI/stb_image cannot decode WebP: bytes stay stored and
+         * downloadable via core/network; GUI shows a placeholder. */
+        A.att_tex[slot].failed = 2;
+        *failed = 2;
+        return 0;
+    }
+    unsigned char *data = NULL;
+    size_t size = 0;
+    if (hl_attachment_get(A.db, info->id, NULL, &data, &size) != HL_OK) {
+        A.att_tex[slot].failed = 1;
+        *failed = 1;
+        return 0;
+    }
+    char path[1024];
+    FILE *f = hl_plat_temp_file("helium-att", path, sizeof path);
+    if (f) {
+        fwrite(data, 1, size, f);
+        fclose(f);
+        int iw = 0, ih = 0;
+        A.att_tex[slot].tex = cui_image_load(ui, path, &iw, &ih);
+        A.att_tex[slot].w = iw;
+        A.att_tex[slot].h = ih;
+        hl_plat_remove(path);
+    }
+    hl_attachment_free(data);
+    if (!A.att_tex[slot].tex) A.att_tex[slot].failed = 1;
+    *w = A.att_tex[slot].w; *h = A.att_tex[slot].h;
+    *failed = A.att_tex[slot].failed;
+    return A.att_tex[slot].tex;
+}
+static void attachment_strip(cui_ctx *ui, int64_t document_id,
+                             const char *scope_prefix) {
+    hl_attachment_info items[32];
+    int n = 0;
+    if (hl_attachment_list(A.db, document_id, items, 32, &n) != HL_OK)
+        n = 0;
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 8,
+            .direction = CUI_DIRECTION_RTL) {
+        cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 10,
+                .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, "اسکرین‌شات‌های پرداخت", 13, C_TEXT, 1);
+            if (n) {
+                char cnt[64], num[32];
+                hl_format_money(num, sizeof num, n);
+                snprintf(cnt, sizeof cnt, "%s تصویر", num);
+                text_r(ui, cnt, 12, C_MUTED, 0);
+            }
+            cui_spacer(ui);
+            char scope[96];
+            snprintf(scope, sizeof scope, "%s-add-%lld", scope_prefix,
+                     (long long)document_id);
+            cui_push_id(ui, scope);
+            cui_push_disabled(ui, !attachment_can_write());
+            if (cui_button(ui, "افزودن اسکرین‌شات پرداخت",
+                           .variant = CUI_BUTTON_OUTLINE,
+                           .size = CUI_SIZE_SM, .icon = CUI_ICON_PLUS))
+                attachment_pick_and_add(document_id);
+            cui_pop_disabled(ui);
+            cui_pop_id(ui);
+        }
+        if (attachment_can_write()) {
+            char cap_id[96];
+            snprintf(cap_id, sizeof cap_id, "%s-caption-%lld", scope_prefix,
+                     (long long)document_id);
+            rtl_input(ui, cap_id, A.att_caption, sizeof A.att_caption,
+                      "توضیح اسکرین‌شات بعدی (اختیاری)",
+                      bp_small(ui) ? CUI_FILL : CUI_PX(320), 36, 1, 0, 0);
+        }
+        if (!n) {
+            text_r(ui, "اسکرین‌شات پرداختی برای این فاکتور ثبت نشده است.",
+                   12, C_MUTED, 0);
+        } else {
+            cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 12,
+                    .direction = CUI_DIRECTION_RTL) {
+                for (int i = 0; i < n; i++) {
+                    const hl_attachment_info *a = &items[i];
+                    char scope[96];
+                    snprintf(scope, sizeof scope, "%s-att-%lld", scope_prefix,
+                             (long long)a->id);
+                    cui_push_id(ui, scope);
+                    cui_box(ui, .dir = CUI_COLUMN,
+                            .width = CUI_PX(zpx_min(168, 140)), .pad = 8,
+                            .gap = 6, .bg = C_SURFACE, .border = 1,
+                            .border_color = C_BORDER, .radius = 10,
+                            .direction = CUI_DIRECTION_RTL) {
+                        int iw = 0, ih = 0, failed = 0;
+                        cui_texture tex = attachment_texture(ui, a, &iw, &ih,
+                                                             &failed);
+                        if (tex) {
+                            cui_image(ui, tex,
+                                      .width = CUI_FILL,
+                                      .height = CUI_PX(zpx_min(96, 80)),
+                                      .radius = 6);
+                        } else {
+                            cui_box(ui, .width = CUI_FILL,
+                                    .height = CUI_PX(zpx_min(96, 80)),
+                                    .pad = 8, .bg = C_SOFT, .radius = 6,
+                                    .direction = CUI_DIRECTION_RTL) {
+                                text_r(ui, failed == 2
+                                           ? "WebP ذخیره شده است؛ پیش‌نمایش در این نسخه پشتیبانی نمی‌شود."
+                                           : "پیش‌نمایش تصویر ممکن نشد.",
+                                       11, C_MUTED, 0);
+                            }
+                        }
+                        text_r(ui, a->filename[0] ? a->filename
+                                                  : "اسکرین‌شات پرداخت",
+                               11, C_TEXT, 1);
+                        if (a->note[0]) text_r(ui, a->note, 11, C_MUTED, 0);
+                        char ts_fa[64], meta[256], size_s[64];
+                        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                                   a->created_at_jalali);
+                        hl_format_money(size_s, sizeof size_s,
+                                        (a->size + 1023) / 1024);
+                        snprintf(meta, sizeof meta, "%.63s · %.31s کیلوبایت · %.100s",
+                                 ts_fa, size_s, a->created_by);
+                        text_r(ui, meta, 11, C_MUTED, 0);
+                        cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 6,
+                                .direction = CUI_DIRECTION_RTL) {
+                            if (cui_button(ui, "مشاهده",
+                                           .variant = CUI_BUTTON_OUTLINE,
+                                           .size = CUI_SIZE_SM)) {
+                                A.att_viewer_id = a->id;
+                                memset(&A.att_viewer_view, 0,
+                                       sizeof A.att_viewer_view);
+                            }
+                            cui_push_disabled(ui, !attachment_can_write());
+                            if (cui_button(ui, "حذف",
+                                           .variant = CUI_BUTTON_GHOST,
+                                           .size = CUI_SIZE_SM)) {
+                                A.confirm_kind = 4;
+                                A.confirm_entity = a->id;
+                            }
+                            cui_pop_disabled(ui);
+                        }
+                    }
+                    cui_pop_id(ui);
+                }
+            }
+        }
+    }
+}
+static void attachment_viewer_dialog(cui_ctx *ui) {
+    if (!A.att_viewer_id) return;
+    hl_attachment_info info;
+    if (hl_attachment_get(A.db, A.att_viewer_id, &info, NULL, NULL) != HL_OK) {
+        A.att_viewer_id = 0;
+        return;
+    }
+    bool open = true;
+    cui_dialog(ui, "اسکرین‌شات پرداخت", &open,
+               .width = dialog_w(ui, 900)) {
+        char ts_fa[64], meta[512];
+        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                   info.created_at_jalali);
+        snprintf(meta, sizeof meta, "%.120s · %.63s · ثبت‌کننده: %.100s%s%.150s",
+                 info.filename, ts_fa, info.created_by,
+                 info.note[0] ? " · " : "", info.note);
+        text_r(ui, meta, 12, C_MUTED, 0);
+        int iw = 0, ih = 0, failed = 0;
+        cui_texture tex = attachment_texture(ui, &info, &iw, &ih, &failed);
+        if (tex && iw > 0 && ih > 0) {
+            float vh = cui_viewport_size(ui).y;
+            float view_h = vh > 0 && vh * 0.62f < 560 ? vh * 0.62f : 560;
+            if (view_h < 240) view_h = 240;
+            cui_image_viewer(ui, "attachment-viewer", tex, iw, ih,
+                             &A.att_viewer_view,
+                             .width = CUI_FILL, .height = CUI_PX(view_h));
+            text_r(ui, "بزرگ‌نمایی با چرخ موس یا دکمه‌های نمایشگر؛ دوبار کلیک: اندازه واقعی/برازش.",
+                   11, C_MUTED, 0);
+        } else {
+            text_r(ui, failed == 2
+                       ? "این تصویر WebP در پایگاه داده ذخیره شده است، اما نمایشگر فعلی امکان رمزگشایی WebP را ندارد."
+                       : "نمایش این تصویر ممکن نشد.",
+                   13, C_MUTED, 0);
+        }
+        cui_dialog_footer(ui) {
+            cui_push_id(ui, "attachment-viewer-close");
+            if (cui_button(ui, "بستن", .variant = CUI_BUTTON_PRIMARY))
+                A.att_viewer_id = 0;
+            cui_pop_id(ui);
+        }
+    }
+    if (!open) A.att_viewer_id = 0;
+}
+
 static void contact_view(cui_ctx *ui) {
     int64_t cid = A.sel_contact_id; /* explicit selection only */
-    A.sel_contact_id = cid;
-    hl_named cs[64]; int nc = 0;
-    hl_list_contacts(A.db, cs, 64, &nc);
-    const char *name = "—";
-    hl_money bal = 0;
-    for (int i = 0; i < nc; i++)
-        if (cs[i].id == cid) { name = cs[i].name; bal = cs[i].balance; }
-    card_begin(ui, "contact-card");
-    char line[300], bal_s[64];
-    hl_format_money(bal_s, sizeof bal_s, bal);
-    snprintf(line, sizeof line, "%s — مانده حساب: %s تومان", name, bal_s);
-    text_r(ui, line, 16, C_TEXT, 1);
-    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
+    hl_buyer_profile prof;
+    card_begin(ui, "buyer-profile-head");
+    if (!cid || hl_buyer_profile_get(A.db, cid, &prof) != HL_OK) {
+        text_r(ui, "خریدار/شخصی انتخاب نشده است.", 14, C_MUTED, 0);
+        if (cui_button(ui, "بازگشت به اشخاص", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.overview", HL_ENT_CONTACT, cid, "contact");
+        card_end(ui);
+        return;
+    }
+    int is_supplier = !strcmp(prof.kind, "supplier");
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 12,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        cui_icon(ui, CUI_ICON_CIRCLE_USER, 40, C_ACCENT);
+        cui_column(ui, .gap = 2, .direction = CUI_DIRECTION_RTL) {
+            char title[256];
+            snprintf(title, sizeof title, "پروفایل %s: %s",
+                     is_supplier ? "تأمین‌کننده" : "خریدار", prof.name);
+            text_r(ui, title, 18, C_TEXT, 1);
+            char line[640];
+            snprintf(line, sizeof line,
+                     "%s%s%s · کد %s%s%s",
+                     prof.company[0] ? prof.company : "بدون شرکت",
+                     prof.archived ? " · بایگانی" : "", "", prof.code,
+                     prof.kind[0] ? " · " : "",
+                     is_supplier ? "تأمین‌کننده" :
+                     !strcmp(prof.kind, "both") ? "مشتری و تأمین‌کننده" :
+                                                  "مشتری");
+            text_r(ui, line, 13, C_MUTED, 0);
+        }
+        cui_spacer(ui);
+        if (cui_button(ui, "بازگشت به اشخاص", .variant = CUI_BUTTON_OUTLINE))
+            dispatch_action("contact.overview", HL_ENT_CONTACT, cid, "contact");
+    }
+    {
+        char line[900];
+        const char *phone = prof.mobile[0] ? prof.mobile : prof.phone;
+        snprintf(line, sizeof line,
+                 "تلفن: %s · شناسه ملی: %s · شناسه مالیاتی: %s · نشانی: %s",
+                 phone[0] ? phone : "—",
+                 prof.national_id[0] ? prof.national_id : "—",
+                 prof.tax_id[0] ? prof.tax_id : "—",
+                 prof.address[0] ? prof.address : "—");
+        text_r(ui, line, 13, C_TEXT, 0);
+    }
+    cui_box(ui, .dir = CUI_GRID, .columns = 3,
+            .min_column_width = zpx(bp_small(ui) ? 600 : 200),
+            .width = CUI_FILL, .gap = 12, .direction = CUI_DIRECTION_RTL) {
+        profile_stat(ui, "مانده حساب", prof.balance, 1);
+        profile_stat(ui, is_supplier ? "مجموع خرید" : "مجموع فاکتورها",
+                     prof.invoiced_total, 1);
+        profile_stat(ui, is_supplier ? "پرداخت مرتبط با فاکتورها"
+                                     : "دریافت مرتبط با فاکتورها",
+                     prof.paid_total, 1);
+        profile_stat(ui, "مانده باز فاکتورها", prof.open_amount, 1);
+        profile_stat(ui, "مرجوعی‌ها", prof.returns_total, 1);
+        profile_stat(ui, is_supplier ? "پرداخت‌های مستقل"
+                                     : "دریافت‌های مستقل",
+                     prof.standalone_total, 1);
+    }
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 10,
+            .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "فاکتور فروش", .variant = CUI_BUTTON_OUTLINE))
             dispatch_action("contact.new-sale", HL_ENT_CONTACT, cid, "contact");
         if (cui_button(ui, "فاکتور خرید", .variant = CUI_BUTTON_OUTLINE))
@@ -3253,118 +3693,100 @@ static void contact_view(cui_ctx *ui) {
             dispatch_action("contact.return", HL_ENT_CONTACT, cid, "contact");
         if (cui_button(ui, "ویرایش شخص", .variant = CUI_BUTTON_GHOST))
             dispatch_action("contact.edit", HL_ENT_CONTACT, cid, "contact");
-        if (cui_button(ui, "بازگشت به اشخاص", .variant = CUI_BUTTON_GHOST))
-            dispatch_action("contact.overview", HL_ENT_CONTACT, cid, "contact");
     }
-    /* Tabs stay inside this contact's scope (contract §0). */
-    static const struct { const char *label, *act; } TABS[] = {
-        {"گردش حساب","contact.ledger-tab"},{"فاکتورها","contact.invoices-tab"},
-        {"دریافت/پرداخت","contact.payments-tab"},{"مرجوعی‌ها","contact.returns-tab"},
-        {"اطلاعات","contact.info-tab"}};
-    cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true, .direction = CUI_DIRECTION_RTL) {
-        for (int i = 0; i < 5; i++) {
-            cui_push_id_int(ui, i);
-            if (cui_button(ui, TABS[i].label,
-                           .variant = A.contact_tab == i ? CUI_BUTTON_PRIMARY
-                                                         : CUI_BUTTON_OUTLINE))
-                dispatch_action(TABS[i].act, HL_ENT_CONTACT, cid, "contact");
-            cui_pop_id(ui);
-        }
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 10,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        static const char *filters[] = {"همه", "فاکتورها", "پرداخت‌ها"};
+        choice_control(ui, "buyer-filter", filters, 3, &A.buyer_filter);
+        cui_spacer(ui);
+        if (cui_button(ui, A.buyer_desc ? "ترتیب: جدیدترین اول"
+                                        : "ترتیب: قدیمی‌ترین اول",
+                       .variant = CUI_BUTTON_OUTLINE, .size = CUI_SIZE_SM))
+            A.buyer_desc = !A.buyer_desc;
     }
-    hl_table t;
-    if (A.contact_tab == 4) {
-        char buf[300];
-        snprintf(buf, sizeof buf, "شخص: %s · مانده: %s تومان", name, bal_s);
-        text_r(ui, buf, 13, C_TEXT, 0);
-    } else if (A.contact_tab == 0) {
-        if (hl_contact_ledger_table(A.db, cid, &t) == HL_OK) {
-            static const char *heads[6] = {"تاریخ","سند","شرح","بدهکار","بستانکار","مانده"};
-            /* Ledger rows dispatch by actual source type. */
-            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
-                    .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
-                    .direction = CUI_DIRECTION_RTL) {
-                for (int c = 0; c < 6; c++) {
-                    if (!hl_col_visible("contact", c, 6, resp_bp(ui))) continue;
-                    cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
-                        cell_text(ui, heads[c], 1);
-                }
-                if (!bp_small(ui))
-                    cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
-            }
-            for (int r = 0; r < t.rows; r++) {
-                cui_push_id_int(ui, r);
-                cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
-                        .width = CUI_FILL, .min_height = 44,
-                        .pad_x = 12, .pad_y = 8, .gap = 8,
-                        .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
-                        .direction = CUI_DIRECTION_RTL) {
-                    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .gap = 8,
-                            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-                    for (int c = 0; c < 6 && c < t.cols; c++) {
-                        if (!hl_col_visible("contact", c, 6, resp_bp(ui))) continue;
-                        cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
-                            cell_text(ui, t.cells[r * t.cols + c], 0);
-                    }
-                    }
-                    cui_box(ui, .width = bp_small(ui) ? CUI_FILL : CUI_PX(90)) {
-                        int64_t did = 0;
-                        hl_find_document_by_number(A.db, t.cells[r * t.cols + 1], &did, NULL);
-                        cui_push_disabled(ui, did == 0);
-                        if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
-                                       .size = CUI_SIZE_SM))
-                            dispatch_action("contact.detail", HL_ENT_DOCUMENT, did, "contact");
-                        cui_pop_disabled(ui);
-                    }
-                }
-                cui_separator(ui);
-                cui_pop_id(ui);
-            }
-            if (!t.rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
-            hl_table_free(&t);
+    card_end(ui);
+
+    static hl_buyer_event events[512];
+    int n = 0;
+    card_begin(ui, "buyer-profile-timeline");
+    text_r(ui, "خط زمانی مالی — فاکتورها و پرداخت‌های مرتبط، به ترتیب زمان ثبت",
+           15, C_TEXT, 1);
+    if (hl_buyer_profile_timeline(A.db, cid, A.buyer_filter, A.buyer_desc,
+                                  events, 512, &n) != HL_OK) {
+        text_r(ui, "خط زمانی مالی قابل خواندن نیست.", 13, C_MUTED, 0);
+        card_end(ui);
+        return;
+    }
+    if (!n)
+        text_r(ui, "فاکتور یا پرداختی برای این شخص ثبت نشده است.",
+               13, C_MUTED, 0);
+    int standalone_heading = 0;
+    for (int i = 0; i < n; i++) {
+        const hl_buyer_event *e = &events[i];
+        int standalone = e->related_document_id == 0;
+        if (standalone && !standalone_heading) {
+            standalone_heading = 1;
+            cui_gap(ui, 6);
+            text_r(ui, "دریافت/پرداخت‌های مستقل (بدون فاکتور مرتبط)",
+                   14, C_ACCENT, 1);
         }
-    } else {
-        if (hl_contact_documents_table(A.db, cid, A.contact_tab, &t) == HL_OK) {
-            static const char *heads[5] = {"شماره سند","تاریخ","نوع","مبلغ","وضعیت"};
-            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10,
-                    .gap = 8, .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
-                    .direction = CUI_DIRECTION_RTL) {
-                for (int c = 0; c < 5; c++) {
-                    if (!hl_col_visible("contact-docs", c, 5, resp_bp(ui))) continue;
-                    cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
-                        cell_text(ui, heads[c], 1);
-                }
-                if (!bp_small(ui))
-                    cui_box(ui, .width = CUI_PX(90)) cell_text(ui, "عملیات", 1);
-            }
-            for (int r = 0; r < t.rows; r++) {
-                cui_push_id_int(ui, r);
-                cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
-                        .width = CUI_FILL, .min_height = 44,
-                        .pad_x = 12, .pad_y = 8, .gap = 8,
-                        .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
-                        .direction = CUI_DIRECTION_RTL) {
-                    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .gap = 8,
-                            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-                    for (int c = 0; c < 5 && c < t.cols; c++) {
-                        if (!hl_col_visible("contact-docs", c, 5, resp_bp(ui))) continue;
-                        cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL)
-                            cell_text(ui, t.cells[r * t.cols + c], 0);
-                    }
-                    }
-                    cui_box(ui, .width = bp_small(ui) ? CUI_FILL : CUI_PX(90)) {
-                        int64_t did = 0;
-                        hl_find_document_by_number(A.db, t.cells[r * t.cols], &did, NULL);
-                        if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
-                                       .size = CUI_SIZE_SM))
-                            dispatch_action("contact.detail", HL_ENT_DOCUMENT, did, "contact");
-                    }
-                }
-                cui_separator(ui);
-                cui_pop_id(ui);
-            }
-            if (!t.rows) text_r(ui, "ردیفی یافت نشد.", 13, C_MUTED, 0);
-            hl_table_free(&t);
+        if (e->type == HL_PROFILE_EVENT_INVOICE && i > 0)
+            cui_separator(ui);
+        char ts_fa[64], amount[64], total[64], paid[64], rem[64];
+        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                   e->created_at_jalali);
+        hl_format_money(amount, sizeof amount, e->amount);
+        hl_format_money(total, sizeof total, e->total);
+        hl_format_money(paid, sizeof paid, e->paid);
+        hl_format_money(rem, sizeof rem, e->remaining);
+        char title[520], sub[640];
+        if (e->type == HL_PROFILE_EVENT_INVOICE) {
+            snprintf(title, sizeof title,
+                     "%s %s · %s · مبلغ %s · پرداخت‌شده %s · مانده %s تومان",
+                     doc_kind_fa(e->kind), e->number,
+                     doc_status_fa(e->status), total, paid, rem);
+        } else if (e->type == HL_PROFILE_EVENT_RETURN) {
+            snprintf(title, sizeof title, "↩ %s %s · %s تومان · %s",
+                     doc_kind_fa(e->kind), e->number, amount,
+                     doc_status_fa(e->status));
+        } else {
+            snprintf(title, sizeof title, "%s %s%s · %s تومان · %s",
+                     e->is_receipt ? "دریافت" : "پرداخت",
+                     e->type == HL_PROFILE_EVENT_IMMEDIATE
+                         ? "تسویه نقدی فاکتور " : "",
+                     e->number, amount, e->cash_account);
         }
+        snprintf(sub, sizeof sub, "%s · ثبت‌کننده: %s · مسئول: %s",
+                 ts_fa, e->created_by, e->assigned_to);
+        char scope[80];
+        snprintf(scope, sizeof scope, "buyer-ev-%d-%lld-%d", i,
+                 (long long)e->document_id, e->type);
+        cui_push_id(ui, scope);
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                .pad_x = 12, .pad_y = 8, .gap = 8,
+                .bg = e->type == HL_PROFILE_EVENT_INVOICE ? C_SOFT : C_SURFACE,
+                .border = 1, .border_color = C_BORDER, .radius = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
+                    .width = CUI_FILL, .gap = 8,
+                    .align = bp_small(ui) ? CUI_ALIGN_STRETCH
+                                          : CUI_ALIGN_CENTER,
+                    .direction = CUI_DIRECTION_RTL) {
+                cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
+                        .direction = CUI_DIRECTION_RTL) {
+                    text_r(ui, title, 13, C_TEXT,
+                           e->type == HL_PROFILE_EVENT_INVOICE);
+                    text_r(ui, sub, 12, C_MUTED, 0);
+                }
+                if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
+                               .size = CUI_SIZE_SM))
+                    open_document_detail(e->document_id);
+            }
+            if (e->type == HL_PROFILE_EVENT_INVOICE &&
+                (e->kind == HL_DOC_SALE || e->kind == HL_DOC_PURCHASE))
+                attachment_strip(ui, e->document_id, "buyer");
+        }
+        cui_pop_id(ui);
     }
     card_end(ui);
 }
@@ -3599,6 +4021,13 @@ static void detail_view(cui_ctx *ui) {
             dispatch_action("invoice-view.return", HL_ENT_DOCUMENT, doc_id, "invoice-view");
         if (cui_button(ui, "دریافت / پرداخت", .variant = CUI_BUTTON_OUTLINE))
             dispatch_action("invoice-view.settle", HL_ENT_DOCUMENT, doc_id, "invoice-view");
+        if (info.contact_id &&
+            cui_button(ui, "پروفایل خریدار", .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_CIRCLE_USER)) {
+            A.sel_contact_id = info.contact_id;
+            A.buyer_filter = 0; A.buyer_desc = 0;
+            go("contact");
+        }
         if (info.original_document_id &&
             cui_button(ui, "سند مبدأ", .variant = CUI_BUTTON_GHOST))
             dispatch_action("invoice-view.source", HL_ENT_DOCUMENT,
@@ -3617,6 +4046,8 @@ static void detail_view(cui_ctx *ui) {
         cui_pop_disabled(ui);
     }
     pdf_controls(ui);
+    if (info.kind == HL_DOC_SALE || info.kind == HL_DOC_PURCHASE)
+        attachment_strip(ui, doc_id, "detail");
     text_r(ui, "اقلام سند", 15, C_TEXT, 1);
     hl_table t;
     if (hl_document_lines_table(A.db, doc_id, &t) == HL_OK) {
@@ -4113,7 +4544,7 @@ static void dispatch_action(const char *action_id, int entity_kind,
         return;
     }
     case HL_ACT_ROW_DETAIL: {
-        if (!strcmp(origin, "contacts")) { A.sel_contact_id = entity_id; A.contact_tab = 0; go("contact"); }
+        if (!strcmp(origin, "contacts")) { A.sel_contact_id = entity_id; A.contact_tab = 0; A.buyer_filter = 0; A.buyer_desc = 0; go("contact"); }
         else if (!strcmp(origin, "products")) {
             /* Product detail is distinct from Kardex. */
             dispatch_action("products.edit", HL_ENT_PRODUCT, entity_id, origin);
@@ -4166,10 +4597,19 @@ static void dispatch_action(const char *action_id, int entity_kind,
             A.sel_contact_id = entity_id;
             snprintf(A.form_route, sizeof A.form_route, "contact-edit");
             for (int k = 0; k < 12; k++) A.form[k][0] = 0;
-            hl_named cs[64]; int nc = 0; hl_list_contacts(A.db, cs, 64, &nc);
-            for (int i = 0; i < nc; i++) if (cs[i].id == entity_id) {
-                snprintf(A.form[0], sizeof A.form[0], "%s", cs[i].name);
-                snprintf(A.form[1], sizeof A.form[1], "مشتری");
+            hl_buyer_profile bp;
+            if (hl_buyer_profile_get(A.db, entity_id, &bp) == HL_OK) {
+                snprintf(A.form[0], sizeof A.form[0], "%s", bp.name);
+                snprintf(A.form[1], sizeof A.form[1], "%s",
+                         !strcmp(bp.kind, "supplier") ? "تأمین‌کننده" :
+                         !strcmp(bp.kind, "both") ? "هر دو" : "مشتری");
+                snprintf(A.form[2], sizeof A.form[2], "%s",
+                         bp.mobile[0] ? bp.mobile : bp.phone);
+                snprintf(A.form[3], sizeof A.form[3], "%s", bp.national_id);
+                snprintf(A.form[4], sizeof A.form[4], "%s", bp.company);
+                snprintf(A.form[5], sizeof A.form[5], "%s", bp.phone);
+                snprintf(A.form[9], sizeof A.form[9], "%s", bp.address);
+                snprintf(A.form[10], sizeof A.form[10], "%s", bp.tax_id);
             }
             go("contact-edit");
         } else if (!strcmp(origin, "products")) {
@@ -4323,6 +4763,13 @@ static void dispatch_action(const char *action_id, int entity_kind,
             if (hl_delete_draft(A.db, eid) == HL_OK) {
                 set_status_ok("پیش‌نویس حذف شد.");
                 if (A.sel_document_id == eid) A.sel_document_id = 0;
+            } else set_status_err();
+        } else if (kind == 4) {
+            if (hl_attachment_delete(A.db, eid) == HL_OK) {
+                set_status_ok("اسکرین‌شات پرداخت حذف شد.");
+                if (A.att_viewer_id == eid) A.att_viewer_id = 0;
+                for (int i = 0; i < 64; i++)
+                    if (A.att_tex[i].id == eid) A.att_tex[i].id = 0;
             } else set_status_err();
         } else if (kind == 3) {
             char today[32]; today_iso(today, sizeof today);
@@ -6750,17 +7197,22 @@ static void frame(cui_ctx *ui) {
                         }
                     }
                     picker_view(ui);
+                    attachment_viewer_dialog(ui);
                     /* Destructive confirm: Cancel is the default/first
                      * action; Esc also cancels, never confirms. */
                     if (A.confirm_kind) {
                         bool open = true;
                         const char *title = A.confirm_kind == 1 ? "ابطال سند" :
-                            A.confirm_kind == 2 ? "حذف پیش‌نویس" : "وصول چک";
+                            A.confirm_kind == 2 ? "حذف پیش‌نویس" :
+                            A.confirm_kind == 4 ? "حذف اسکرین‌شات پرداخت" :
+                                                  "وصول چک";
                         cui_dialog(ui, title, &open, .width = dialog_w(ui, 440)) {
                             text_r(ui, A.confirm_kind == 1
                                 ? "سند قطعی با سند برگشتی باطل می‌شود و حذف فیزیکی نمی‌شود."
                                 : A.confirm_kind == 2
                                 ? "فقط پیش‌نویس حذف می‌شود."
+                                : A.confirm_kind == 4
+                                ? "این اسکرین‌شات پرداخت از فاکتور حذف می‌شود؛ سند مالی تغییر نمی‌کند."
                                 : "چک وصول‌شده و سند دریافت/پرداخت آن ثبت می‌شود.",
                                 13, C_TEXT, 0);
                             cui_dialog_footer(ui) {
@@ -6956,6 +7408,10 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--user-id") && i + 1 < argc)
             A.sel_user_id = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--contact-id") && i + 1 < argc)
+            A.sel_contact_id = atoll(argv[++i]);
+        else if (!strcmp(argv[i], "--attachment-id") && i + 1 < argc)
+            A.att_viewer_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--picker") && i + 1 < argc) {
             const char *pk = argv[++i];
             A.picker_kind = !strcmp(pk, "contact") ? 1 :

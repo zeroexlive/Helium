@@ -369,7 +369,7 @@ typedef struct {
     char status[32];
     int64_t created_by_user_id, assigned_user_id;
     char created_by[160], assigned_to[160];
-    hl_money total, amount, remaining;
+    hl_money total, amount, paid, remaining;
     char created_at[32];        /* canonical UTC, ordering key */
     char created_at_jalali[32]; /* stored Jalali YYYY/MM/DD HH:MM:SS */
 } hl_profile_event;
@@ -381,6 +381,85 @@ typedef struct {
 int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
                              int descending, hl_profile_event *out, int cap,
                              int *count);
+
+/* --- Buyer/contact profiles + payment screenshot attachments ------
+ * A buyer profile is the contact's financial log only (no full action
+ * log): invoices assigned to the contact grouped with their allocated
+ * receipts/payments, immediate settlement and returns, plus standalone
+ * payments assigned to the contact. Suppliers use the same profile
+ * with purchase invoices/payments. Totals cover posted documents;
+ * paid_total is invoice-related money (allocated + immediate), while
+ * standalone_total is kept separate so open_amount ties out:
+ * open = invoiced - returns - paid (floored per invoice at 0). */
+typedef struct {
+    int64_t id;
+    char code[64], name[160], company[160], kind[32];
+    char phone[64], mobile[64], national_id[64], tax_id[64];
+    char address[320];
+    int archived;
+    hl_money balance; /* journal debit-credit for the contact */
+    int invoice_count, payment_count, return_count, standalone_count;
+    int attachment_count;
+    hl_money invoiced_total, paid_total, standalone_total;
+    hl_money returns_total, open_amount;
+} hl_buyer_profile;
+int hl_buyer_profile_get(hl_db *db, int64_t contact_id,
+                         hl_buyer_profile *out);
+/* Same event shape/filters/order as the user-profile timeline. */
+typedef hl_profile_event hl_buyer_event;
+int hl_buyer_profile_timeline(hl_db *db, int64_t contact_id, int filter,
+                              int descending, hl_buyer_event *out,
+                              int cap, int *count);
+/* Contact detail fields shown on the buyer profile (company, phone,
+ * mobile, national/tax id, address). Update is a business write:
+ * owner/accountant only, license read-only denied. */
+typedef struct {
+    char company[160], phone[64], mobile[64];
+    char national_id[64], tax_id[64], address[320];
+} hl_contact_details;
+int hl_contact_details_get(hl_db *db, int64_t contact_id,
+                           hl_contact_details *out);
+int hl_contact_details_update(hl_db *db, int64_t contact_id,
+                              const hl_contact_details *details);
+
+/* Payment screenshots are stored as BLOBs in the workspace database
+ * (migration v7) so backup/restore and host networking stay
+ * consistent; they are never sent to the licensing server. Only
+ * PNG/JPEG/WebP (validated by magic bytes, never by extension), at
+ * most HL_ATTACHMENT_MAX_BYTES. Owner/accountant may add/delete;
+ * viewer and license read-only may view only. */
+#define HL_ATTACHMENT_MAX_BYTES (10 * 1024 * 1024)
+typedef struct {
+    int64_t id, document_id;      /* invoice the screenshot belongs to */
+    int64_t payment_id;           /* payments.id, 0 = none */
+    int64_t payment_document_id;  /* payment document id, 0 = none */
+    int64_t contact_id;           /* derived from the invoice */
+    char filename[256], mime[32];
+    int64_t size;
+    char sha256[65];              /* lowercase hex of the stored bytes */
+    char note[512];
+    int64_t created_by_user_id, assigned_user_id;
+    char created_by[160], assigned_to[160];
+    char created_at[32];          /* canonical UTC */
+    char created_at_jalali[32];   /* stored Jalali YYYY/MM/DD HH:MM:SS */
+} hl_attachment_info;
+/* payment_document_id (optional, 0 = none) must be a payment document
+ * allocated to document_id for the same contact. assigned_user_id 0
+ * defaults to the current user. */
+int hl_attachment_add(hl_db *db, int64_t document_id,
+                      int64_t payment_document_id, const char *filename,
+                      const unsigned char *data, size_t size,
+                      const char *note, int64_t assigned_user_id,
+                      int64_t *out_id);
+int hl_attachment_list(hl_db *db, int64_t document_id,
+                       hl_attachment_info *out, int cap, int *count);
+/* info_out/data_out/size_out may individually be NULL; *data_out is
+ * malloc'd and released with hl_attachment_free. */
+int hl_attachment_get(hl_db *db, int64_t attachment_id,
+                      hl_attachment_info *info_out,
+                      unsigned char **data_out, size_t *size_out);
+void hl_attachment_free(void *data);
+int hl_attachment_delete(hl_db *db, int64_t attachment_id);
 
 enum hl_startup_state {
     HL_START_WELCOME = 0,  /* no workspace: first-run onboarding */

@@ -17,7 +17,7 @@ original_line_id), `stock_movements` (authoritative ledger),
 `stock_balances` (rebuildable cache, PK product+warehouse),
 `journal_entries` (document FK, reversal_of), `journal_lines` (account FK,
 debit/credit CHECKs, contact and cash-account dimensions),
-`payments`, `payment_allocations`, `cheques`, `audit_logs`,
+`payments`, `payment_allocations`, `cheques`, `audit_logs`, `attachments`,
 `schema_migrations`.
 
 Migration v6 (user profiles): `documents` and `payments` carry
@@ -30,6 +30,15 @@ remaining and the profile timeline count it exactly once.
 `audit_logs.at_jalali` and `journal_entries.created_at_jalali` mirror
 their UTC timestamps. Backfill maps legacy audit actors to users only
 on an exact username or `username@device (IP)` match.
+
+Migration v7 (buyer profiles + payment screenshots): `contacts` gains
+`tax_id`; `attachments` stores payment-screenshot image BLOBs in the
+workspace database (`document_id` invoice, optional `payment_id`,
+derived `contact_id`, filename, MIME, size, SHA-256, note,
+creator/assignee, canonical UTC `created_at` + Jalali
+`created_at_jalali` text). Only PNG/JPEG/WebP by magic bytes, max
+10 MiB. BLOB storage keeps backup/restore and host networking
+consistent; attachments are never sent to the licensing server.
 
 Indexes cover documents by kind/date, lines by document, movements by
 product/warehouse/date, journal lines by journal/account/contact, and

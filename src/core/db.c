@@ -385,6 +385,34 @@ static void hl_migrate_profiles(hl_db *db) {
 }
 
 
+/* Migration v7 (buyer profiles + payment screenshots): contacts gain
+ * tax_id; attachments store payment-screenshot image BLOBs in the
+ * workspace DB (backup/restore and host networking stay consistent).
+ * Idempotent; also run after restoring an older backup. */
+static void hl_migrate_attachments(hl_db *db) {
+    if (!hl_table_has_column(db, "contacts", "tax_id"))
+        hl_exec(db, "ALTER TABLE contacts ADD COLUMN tax_id "
+                    "TEXT NOT NULL DEFAULT ''");
+    hl_exec(db,
+        "CREATE TABLE IF NOT EXISTS attachments("
+        "id INTEGER PRIMARY KEY, "
+        "document_id INTEGER NOT NULL REFERENCES documents(id), "
+        "payment_id INTEGER REFERENCES payments(id), "
+        "contact_id INTEGER NOT NULL REFERENCES contacts(id), "
+        "filename TEXT NOT NULL DEFAULT '', mime TEXT NOT NULL, "
+        "size INTEGER NOT NULL CHECK(size>0), sha256 TEXT NOT NULL, "
+        "data BLOB NOT NULL, note TEXT NOT NULL DEFAULT '', "
+        "created_by_user_id INTEGER REFERENCES users(id), "
+        "assigned_user_id INTEGER REFERENCES users(id), "
+        "created_at TEXT NOT NULL DEFAULT (datetime('now')), "
+        "created_at_jalali TEXT NOT NULL DEFAULT '')");
+    hl_exec(db, "CREATE INDEX IF NOT EXISTS idx_attachments_document "
+                "ON attachments(document_id, created_at, id)");
+    hl_exec(db, "CREATE INDEX IF NOT EXISTS idx_attachments_contact "
+                "ON attachments(contact_id, created_at, id)");
+    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(7)");
+}
+
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -451,6 +479,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_migrate_discount_bps(db);
     hl_migrate_line_discount(db);
     hl_migrate_profiles(db);
+    hl_migrate_attachments(db);
     return db;
 }
 void hl_close(hl_db *db) {
@@ -753,6 +782,7 @@ int hl_restore(hl_db *db, const char *src_path) {
     hl_migrate_discount_bps(db); /* older backups may predate v4 */
     hl_migrate_line_discount(db); /* ... or v5 (per-item discount) */
     hl_migrate_profiles(db);     /* ... or v6 (profiles/timestamps) */
+    hl_migrate_attachments(db);  /* ... or v7 (buyer screenshots) */
     return HL_OK;
 }
 

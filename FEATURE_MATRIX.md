@@ -45,13 +45,13 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 |---|---|---|
 | dashboard | partial | DB KPIs/chart/quick actions, drill-down buttons, refresh, low-stock/overdue; no period selector |
 | contacts | partial | search/filter/sort/export, details/edit/archive/reactivate; type/balance filters missing |
-| contact | partial | scoped tabs (ledger/invoices/payments/returns/info), typed row details, receive/pay direction; date filter/statement export missing |
+| contact | partial | buyer profile (پروفایل خریدار, suppliers too): header company/phone/national+tax id/address, balance + invoiced/paid/open/returns/standalone totals, chronological invoice-grouped financial timeline (allocated + immediate payments, returns, standalone) with همه/فاکتورها/پرداخت‌ها filters and Jalali timestamps, click opens document, payment-screenshot thumbnails per invoice; timeline capped at 512 events, date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
 | sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
 | sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, per-item discount percent per line (تخفیف ٪ beside qty/price, net line total, merge preserves/changing product resets; tested) + optional whole-invoice discount percent after item discounts + tax recalc, draft/post, due date; availability warning, dirty confirm missing |
 | return-edit | partial | source by document number, core eligibility/original cost, per-item discount prefilled from and validated against the original line; source picker + eligible-lines UI missing |
 | quotation | partial | no settlement controls, validity field, per-item discount stored net, no stock/accounting effect (tested); convert-to-sale missing |
-| invoice-view | partial | correct ID header/lines with per-item discount percent/amount/net total, paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
+| invoice-view | partial | correct ID header/lines with per-item discount percent/amount/net total, paid/remaining, buyer-profile button, payment screenshots (add/thumbnails/zoom viewer/confirmed delete, PNG/JPEG/WebP magic-validated ≤10 MiB BLOB, migration v7), duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing; WebP preview placeholder (stb_image cannot decode WebP) |
 | products | partial | search/domain filter/export, detail vs Kardex distinct (Kardex scoped), edit, archive/reactivate; category filters missing |
 | product-edit | partial | create + update selected; category/unit management, image, opening-stock flow missing |
 | inventory | partial | DB balances/value, filters/sort/export; scoped actions limited |
@@ -59,7 +59,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | stock-ledger | partial | movement ledger scoped to selected product (clear-scope button) |
 | stock-adjust / stock-count / stock-transfer | partial | product/warehouse pickers, core posting; multi-line count sheet missing |
 | payments | partial | list + document actions; allocation editor/auto-allocate missing |
-| payment-edit | partial | contact/cash pickers, date; allocation to specific invoice missing in UI (core supports) |
+| payment-edit | partial | contact/cash/assignee pickers, date, related-invoice number, optional payment screenshot staged and attached to the allocated invoice after posting; allocation picker/auto-allocate missing |
 | cash | partial | balances list, cash.new master editor, transfer separate (toolbar + per-row); reconcile/archive missing |
 | cash-transfer | partial | from/to cash pickers, core transfer |
 | expenses | partial | list; details link generic |

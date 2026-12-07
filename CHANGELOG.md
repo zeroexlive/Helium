@@ -1,6 +1,31 @@
 # Changelog
 
 ## Unreleased
+- Buyer profiles + payment screenshots: the contact dossier is now a
+  buyer profile (پروفایل خریدار; suppliers get the same profile with
+  purchase invoices/payments) reachable from the contacts list and
+  invoice detail, with company/phone/national + tax id/address header
+  (contact details now persist, incl. new `contacts.tax_id`), balance,
+  invoiced / invoice-related paid / open / returns / standalone
+  totals, and a chronological financial timeline grouped by invoice
+  (allocated receipts/payments, immediate settlement, returns, then
+  standalone payments; همه/فاکتورها/پرداخت‌ها filters, Jalali
+  timestamps, click opens the document). Payment screenshots attach
+  to an invoice from the buyer timeline, invoice detail, or while
+  recording an allocated payment: migration v7 stores the image BLOB
+  in the workspace DB (document, optional allocated payment, derived
+  contact, filename, MIME, size, SHA-256, creator/assignee, UTC +
+  Jalali `YYYY/MM/DD HH:MM:SS`, optional caption), so backup/restore
+  and host networking stay consistent and nothing is sent to the
+  licensing server. PNG/JPEG/WebP only, validated by magic bytes,
+  max 10 MiB, Persian rejection errors; multiple per invoice;
+  thumbnails + full-size zoom/fit viewer + confirmed delete.
+  Owner/accountant add/delete, viewer and license read-only view only
+  (core + host RPC enforced); add/delete are audited. Network
+  protocol bumped to v4 (attachment upload/download RPCs, 12 MiB
+  request cap): older hosts/clients must upgrade together. WebP is
+  stored/downloaded but CUI/stb_image cannot preview it, so the GUI
+  shows an honest placeholder for WebP thumbnails/viewer.
 - User profiles with assigned invoice/payment timelines: migration v6
   adds `created_by_user_id`/`assigned_user_id` to documents and
   payments (creator stamped by core from the local session, or by the
