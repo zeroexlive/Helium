@@ -117,7 +117,7 @@ typedef struct {
     int64_t warehouse_id;
     const char *date;      /* canonical Gregorian YYYY-MM-DD */
     const char *due_date;  /* may be NULL */
-    hl_money discount;     /* document discount, minor units */
+    int discount_bps;      /* document discount percent, 1000 = 10% */
     int tax_bps;           /* e.g. 1000 = 10% */
     hl_money paid_amount;  /* immediate cash settlement, may be 0 */
     int64_t cash_account_id;
@@ -194,6 +194,14 @@ typedef struct {
     char **cells; /* rows*cols, row-major */
 } hl_table;
 int hl_route_table(hl_db *db, const char *route_id, hl_table *out);
+/* Reporting section: explicit Gregorian ISO range [from,to] inclusive;
+ * NULL/empty bound = open. Period reports (sales/profit/ledger/cash/
+ * returns) filter transactions in range; snapshot reports (contacts/
+ * stock/balance/trial) are as-of to_iso (from is validated but does
+ * not narrow the snapshot). Invalid dates or from>to are rejected. */
+int hl_report_is_snapshot(const char *route_id);
+int hl_report_table(hl_db *db, const char *route_id, const char *from_iso,
+                    const char *to_iso, hl_table *out);
 void hl_table_free(hl_table *t);
 int hl_export_route_csv(hl_db *db, const char *route_id, const char *path);
 
@@ -204,6 +212,13 @@ int hl_export_route_csv(hl_db *db, const char *route_id, const char *path);
 enum hl_page_size { HL_PAGE_A4 = 0, HL_PAGE_A5 = 1, HL_PAGE_THERMAL80 = 2 };
 int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
                           int page_size);
+/* Report PDF (A4, landscape when many columns): Helium logo/name +
+ * business name, title, Jalali range, all filtered rows. Title and
+ * column headers are supplied by the UI route definition. */
+int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
+                         const char *const *headers, int nheaders,
+                         const char *from_iso, const char *to_iso,
+                         const char *path);
 /* Most recent sale/purchase/return/quotation document id. */
 int hl_latest_invoice_id(hl_db *db, int64_t *out_id);
 
@@ -247,7 +262,8 @@ typedef struct {
     int64_t id; int kind; char number[64]; char status[32];
     char date[32]; char due_date[32]; char contact[160]; char warehouse[128];
     int64_t contact_id, warehouse_id, original_document_id;
-    hl_money total, discount, tax, paid, remaining; char note[256];
+    hl_money total, discount, tax, paid, remaining; int discount_bps;
+    char note[256];
 } hl_document_info;
 int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *out);
 /* Duplicate into a new draft (no payment/return links). */
@@ -383,11 +399,24 @@ int hl_restore_to_new(const char *src_path, const char *dest_path,
                       hl_workspace_info *out);
 
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
+/* Jalali date text (Persian/Arabic/Latin digits, / - . separators)
+ * -> canonical Gregorian ISO YYYY-MM-DD. HL_ERR_VALIDATION if invalid. */
+int hl_jalali_to_iso(const char *jalali, char *out, size_t cap);
 /* Formatting/parsing: Persian digits + thousands separator; parse accepts
  * Persian/Arabic/Latin digits and separators. */
 void hl_format_money(char *buf, size_t cap, hl_money value);
 void hl_format_qty(char *buf, size_t cap, hl_qty qty_milli);
 int hl_parse_money(const char *text, hl_money *out);
+/* Percent text -> basis points (1000 = 10%). Accepts decimal percent
+ * with Persian/Arabic/Latin digits and . or , decimal separator;
+ * rejects negative, >100, or malformed input. Extra fractional digits
+ * beyond 2 round half-up to the nearest basis point. */
+int hl_parse_percent_bps(const char *text, int *out_bps);
+/* Basis points -> Persian percent text, e.g. 1250 -> ۱۲٫۵٪. */
+void hl_format_percent_bps(char *buf, size_t cap, int bps);
+/* Discount amount for a subtotal at bps percent, half-up rounding,
+ * integer arithmetic only. bps must be 0..10000. */
+int hl_discount_amount(hl_money subtotal, int discount_bps, hl_money *out);
 void hl_normalize_fa(const char *in, char *out, size_t cap);
 
 #ifdef __cplusplus

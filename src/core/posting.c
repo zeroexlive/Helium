@@ -47,7 +47,7 @@ static const char *kind_prefix(int kind) {
 }
 int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
                     int64_t warehouse_id, const char *date, const char *due,
-                    hl_money total, hl_money discount, hl_money tax,
+                    hl_money total, hl_money discount, int discount_bps, hl_money tax,
                     int64_t original_id, const char *idem, const char *note,
                     int64_t *out_id, char *number_out, size_t number_cap) {
     if (idem && *idem) {
@@ -72,7 +72,7 @@ int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
     sqlite3_finalize(seq);
     char number[32];
     snprintf(number, sizeof number, "%s-%lld", kind_prefix(kind), (long long)num);
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO documents(kind,number,status,contact_id,warehouse_id,date,due_date,total,discount,tax,original_document_id,idempotency_key,note) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)");
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO documents(kind,number,status,contact_id,warehouse_id,date,due_date,total,discount,discount_bps,tax,original_document_id,idempotency_key,note) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
     if (!st) return HL_ERR;
     sqlite3_bind_int(st, 1, kind);
     sqlite3_bind_text(st, 2, number, -1, SQLITE_TRANSIENT);
@@ -83,10 +83,11 @@ int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
     if (due) sqlite3_bind_text(st, 7, due, -1, SQLITE_TRANSIENT); else sqlite3_bind_null(st, 7);
     sqlite3_bind_int64(st, 8, total);
     sqlite3_bind_int64(st, 9, discount);
-    sqlite3_bind_int64(st, 10, tax);
-    if (original_id) sqlite3_bind_int64(st, 11, original_id); else sqlite3_bind_null(st, 11);
-    if (idem && *idem) sqlite3_bind_text(st, 12, idem, -1, SQLITE_TRANSIENT); else sqlite3_bind_null(st, 12);
-    sqlite3_bind_text(st, 13, note ? note : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 10, discount_bps);
+    sqlite3_bind_int64(st, 11, tax);
+    if (original_id) sqlite3_bind_int64(st, 12, original_id); else sqlite3_bind_null(st, 12);
+    if (idem && *idem) sqlite3_bind_text(st, 13, idem, -1, SQLITE_TRANSIENT); else sqlite3_bind_null(st, 13);
+    sqlite3_bind_text(st, 14, note ? note : "", -1, SQLITE_TRANSIENT);
     int rc = hl_step_done(db, st);
     if (rc == HL_OK) {
         *out_id = sqlite3_last_insert_rowid(db->sq);
@@ -213,8 +214,9 @@ static int return_original(hl_db *db, const hl_invoice *inv, const hl_line *ln,
 static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64_t *out_id) {
     if (!inv || !inv->lines || inv->line_count <= 0 || !inv->date)
         return hl_fail(db, HL_ERR_VALIDATION, "invoice needs lines and date");
-    if (inv->discount < 0 || inv->paid_amount < 0 || inv->tax_bps < 0)
-        return hl_fail(db, HL_ERR_VALIDATION, "negative discount/payment/tax");
+    if (inv->discount_bps < 0 || inv->discount_bps > 10000 ||
+        inv->paid_amount < 0 || inv->tax_bps < 0)
+        return hl_fail(db, HL_ERR_VALIDATION, "discount percent/payment/tax out of range");
     int is_return = inv->kind == HL_DOC_RETURN_SALE || inv->kind == HL_DOC_RETURN_PURCHASE;
     if (is_return && !inv->original_document_id)
         return hl_fail(db, HL_ERR_VALIDATION, "return needs original document");
@@ -229,14 +231,13 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
             hl_add_money(subtotal, lt, &subtotal))
             return hl_fail(db, HL_ERR_OVERFLOW, "invoice total overflow");
     }
-    if (inv->discount > subtotal)
-        return hl_fail(db, HL_ERR_VALIDATION, "discount exceeds subtotal");
-    hl_money net = subtotal - inv->discount;
-#if defined(__SIZEOF_INT128__)
-    hl_money tax = (hl_money)((__int128)net * inv->tax_bps / 10000);
-#else
-    hl_money tax = net / 10000 * inv->tax_bps;
-#endif
+    /* Discount is a percent of subtotal (half-up); tax after discount. */
+    hl_money discount_amt = 0;
+    if (hl_discount_amount(subtotal, inv->discount_bps, &discount_amt) != HL_OK)
+        return hl_fail(db, HL_ERR_VALIDATION, "discount percent out of range");
+    hl_money net = subtotal - discount_amt;
+    hl_money tax = net / 10000 * inv->tax_bps +
+                   (net % 10000) * inv->tax_bps / 10000;
     hl_money total;
     if (hl_add_money(net, tax, &total)) return hl_fail(db, HL_ERR_OVERFLOW, "overflow");
     if (inv->paid_amount > total)
@@ -245,7 +246,7 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     int64_t doc_id = 0;
     rc = hl_new_document(db, inv->kind, draft ? "draft" : "posted", inv->contact_id,
                          inv->warehouse_id, inv->date, inv->due_date, total,
-                         inv->discount, tax, inv->original_document_id,
+                         discount_amt, inv->discount_bps, tax, inv->original_document_id,
                          inv->idempotency_key, inv->note, &doc_id, NULL, 0);
     if (rc == HL_OK_DUPLICATE) { *out_id = doc_id; return HL_OK_DUPLICATE; }
     if (rc) return rc;
@@ -264,6 +265,21 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     hl_money line_costs[64];
     int64_t orig_lines[64];
     if (inv->line_count > 64) return hl_fail(db, HL_ERR_VALIDATION, "too many lines");
+    /* Per-line discount shares (floor of line percent; residual to
+     * last line) sum exactly to discount_amt, integer-only. */
+    hl_money discount_shares[64];
+    {
+        hl_money allocated = 0;
+        for (int i = 0; i < inv->line_count; i++) {
+            hl_money lt; hl_mul_qty_price(inv->lines[i].qty_milli,
+                                          inv->lines[i].unit_price, &lt);
+            discount_shares[i] = lt / 10000 * inv->discount_bps +
+                (lt % 10000) * inv->discount_bps / 10000;
+            allocated += discount_shares[i];
+        }
+        if (inv->line_count > 0)
+            discount_shares[inv->line_count - 1] += discount_amt - allocated;
+    }
     for (int i = 0; i < inv->line_count; i++) {
         const hl_line *ln = &inv->lines[i];
         hl_money lt; hl_mul_qty_price(ln->qty_milli, ln->unit_price, &lt);
@@ -274,9 +290,8 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
                 if (rc) return rc;
                 rc = hl_stock_move(db, doc_id, ln->product_id, inv->warehouse_id, -ln->qty_milli, -line_costs[i], inv->date, "sale");
             } else if (inv->kind == HL_DOC_PURCHASE) {
-                /* Inventory value = net of document discount, allocated by line share. */
-                hl_money share = subtotal ? (hl_money)((__int128)inv->discount * lt / subtotal) : 0;
-                line_costs[i] = lt - share;
+                /* Inventory value = net of document discount share. */
+                line_costs[i] = lt - discount_shares[i];
                 rc = hl_stock_in(db, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i]);
                 if (!rc) rc = hl_stock_move(db, doc_id, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i], inv->date, "purchase");
             } else if (inv->kind == HL_DOC_RETURN_SALE) {
@@ -389,7 +404,7 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_
         if (allocated + amount > total) rc = hl_fail(db, HL_ERR_OVER_ALLOCATION, "allocation exceeds open amount");
     }
     if (!rc) rc = hl_new_document(db, HL_DOC_PAYMENT, "posted", contact_id, 0, date, NULL,
-                                  amount, 0, 0, 0, idem, is_receipt ? "دریافت" : "پرداخت",
+                                  amount, 0, 0, 0, 0, idem, is_receipt ? "دریافت" : "پرداخت",
                                   &doc_id, NULL, 0);
     if (rc == HL_OK_DUPLICATE) { hl_commit(db); *out_id = doc_id; return HL_OK_DUPLICATE; }
     int64_t jid = 0, pay_id = 0;
@@ -438,7 +453,7 @@ int hl_post_expense(hl_db *db, int is_income, const char *category, int64_t cash
     int rc = hl_check_open_period(db, date);
     int64_t doc_id = 0, jid = 0;
     if (!rc) rc = hl_new_document(db, HL_DOC_EXPENSE, "posted", contact_id, 0, date, NULL,
-                                  amount, 0, 0, 0, NULL, category, &doc_id, NULL, 0);
+                                  amount, 0, 0, 0, 0, NULL, category, &doc_id, NULL, 0);
     if (!rc) rc = hl_journal_begin(db, doc_id, date, category, &jid);
     if (!rc && is_income) {
         rc = hl_journal_line(db, jid, "1100", amount, 0, 0, cash_id);
@@ -459,7 +474,7 @@ int hl_cash_transfer(hl_db *db, int64_t from_cash, int64_t to_cash, hl_money amo
     if (hl_begin(db)) return HL_ERR;
     int rc = hl_check_open_period(db, date);
     int64_t doc_id = 0, jid = 0;
-    if (!rc) rc = hl_new_document(db, HL_DOC_TRANSFER_CASH, "posted", 0, 0, date, NULL, amount, 0, 0, 0, NULL, "انتقال وجه", &doc_id, NULL, 0);
+    if (!rc) rc = hl_new_document(db, HL_DOC_TRANSFER_CASH, "posted", 0, 0, date, NULL, amount, 0, 0, 0, 0, NULL, "انتقال وجه", &doc_id, NULL, 0);
     if (!rc) rc = hl_journal_begin(db, doc_id, date, "انتقال وجه", &jid);
     if (!rc) rc = hl_journal_line(db, jid, "1100", amount, 0, 0, to_cash);
     if (!rc) rc = hl_journal_line(db, jid, "1100", 0, amount, 0, from_cash);
@@ -482,7 +497,7 @@ static int stock_adjust_inner(hl_db *db, int64_t product_id, int64_t wh, hl_qty 
     } else if (!rc) {
         rc = hl_stock_out(db, product_id, wh, -delta, &value);
     }
-    if (!rc) rc = hl_new_document(db, HL_DOC_STOCK, "posted", 0, wh, date, NULL, value, 0, 0, 0, NULL, reason, &doc_id, NULL, 0);
+    if (!rc) rc = hl_new_document(db, HL_DOC_STOCK, "posted", 0, wh, date, NULL, value, 0, 0, 0, 0, NULL, reason, &doc_id, NULL, 0);
     if (!rc) rc = hl_stock_move(db, doc_id, product_id, wh, delta, delta > 0 ? value : -value, date, reason ? reason : "adjust");
     if (!rc) rc = hl_journal_begin(db, doc_id, date, reason, &jid);
     if (!rc && delta > 0) {
@@ -519,7 +534,7 @@ int hl_stock_transfer(hl_db *db, int64_t product_id, int64_t from_wh, int64_t to
     hl_money value = 0; int64_t doc_id = 0;
     if (!rc) rc = hl_stock_out(db, product_id, from_wh, qty, &value);
     if (!rc) rc = hl_stock_in(db, product_id, to_wh, qty, value);
-    if (!rc) rc = hl_new_document(db, HL_DOC_STOCK, "posted", 0, from_wh, date, NULL, value, 0, 0, 0, NULL, "انتقال انبار", &doc_id, NULL, 0);
+    if (!rc) rc = hl_new_document(db, HL_DOC_STOCK, "posted", 0, from_wh, date, NULL, value, 0, 0, 0, 0, NULL, "انتقال انبار", &doc_id, NULL, 0);
     if (!rc) rc = hl_stock_move(db, doc_id, product_id, from_wh, -qty, -value, date, "transfer_out");
     if (!rc) rc = hl_stock_move(db, doc_id, product_id, to_wh, qty, value, date, "transfer_in");
     if (!rc) rc = hl_audit(db, "انتقال انبار", doc_id, "");
@@ -534,7 +549,7 @@ int hl_create_cheque(hl_db *db, int is_received, int64_t contact_id, const char 
     if (hl_begin(db)) return HL_ERR;
     int rc = hl_check_open_period(db, due_date);
     int64_t doc_id = 0, jid = 0;
-    if (!rc) rc = hl_new_document(db, HL_DOC_CHEQUE, "posted", contact_id, 0, due_date, due_date, amount, 0, 0, 0, NULL, number, &doc_id, NULL, 0);
+    if (!rc) rc = hl_new_document(db, HL_DOC_CHEQUE, "posted", contact_id, 0, due_date, due_date, amount, 0, 0, 0, 0, NULL, number, &doc_id, NULL, 0);
     if (!rc) rc = hl_journal_begin(db, doc_id, due_date, "ثبت چک", &jid);
     if (!rc && is_received) {
         rc = hl_journal_line(db, jid, "1200", amount, 0, contact_id, 0);
@@ -605,7 +620,7 @@ int hl_manual_journal(hl_db *db, const char *debit_code, const char *credit_code
     if (hl_begin(db)) return HL_ERR;
     int rc = hl_check_open_period(db, date);
     int64_t doc_id = 0, jid = 0;
-    if (!rc) rc = hl_new_document(db, HL_DOC_MANUAL, "posted", 0, 0, date, NULL, amount, 0, 0, 0, NULL, note, &doc_id, NULL, 0);
+    if (!rc) rc = hl_new_document(db, HL_DOC_MANUAL, "posted", 0, 0, date, NULL, amount, 0, 0, 0, 0, NULL, note, &doc_id, NULL, 0);
     if (!rc) rc = hl_journal_begin(db, doc_id, date, note, &jid);
     if (!rc) rc = hl_journal_line(db, jid, debit_code, amount, 0, 0, 0);
     if (!rc) rc = hl_journal_line(db, jid, credit_code, 0, amount, 0, 0);
@@ -623,7 +638,7 @@ int hl_opening_balance(hl_db *db, int64_t contact_id, hl_money debit_minus_credi
     int64_t doc_id = 0, jid = 0;
     hl_money amount = debit_minus_credit > 0 ? debit_minus_credit : -debit_minus_credit;
     if (!rc) rc = hl_new_document(db, HL_DOC_OPENING, "posted", contact_id, 0, date, NULL,
-                                  amount, 0, 0, 0, NULL, "مانده افتتاحیه", &doc_id, NULL, 0);
+                                  amount, 0, 0, 0, 0, NULL, "مانده افتتاحیه", &doc_id, NULL, 0);
     if (!rc) rc = hl_journal_begin(db, doc_id, date, "مانده افتتاحیه", &jid);
     if (!rc && debit_minus_credit > 0) {
         rc = hl_journal_line(db, jid, "1300", amount, 0, contact_id, 0);

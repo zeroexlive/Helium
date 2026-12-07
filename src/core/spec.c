@@ -191,7 +191,7 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         "SELECT d.id,d.kind,d.number,d.status,d.date,COALESCE(d.due_date,''),"
         "COALESCE(c.name,'—'),COALESCE(w.name,'—'),COALESCE(d.contact_id,0),"
         "COALESCE(d.warehouse_id,0),COALESCE(d.original_document_id,0),"
-        "d.total,d.discount,d.tax,"
+        "d.total,d.discount,d.discount_bps,d.tax,"
         "COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0),"
         "d.note FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE d.id=?1");
@@ -212,9 +212,10 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         o->original_document_id = sqlite3_column_int64(st, 10);
         o->total = sqlite3_column_int64(st, 11);
         o->discount = sqlite3_column_int64(st, 12);
-        o->tax = sqlite3_column_int64(st, 13);
-        o->paid = sqlite3_column_int64(st, 14);
-        copy_text(o->note, sizeof o->note, st, 15);
+        o->discount_bps = sqlite3_column_int(st, 13);
+        o->tax = sqlite3_column_int64(st, 14);
+        o->paid = sqlite3_column_int64(st, 15);
+        copy_text(o->note, sizeof o->note, st, 16);
         o->remaining = o->total - o->paid;
         rc = HL_OK;
     }
@@ -249,7 +250,7 @@ int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id)
     hl_invoice inv = {.kind = kind, .contact_id = info.contact_id,
         .warehouse_id = info.warehouse_id, .date = info.date,
         .due_date = info.due_date[0] ? info.due_date : NULL,
-        .discount = info.discount, .note = info.note,
+        .discount_bps = info.discount_bps, .note = info.note,
         .lines = lines, .line_count = n};
     rc = hl_create_draft(db, &inv, out_draft_id);
     if (rc == HL_OK) hl_audit(db, "تکثیر سند", *out_draft_id, info.number);

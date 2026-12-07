@@ -154,6 +154,58 @@ void hl_fmt_date_fa(char *buf, size_t cap, const char *iso) {
     (void)a; (void)b; (void)c;
 }
 
+
+/* Jalali -> Gregorian ISO. Inverse of greg_to_jalali above using the
+ * same arithmetic calendar (jal_cal gives Farvardin 1 = March `march`
+ * of gy and leap==0 for leap years). */
+static void d2g(long jdn, int *gy, int *gm, int *gd) {
+    long j = 4 * jdn + 139361631L;
+    j = j + (4 * jdn + 183187720L) / 146097 * 3 / 4 * 4 - 3908;
+    long i = (j % 1461) / 4 * 5 + 308;
+    *gd = (int)((i % 153) / 5) + 1;
+    *gm = (int)((i / 153) % 12) + 1;
+    *gy = (int)(j / 1461) - 100100 + jdiv(8 - *gm, 6);
+}
+int hl_jalali_to_iso(const char *jalali, char *out, size_t cap) {
+    if (!jalali || !out || cap < 11) return HL_ERR_VALIDATION;
+    /* Normalize Persian/Arabic digits to Latin, keep separators. */
+    char norm[64]; size_t o = 0;
+    for (const unsigned char *p = (const unsigned char *)jalali; *p;) {
+        unsigned cp; int len;
+        if (*p < 0x80) { cp = *p; len = 1; }
+        else if ((*p & 0xE0) == 0xC0) { cp = *p & 0x1F; len = 2; }
+        else if ((*p & 0xF0) == 0xE0) { cp = *p & 0x0F; len = 3; }
+        else { cp = *p & 0x07; len = 4; }
+        for (int i = 1; i < len && p[i]; i++) cp = (cp << 6) | (p[i] & 0x3F);
+        p += len;
+        char c;
+        if (cp >= '0' && cp <= '9') c = (char)cp;
+        else if (cp >= 0x06F0 && cp <= 0x06F9) c = (char)('0' + cp - 0x06F0);
+        else if (cp >= 0x0660 && cp <= 0x0669) c = (char)('0' + cp - 0x0660);
+        else if (cp == '/' || cp == '-' || cp == '.') c = '/';
+        else if (cp == ' ' || cp == 0x00A0) continue;
+        else return HL_ERR_VALIDATION;
+        if (o + 1 >= sizeof norm) return HL_ERR_VALIDATION;
+        norm[o++] = c;
+    }
+    norm[o] = 0;
+    int jy, jm, jd; char tail;
+    if (sscanf(norm, "%d/%d/%d%c", &jy, &jm, &jd, &tail) != 3)
+        return HL_ERR_VALIDATION;
+    if (jy < 1000 || jy > 2000 || jm < 1 || jm > 12 || jd < 1)
+        return HL_ERR_VALIDATION;
+    int leap, gy, march;
+    jal_cal(jy, &leap, &gy, &march);
+    int month_days = jm <= 6 ? 31 : jm <= 11 ? 30 : (leap == 0 ? 30 : 29);
+    if (jd > month_days) return HL_ERR_VALIDATION;
+    long jdn = g2d(gy, 3, march) + (long)(jm - 1) * 31 -
+               (jm / 7) * (jm - 7) + jd - 1;
+    int y, m, d;
+    d2g(jdn, &y, &m, &d);
+    snprintf(out, cap, "%04d-%02d-%02d", y, m, d);
+    return HL_OK;
+}
+
 typedef struct { const char *route; const char *sql; const char *fmt; } RouteQuery;
 static const char *DOC_COLS =
     "SELECT d.number,d.date,COALESCE(c.name,'—'),d.total,"
@@ -212,38 +264,45 @@ static const RouteQuery QUERIES[] = {
      "(SELECT COALESCE(SUM(debit),0) FROM journal_lines WHERE journal_id=j.id),"
      "(SELECT COALESCE(SUM(credit),0) FROM journal_lines WHERE journal_id=j.id),'قطعی' "
      "FROM journal_entries j LEFT JOIN documents d ON d.id=j.document_id ORDER BY j.id DESC", "sjsmms"},
+    /* Report queries bind ?1=from_iso ?2=to_iso ('' = open bound).
+     * Period reports filter in [from,to]; snapshot reports are
+     * as-of to_iso. See hl_report_table. */
     {"report-contacts",
-     "SELECT c.name,MAX(bal,0),MAX(-bal,0),COALESCE((SELECT MIN(due_date) FROM documents WHERE contact_id=c.id AND status='posted' AND due_date IS NOT NULL),'—') FROM "
-     "(SELECT contacts.*,COALESCE((SELECT SUM(debit-credit) FROM journal_lines WHERE contact_id=contacts.id),0) AS bal FROM contacts) c WHERE bal<>0", "smmj"},
+     "SELECT c.name,MAX(bal,0),MAX(-bal,0),COALESCE((SELECT MIN(due_date) FROM documents WHERE contact_id=c.id AND status='posted' AND due_date IS NOT NULL AND (?2='' OR date<=?2)),'—') FROM "
+     "(SELECT contacts.*,COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id WHERE l.contact_id=contacts.id AND (?2='' OR j.date<=?2)),0) AS bal FROM contacts) c WHERE bal<>0", "smmj"},
     {"report-sales",
-     "SELECT 'دوره جاری',"
-     "COALESCE((SELECT SUM(credit-debit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110')),0),"
-     "COALESCE((SELECT SUM(total) FROM documents WHERE kind=2 AND status='posted'),0),"
-     "COALESCE((SELECT SUM(credit-debit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110')),0)-"
-     "COALESCE((SELECT SUM(debit-credit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code='5100'),0)", "smmm"},
+     "SELECT 'دوره انتخاب‌شده',"
+     "COALESCE((SELECT SUM(l.credit-l.debit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110') AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0),"
+     "COALESCE((SELECT SUM(total) FROM documents WHERE kind=2 AND status='posted' AND (?1='' OR date>=?1) AND (?2='' OR date<=?2)),0),"
+     "COALESCE((SELECT SUM(l.credit-l.debit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110') AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0)-"
+     "COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code='5100' AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0)", "smmm"},
     {"report-stock",
-     "SELECT p.name,COALESCE(SUM(b.qty_milli),0),CASE WHEN COALESCE(SUM(b.qty_milli),0)>0 THEN SUM(b.value)*1000/SUM(b.qty_milli) ELSE 0 END,COALESCE(SUM(b.value),0) "
-     "FROM products p LEFT JOIN stock_balances b ON b.product_id=p.id WHERE p.is_service=0 GROUP BY p.id", "sqmm"},
+     "SELECT p.name,COALESCE(SUM(m.qty_delta_milli),0),CASE WHEN COALESCE(SUM(m.qty_delta_milli),0)>0 THEN SUM(m.value_delta)*1000/SUM(m.qty_delta_milli) ELSE 0 END,COALESCE(SUM(m.value_delta),0) "
+     "FROM products p LEFT JOIN stock_movements m ON m.product_id=p.id AND (?2='' OR m.date<=?2) WHERE p.is_service=0 GROUP BY p.id", "sqmm"},
     {"report-profit",
-     "SELECT 'فروش خالص',COALESCE((SELECT SUM(credit-debit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110')),0) "
-     "UNION ALL SELECT 'بهای تمام‌شده',COALESCE((SELECT SUM(debit-credit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code='5100'),0) "
-     "UNION ALL SELECT 'هزینه عملیاتی',COALESCE((SELECT SUM(debit-credit) FROM journal_lines l JOIN accounts a ON a.id=l.account_id WHERE a.code='5200'),0)", "sm"},
+     "SELECT 'فروش خالص',COALESCE((SELECT SUM(l.credit-l.debit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code IN ('4100','4110') AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0) "
+     "UNION ALL SELECT 'بهای تمام‌شده',COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code='5100' AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0) "
+     "UNION ALL SELECT 'هزینه عملیاتی',COALESCE((SELECT SUM(l.debit-l.credit) FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id JOIN accounts a ON a.id=l.account_id WHERE a.code='5200' AND (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2)),0)", "sm"},
     {"report-balance",
-     "SELECT grp,ABS(COALESCE(SUM(l.debit-l.credit),0)) FROM accounts a LEFT JOIN journal_lines l ON l.account_id=a.id GROUP BY grp", "sm"},
+     "SELECT grp,ABS(COALESCE(SUM(l.debit-l.credit),0)) FROM accounts a LEFT JOIN "
+     "(SELECT l.account_id,l.debit,l.credit FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id WHERE (?2='' OR j.date<=?2)) l "
+     "ON l.account_id=a.id GROUP BY grp", "sm"},
     {"report-trial",
      "SELECT a.name,MAX(COALESCE(SUM(l.debit-l.credit),0),0),MAX(-COALESCE(SUM(l.debit-l.credit),0),0) "
-     "FROM accounts a LEFT JOIN journal_lines l ON l.account_id=a.id GROUP BY a.id HAVING SUM(l.debit-l.credit)<>0", "smm"},
+     "FROM accounts a LEFT JOIN "
+     "(SELECT l.account_id,l.debit,l.credit FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id WHERE (?2='' OR j.date<=?2)) l "
+     "ON l.account_id=a.id GROUP BY a.id HAVING SUM(l.debit-l.credit)<>0", "smm"},
     {"report-ledger",
      "SELECT j.date,a.name,l.debit,l.credit FROM journal_lines l JOIN journal_entries j ON j.id=l.journal_id "
-     "JOIN accounts a ON a.id=l.account_id ORDER BY j.id DESC,l.id LIMIT 200", "jsmm"},
+     "JOIN accounts a ON a.id=l.account_id WHERE (?1='' OR j.date>=?1) AND (?2='' OR j.date<=?2) ORDER BY j.id DESC,l.id", "jsmm"},
     {"report-cash",
      "SELECT CASE WHEN is_receipt THEN 'دریافت مشتری' ELSE 'پرداخت تأمین‌کننده' END,"
      "CASE WHEN is_receipt THEN SUM(amount) ELSE 0 END,CASE WHEN is_receipt THEN 0 ELSE SUM(amount) END "
-     "FROM payments GROUP BY is_receipt", "smm"},
+     "FROM payments WHERE (?1='' OR date>=?1) AND (?2='' OR date<=?2) GROUP BY is_receipt", "smm"},
     {"report-returns",
      "SELECT p.name,l.qty_milli,COALESCE(d.note,'—'),l.line_total FROM document_lines l "
      "JOIN documents d ON d.id=l.document_id JOIN products p ON p.id=l.product_id "
-     "WHERE d.kind IN (3,4) AND d.status='posted'", "sqsm"},
+     "WHERE d.kind IN (3,4) AND d.status='posted' AND (?1='' OR d.date>=?1) AND (?2='' OR d.date<=?2)", "sqsm"},
     {"backup",
      "SELECT (SELECT value FROM settings WHERE key='last_backup_path'),"
      "(SELECT value FROM settings WHERE key='last_backup_date'),'','سالم' "
@@ -262,30 +321,51 @@ static char *xstrdup(const char *s) {
     if (p) memcpy(p, s, n);
     return p;
 }
-int hl_route_table(hl_db *db, const char *route_id, hl_table *out) {
-    memset(out, 0, sizeof *out);
-    const RouteQuery *q = NULL;
+static const RouteQuery *find_query(const char *route_id) {
     for (size_t i = 0; i < sizeof QUERIES / sizeof QUERIES[0]; i++)
-        if (strcmp(QUERIES[i].route, route_id) == 0) q = &QUERIES[i];
-    if (!q) return hl_fail(db, HL_ERR_NOT_FOUND, "no table for route");
-    char sqlbuf[1024];
-    const char *sql = q->sql;
-    if (!sql) {
-        const char *where = strcmp(route_id, "sales") == 0 ? "WHERE d.kind IN (1,5) " :
-                            strcmp(route_id, "purchases") == 0 ? "WHERE d.kind=2 " :
-                            "WHERE d.kind IN (3,4) ";
-        snprintf(sqlbuf, sizeof sqlbuf, "%s%sORDER BY d.id DESC", DOC_COLS, where);
-        sql = sqlbuf;
-    }
+        if (strcmp(QUERIES[i].route, route_id) == 0) return &QUERIES[i];
+    return NULL;
+}
+static int is_report_route(const char *route_id) {
+    return route_id && strncmp(route_id, "report-", 7) == 0 &&
+           find_query(route_id) != NULL;
+}
+int hl_report_is_snapshot(const char *route_id) {
+    if (!route_id) return 0;
+    return !strcmp(route_id, "report-contacts") ||
+           !strcmp(route_id, "report-stock") ||
+           !strcmp(route_id, "report-balance") ||
+           !strcmp(route_id, "report-trial");
+}
+static int valid_iso_date(const char *s) {
+    if (!s || strlen(s) != 10 || s[4] != '-' || s[7] != '-') return 0;
+    for (int i = 0; i < 10; i++)
+        if (i != 4 && i != 7 && (s[i] < '0' || s[i] > '9')) return 0;
+    int y = atoi(s), m = atoi(s + 5), d = atoi(s + 8);
+    if (y < 1900 || y > 2200 || m < 1 || m > 12 || d < 1) return 0;
+    static const int mdays[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    int maxd = mdays[m - 1] +
+        (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0) ? 1 : 0);
+    return d <= maxd;
+}
+static int run_query_table(hl_db *db, const RouteQuery *q, const char *sql,
+                           const char *from_iso, const char *to_iso,
+                           hl_table *out) {
+    memset(out, 0, sizeof *out);
     sqlite3_stmt *st = hl_prep(db, sql);
     if (!st) return HL_ERR;
+    if (from_iso) sqlite3_bind_text(st, 1, from_iso, -1, SQLITE_TRANSIENT);
+    if (to_iso) sqlite3_bind_text(st, 2, to_iso, -1, SQLITE_TRANSIENT);
     int cols = sqlite3_column_count(st);
     int cap = 16, rows = 0;
     char **cells = malloc(sizeof(char *) * (size_t)cap * (size_t)cols);
+    if (!cells) { sqlite3_finalize(st); return HL_ERR; }
     while (sqlite3_step(st) == SQLITE_ROW) {
         if (rows == cap) {
             cap *= 2;
-            cells = realloc(cells, sizeof(char *) * (size_t)cap * (size_t)cols);
+            char **grown = realloc(cells, sizeof(char *) * (size_t)cap * (size_t)cols);
+            if (!grown) { sqlite3_finalize(st); return HL_ERR; }
+            cells = grown;
         }
         for (int c = 0; c < cols; c++) {
             char buf[256];
@@ -302,6 +382,38 @@ int hl_route_table(hl_db *db, const char *route_id, hl_table *out) {
     sqlite3_finalize(st);
     out->cols = cols; out->rows = rows; out->cells = cells;
     return HL_OK;
+}
+int hl_report_table(hl_db *db, const char *route_id, const char *from_iso,
+                    const char *to_iso, hl_table *out) {
+    memset(out, 0, sizeof *out);
+    if (!is_report_route(route_id))
+        return hl_fail(db, HL_ERR_NOT_FOUND, "not a report route");
+    const char *from = from_iso ? from_iso : "";
+    const char *to = to_iso ? to_iso : "";
+    if ((from[0] && !valid_iso_date(from)) || (to[0] && !valid_iso_date(to)))
+        return hl_fail(db, HL_ERR_VALIDATION, "invalid report date");
+    if (from[0] && to[0] && strcmp(from, to) > 0)
+        return hl_fail(db, HL_ERR_VALIDATION,
+                       "report range start is after end");
+    const RouteQuery *q = find_query(route_id);
+    return run_query_table(db, q, q->sql, from, to, out);
+}
+int hl_route_table(hl_db *db, const char *route_id, hl_table *out) {
+    memset(out, 0, sizeof *out);
+    if (is_report_route(route_id))
+        return hl_report_table(db, route_id, "", "", out);
+    const RouteQuery *q = find_query(route_id);
+    if (!q) return hl_fail(db, HL_ERR_NOT_FOUND, "no table for route");
+    char sqlbuf[1024];
+    const char *sql = q->sql;
+    if (!sql) {
+        const char *where = strcmp(route_id, "sales") == 0 ? "WHERE d.kind IN (1,5) " :
+                            strcmp(route_id, "purchases") == 0 ? "WHERE d.kind=2 " :
+                            "WHERE d.kind IN (3,4) ";
+        snprintf(sqlbuf, sizeof sqlbuf, "%s%sORDER BY d.id DESC", DOC_COLS, where);
+        sql = sqlbuf;
+    }
+    return run_query_table(db, q, sql, NULL, NULL, out);
 }
 void hl_table_free(hl_table *t) {
     if (!t || !t->cells) return;

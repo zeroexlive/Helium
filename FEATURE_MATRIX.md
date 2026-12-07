@@ -48,7 +48,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | contact | partial | scoped tabs (ledger/invoices/payments/returns/info), typed row details, receive/pay direction; date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
 | sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
-| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, discount/tax recalc, draft/post, due date; availability warning, dirty confirm missing |
+| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, discount percent (basis points, half-up amount, live computed amount; tested) + tax recalc, draft/post, due date; availability warning, dirty confirm missing |
 | return-edit | partial | source by document number, core eligibility/original cost; source picker + eligible-lines UI missing |
 | quotation | partial | no settlement controls, validity field, no stock/accounting effect (tested); convert-to-sale missing |
 | invoice-view | partial | correct ID header/lines/paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
@@ -69,8 +69,8 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | accounts | partial | chart list + create editor; edit/archive/ledger drill partial |
 | journal | partial | list; details opens read-only journal-detail lines; reversal UI missing |
 | journal-edit | partial | two-line balanced manual journal; multi-line editor missing |
-| reports | partial | hub links to 9 reports |
-| report-contacts/sales/stock/profit/balance/trial/ledger/cash/returns | partial | DB-derived, CSV export; date/as-of controls, drill-down, print missing |
+| reports | partial | hub links to 9 reports + Jalali date-range controls applied to the opened report |
+| report-contacts/sales/stock/profit/balance/trial/ledger/cash/returns | partial | DB-derived; Jalali time-range filter (period reports in [from,to], snapshot reports as-of end date; tested), filtered CSV + branded A4 report PDF (all filtered rows, repeated header, page numbers); drill-down missing |
 | settings | partial | business/currency/language save, link to appearance; numbering/defaults missing |
 | fiscal | partial | rename/close period; create/edit periods, opening wizard, reopen missing |
 | backup | partial | real SQLite backup + last-backup row from settings; schedule/retention/verify/restore UI missing (core restore exists) |

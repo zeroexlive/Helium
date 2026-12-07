@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sqlite3.h>
 
 static hl_db *fresh(void) {
     char err[256] = "";
@@ -508,6 +509,259 @@ static int spec_services(void) {
     return 0;
 }
 
+/* Discount percent (not amount) + reporting range/PDF. */
+static hl_money cell_money(hl_table *t, int r, int c) {
+    hl_money v = -1;
+    hl_parse_money(t->cells[r * t->cols + c], &v);
+    return v;
+}
+static int discount_percent_and_reports(void) {
+    hl_db *db = fresh();
+    int bps; hl_money amt; char buf[128], iso[16];
+    CHECK(hl_parse_percent_bps("10", &bps) == HL_OK && bps == 1000);
+    CHECK(hl_parse_percent_bps("۱۲٫۵", &bps) == HL_OK && bps == 1250);
+    CHECK(hl_parse_percent_bps("12,5", &bps) == HL_OK && bps == 1250);
+    CHECK(hl_parse_percent_bps("١٢.٥٪", &bps) == HL_OK && bps == 1250);
+    CHECK(hl_parse_percent_bps("100", &bps) == HL_OK && bps == 10000);
+    CHECK(hl_parse_percent_bps("100.1", &bps) == HL_ERR_VALIDATION);
+    CHECK(hl_parse_percent_bps("101", &bps) == HL_ERR_VALIDATION);
+    CHECK(hl_parse_percent_bps("-5", &bps) == HL_ERR_VALIDATION);
+    CHECK(hl_parse_percent_bps("abc", &bps) == HL_ERR_VALIDATION);
+    CHECK(hl_parse_percent_bps("", &bps) == HL_ERR_VALIDATION);
+    CHECK(hl_parse_percent_bps("12.5.5", &bps) == HL_ERR_VALIDATION);
+    hl_format_percent_bps(buf, sizeof buf, 1000);
+    CHECK(strcmp(buf, "۱۰٪") == 0);
+    hl_format_percent_bps(buf, sizeof buf, 1250);
+    CHECK(strcmp(buf, "۱۲٫۵٪") == 0);
+    CHECK(hl_discount_amount(600000, 1000, &amt) == HL_OK && amt == 60000);
+    CHECK(hl_discount_amount(999, 1250, &amt) == HL_OK && amt == 125);
+    CHECK(hl_discount_amount(155, 1000, &amt) == HL_OK && amt == 16);
+    CHECK(hl_discount_amount(12345, 10000, &amt) == HL_OK && amt == 12345);
+    CHECK(hl_discount_amount(100, 10001, &amt) == HL_ERR_VALIDATION);
+    /* Jalali -> Gregorian conversion + validation. */
+    CHECK(hl_jalali_to_iso("1404/01/01", iso, sizeof iso) == HL_OK &&
+          strcmp(iso, "2025-03-21") == 0);
+    CHECK(hl_jalali_to_iso("۱۴۰۳/۱۲/۳۰", iso, sizeof iso) == HL_OK &&
+          strcmp(iso, "2025-03-20") == 0);
+    CHECK(hl_jalali_to_iso("1404/12/30", iso, sizeof iso) == HL_ERR_VALIDATION);
+    CHECK(hl_jalali_to_iso("1404/13/01", iso, sizeof iso) == HL_ERR_VALIDATION);
+    CHECK(hl_jalali_to_iso("1404/02/31", iso, sizeof iso) == HL_OK);
+    hl_fmt_date_fa(buf, sizeof buf, "2025-03-21");
+    CHECK(strcmp(buf, "۱۴۰۴/۰۱/۰۱") == 0);
+
+    int64_t contact, supplier, product, wh, cash, doc;
+    CHECK(hl_create_contact(db, "4001", "مشتری گزارش", "customer", "", 0, &contact) == HL_OK);
+    CHECK(hl_create_contact(db, "4002", "تأمین‌کننده گزارش", "supplier", "", 0, &supplier) == HL_OK);
+    CHECK(hl_create_product(db, "R-1", "کالای گزارش", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
+    CHECK(hl_create_warehouse(db, "RW", "انبار گزارش", &wh) == HL_OK);
+    CHECK(hl_create_cash_account(db, "بانک گزارش", "bank", &cash) == HL_OK);
+    CHECK(hl_set_setting(db, "business_name", "کسب‌وکار گزارش") == HL_OK);
+    CHECK(hl_opening_stock(db, product, wh, 100000, 60000, "2025-01-01", &doc) == HL_OK);
+    /* Feb sale: subtotal 500,000, 10% discount -> 450,000. */
+    hl_line sl = {product, 5000, 100000};
+    hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2025-02-01", .discount_bps = 1000,
+        .lines = &sl, .line_count = 1};
+    int64_t sale_id;
+    CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
+    hl_document_info info;
+    CHECK(hl_document_info_get(db, sale_id, &info) == HL_OK);
+    CHECK(info.discount_bps == 1000 && info.discount == 50000 &&
+          info.total == 450000);
+    /* Duplicate preserves percent. */
+    int64_t draft_id;
+    CHECK(hl_duplicate_document(db, sale_id, &draft_id) == HL_OK);
+    CHECK(hl_document_info_get(db, draft_id, &info) == HL_OK);
+    CHECK(info.discount_bps == 1000 && info.discount == 50000 &&
+          info.total == 450000);
+    CHECK(hl_delete_draft(db, draft_id) == HL_OK);
+    /* >100% rejected; 100% sale totals zero (draft to avoid stock). */
+    hl_invoice bad = sale; bad.discount_bps = 10001; bad.date = "2025-02-02";
+    CHECK(hl_post_invoice(db, &bad, &doc) == HL_ERR_VALIDATION);
+    hl_invoice full = sale; full.discount_bps = 10000;
+    CHECK(hl_create_draft(db, &full, &draft_id) == HL_OK);
+    CHECK(hl_document_info_get(db, draft_id, &info) == HL_OK &&
+          info.discount == 500000 && info.total == 0);
+    CHECK(hl_delete_draft(db, draft_id) == HL_OK);
+    /* Feb purchase: 600,000 at 12.5% -> discount 75,000, net 525,000. */
+    hl_line pl = {product, 10000, 60000};
+    hl_invoice pur = {.kind = HL_DOC_PURCHASE, .contact_id = supplier,
+        .warehouse_id = wh, .date = "2025-02-10", .discount_bps = 1250,
+        .lines = &pl, .line_count = 1};
+    CHECK(hl_post_invoice(db, &pur, &doc) == HL_OK);
+    CHECK(hl_document_info_get(db, doc, &info) == HL_OK &&
+          info.discount_bps == 1250 && info.discount == 75000 &&
+          info.total == 525000);
+    /* Payments before/inside/after February. */
+    CHECK(hl_post_payment(db, 1, contact, cash, 7000, "2025-01-15", 0, NULL, &doc) == HL_OK);
+    CHECK(hl_post_payment(db, 1, contact, cash, 100000, "2025-02-15", sale_id, NULL, &doc) == HL_OK);
+    CHECK(hl_post_payment(db, 1, contact, cash, 9000, "2025-03-05", 0, NULL, &doc) == HL_OK);
+    /* Feb return of 1 at 10% discount. */
+    hl_line rl = {product, 1000, 100000};
+    hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2025-02-20", .discount_bps = 1000,
+        .original_document_id = sale_id, .lines = &rl, .line_count = 1};
+    CHECK(hl_post_invoice(db, &ret, &doc) == HL_OK);
+    /* March sale (after range). */
+    hl_line sl2 = {product, 1000, 100000};
+    hl_invoice sale2 = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2025-03-01", .lines = &sl2,
+        .line_count = 1};
+    CHECK(hl_post_invoice(db, &sale2, &doc) == HL_OK);
+    int balanced;
+    CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
+
+    hl_table t;
+    /* Period report: February only, boundaries inclusive. */
+    CHECK(hl_report_table(db, "report-sales", "2025-02-01", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows == 1 && cell_money(&t, 0, 1) == 360000 &&
+          cell_money(&t, 0, 2) == 525000 && cell_money(&t, 0, 3) == 120000);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-sales", "2025-02-01", "2025-02-01", &t) == HL_OK);
+    CHECK(cell_money(&t, 0, 1) == 450000);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-profit", "2025-02-01", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows == 3 && cell_money(&t, 0, 1) == 360000 &&
+          cell_money(&t, 1, 1) == 240000 && cell_money(&t, 2, 1) == 0);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-cash", "2025-02-01", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows == 1 && cell_money(&t, 0, 1) == 100000 &&
+          cell_money(&t, 0, 2) == 0);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-returns", "2025-02-01", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows == 1 && cell_money(&t, 0, 3) == 100000);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-returns", "2025-03-01", "2025-03-31", &t) == HL_OK);
+    CHECK(t.rows == 0);
+    hl_table_free(&t);
+    int feb_ledger, all_ledger;
+    CHECK(hl_report_table(db, "report-ledger", "2025-02-01", "2025-02-28", &t) == HL_OK);
+    feb_ledger = t.rows; hl_table_free(&t);
+    CHECK(hl_route_table(db, "report-ledger", &t) == HL_OK);
+    all_ledger = t.rows; hl_table_free(&t);
+    CHECK(feb_ledger > 0 && all_ledger > feb_ledger);
+    /* Snapshot reports as-of end date (from ignored). */
+    CHECK(hl_report_is_snapshot("report-stock") == 1);
+    CHECK(hl_report_is_snapshot("report-sales") == 0);
+    CHECK(hl_report_table(db, "report-stock", "2025-02-01", "2025-01-31", &t) == HL_ERR_VALIDATION);
+    CHECK(hl_report_table(db, "report-stock", "", "2025-01-31", &t) == HL_OK);
+    CHECK(t.rows == 1 && cell_money(&t, 0, 3) == 6000000);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-stock", "2025-01-01", "2025-02-28", &t) == HL_OK);
+    CHECK(cell_money(&t, 0, 3) == 6285000);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-contacts", "", "2025-01-31", &t) == HL_OK);
+    CHECK(t.rows == 1); /* only the January receipt balance */
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-contacts", "", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows == 2);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-trial", "", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows > 0);
+    hl_table_free(&t);
+    CHECK(hl_report_table(db, "report-balance", "", "2025-02-28", &t) == HL_OK);
+    CHECK(t.rows > 0);
+    hl_table_free(&t);
+    /* Validation. */
+    CHECK(hl_report_table(db, "report-sales", "2025-02-30", "", &t) == HL_ERR_VALIDATION);
+    CHECK(hl_report_table(db, "report-sales", "2025-03-01", "2025-02-01", &t) == HL_ERR_VALIDATION);
+    CHECK(hl_report_table(db, "sales", "", "", &t) == HL_ERR_NOT_FOUND);
+    /* Report PDF: branded, filtered range; empty range also renders. */
+    {
+        const char *heads[4] = {"دوره", "فروش خالص", "خرید خالص", "سود ناخالص"};
+        int rc = hl_export_report_pdf(db, "report-sales", "گزارش خرید و فروش",
+                                      heads, 4, "2025-02-01", "2025-02-28",
+                                      "helium-test-report.pdf");
+        if (rc != HL_OK && strstr(hl_last_error(db), "not built")) {
+            printf("report pdf skipped (deps not built)\n");
+        } else {
+            CHECK(rc == HL_OK);
+            FILE *f = fopen("helium-test-report.pdf", "rb");
+            CHECK(f != NULL);
+            fseek(f, 0, SEEK_END); long size = ftell(f); fclose(f);
+            CHECK(size > 5000);
+            remove("helium-test-report.pdf");
+            CHECK(hl_export_report_pdf(db, "report-returns", "گزارش مرجوعی",
+                                       heads, 4, "2024-01-01", "2024-01-31",
+                                       "helium-test-report.pdf") == HL_OK);
+            remove("helium-test-report.pdf");
+            CHECK(hl_export_report_pdf(db, "report-sales", "x", heads, 4,
+                                       "2025-03-01", "2025-02-01",
+                                       "helium-test-report.pdf")
+                  == HL_ERR_VALIDATION);
+        }
+    }
+    hl_close(db);
+
+    /* Purchase discount allocation sums exactly (odd line amounts). */
+    db = fresh();
+    int64_t sup2, pa, pb, wh2;
+    CHECK(hl_create_contact(db, "4003", "تأمین‌کننده تخصیص", "supplier", "", 0, &sup2) == HL_OK);
+    CHECK(hl_create_product(db, "A-1", "الف", "عدد", 0, 333, 500, 0, &pa) == HL_OK);
+    CHECK(hl_create_product(db, "A-2", "ب", "عدد", 0, 333, 500, 0, &pb) == HL_OK);
+    CHECK(hl_create_warehouse(db, "AW", "انبار تخصیص", &wh2) == HL_OK);
+    hl_line two[2] = {{pa, 1000, 333}, {pb, 1000, 333}};
+    hl_invoice pur2 = {.kind = HL_DOC_PURCHASE, .contact_id = sup2,
+        .warehouse_id = wh2, .date = "2025-02-01", .discount_bps = 1000,
+        .lines = two, .line_count = 2};
+    CHECK(hl_post_invoice(db, &pur2, &doc) == HL_OK);
+    CHECK(hl_document_info_get(db, doc, &info) == HL_OK &&
+          info.discount == 67 && info.total == 599);
+    hl_qty q; hl_money v, bal;
+    CHECK(hl_stock(db, pa, wh2, &q, &v) == HL_OK && v == 300);
+    CHECK(hl_stock(db, pb, wh2, &q, &v) == HL_OK && v == 299);
+    CHECK(hl_contact_balance(db, sup2, &bal) == HL_OK && bal == -599);
+    CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
+    hl_close(db);
+
+    /* Migration: amount-only DB gets discount_bps backfilled. */
+    remove_db_files("helium-discount-mig.db");
+    char err[256] = "";
+    db = hl_open("helium-discount-mig.db", err, sizeof err);
+    CHECK(db != NULL);
+    int64_t mc, mp, mwh;
+    CHECK(hl_create_contact(db, "4004", "مشتری مهاجرت", "customer", "", 0, &mc) == HL_OK);
+    CHECK(hl_create_product(db, "M-1", "کالای مهاجرت", "عدد", 0, 1000, 2000, 0, &mp) == HL_OK);
+    CHECK(hl_create_warehouse(db, "MW", "انبار مهاجرت", &mwh) == HL_OK);
+    CHECK(hl_opening_stock(db, mp, mwh, 10000, 1000, "2025-01-01", &doc) == HL_OK);
+    hl_line ml = {mp, 1000, 2000};
+    hl_invoice msale = {.kind = HL_DOC_SALE, .contact_id = mc,
+        .warehouse_id = mwh, .date = "2025-01-02", .discount_bps = 1250,
+        .lines = &ml, .line_count = 1};
+    int64_t msale_id;
+    CHECK(hl_post_invoice(db, &msale, &msale_id) == HL_OK);
+    hl_close(db);
+    sqlite3 *raw = NULL;
+    CHECK(sqlite3_open("helium-discount-mig.db", &raw) == SQLITE_OK);
+    char *sqlerr = NULL;
+    CHECK(sqlite3_exec(raw,
+        "ALTER TABLE documents DROP COLUMN discount_bps;"
+        "DELETE FROM schema_migrations WHERE version=4;"
+        "INSERT INTO documents(kind,number,status,date,total,discount) "
+        "VALUES(1,'OLD-1','posted','2025-01-03',2,1);"
+        "INSERT INTO document_lines(document_id,product_id,qty_milli,"
+        "unit_price,line_total) VALUES(last_insert_rowid(),1,1000,3,3);"
+        "INSERT INTO documents(kind,number,status,date,total,discount) "
+        "VALUES(1,'OLD-2','posted','2025-01-03',0,500);",
+        NULL, NULL, &sqlerr) == SQLITE_OK);
+    sqlite3_close(raw);
+    db = hl_open("helium-discount-mig.db", err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_document_info_get(db, msale_id, &info) == HL_OK);
+    CHECK(info.discount_bps == 1250 && info.discount == 250);
+    int64_t old_id;
+    CHECK(hl_find_document_by_number(db, "OLD-1", &old_id, NULL) == HL_OK);
+    CHECK(hl_document_info_get(db, old_id, &info) == HL_OK &&
+          info.discount_bps == 3333);
+    CHECK(hl_find_document_by_number(db, "OLD-2", &old_id, NULL) == HL_OK);
+    CHECK(hl_document_info_get(db, old_id, &info) == HL_OK &&
+          info.discount_bps == 0);
+    hl_close(db);
+    remove_db_files("helium-discount-mig.db");
+    printf("discount percent + reports ok\n");
+    return 0;
+}
+
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -518,6 +772,7 @@ int main(void) {
     if (spec_acceptance_62()) return 1;
     if (session_persistence()) return 1;
     if (spec_services()) return 1;
+    if (discount_percent_and_reports()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

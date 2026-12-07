@@ -66,6 +66,77 @@ int64_t hl_account_id(hl_db *db, const char *code) {
     return id;
 }
 
+/* Migration v4 (discount percent): documents.discount_bps stores
+ * the entered percent; documents.discount keeps the computed
+ * amount for accounting/PDF. Existing amount-only documents get
+ * bps backfilled from amount/subtotal, nearest bp, half-up.
+ * Idempotent; also run after restoring an older backup. */
+static void hl_migrate_discount_bps(hl_db *db) {
+    sqlite3_stmt *st = hl_prep(db, "PRAGMA table_info(documents)");
+    int have_bps = 0;
+    if (st) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const char *col = (const char *)sqlite3_column_text(st, 1);
+            if (col && !strcmp(col, "discount_bps")) have_bps = 1;
+        }
+        sqlite3_finalize(st);
+    }
+    if (!have_bps) {
+        hl_exec(db, "ALTER TABLE documents ADD COLUMN discount_bps "
+                    "INTEGER NOT NULL DEFAULT 0");
+        /* Backfill in C with overflow-safe integer math. */
+        st = hl_prep(db,
+            "SELECT d.id,d.discount,COALESCE((SELECT SUM(line_total) "
+            "FROM document_lines WHERE document_id=d.id),0) "
+            "FROM documents d WHERE d.discount>0");
+        int64_t ids[256]; int bpsv[256]; int n = 0;
+        /* Collect first (updating while stepping the same table is
+         * not safe); loop in batches until none remain. */
+        for (;;) {
+            n = 0;
+            if (st) {
+                while (n < 256 && sqlite3_step(st) == SQLITE_ROW) {
+                    int64_t amount = sqlite3_column_int64(st, 1);
+                    int64_t subtotal = sqlite3_column_int64(st, 2);
+                    int bps = 0;
+                    if (subtotal > 0 && amount > 0) {
+                        /* round(amount*10000/subtotal), amount<=subtotal
+                         * normally; decompose to avoid overflow. */
+                        int64_t q = amount / subtotal;
+                        int64_t r = amount % subtotal;
+                        int64_t v = q * 10000 +
+                            (r * 10000 + subtotal / 2) / subtotal;
+                        if (v > 10000) v = 10000;
+                        bps = (int)v;
+                    }
+                    ids[n] = sqlite3_column_int64(st, 0);
+                    bpsv[n] = bps;
+                    n++;
+                }
+                sqlite3_finalize(st); st = NULL;
+            }
+            if (!n) break;
+            for (int i = 0; i < n; i++) {
+                sqlite3_stmt *up = hl_prep(db,
+                    "UPDATE documents SET discount_bps=?1 WHERE id=?2");
+                if (up) {
+                    sqlite3_bind_int(up, 1, bpsv[i]);
+                    sqlite3_bind_int64(up, 2, ids[i]);
+                    hl_step_done(db, up);
+                }
+            }
+            if (n < 256) break;
+            st = hl_prep(db,
+                "SELECT d.id,d.discount,COALESCE((SELECT SUM(line_total) "
+                "FROM document_lines WHERE document_id=d.id),0) "
+                "FROM documents d WHERE d.discount>0 AND d.discount_bps=0 "
+                "AND d.id>?1");
+            if (st) sqlite3_bind_int64(st, 1, ids[n - 1]);
+        }
+    }
+    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(4)");
+}
+
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -128,6 +199,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
                     "THEN 'password' ELSE 'none' END WHERE protection=''");
         hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)");
     }
+    hl_migrate_discount_bps(db);
     return db;
 }
 void hl_close(hl_db *db) {
@@ -426,6 +498,7 @@ int hl_restore(hl_db *db, const char *src_path) {
     sqlite3_close(src);
     if (rc != SQLITE_DONE) return hl_fail(db, HL_ERR, "restore failed");
     hl_exec(db, "PRAGMA foreign_keys=ON");
+    hl_migrate_discount_bps(db); /* older backups may predate v4 */
     return HL_OK;
 }
 
@@ -520,6 +593,85 @@ int hl_parse_money(const char *text, hl_money *out) {
     }
     if (!any) return HL_ERR_VALIDATION;
     *out = neg ? -(hl_money)v : (hl_money)v;
+    return HL_OK;
+}
+
+
+/* Decode one UTF-8 codepoint; returns byte length. */
+static int hl_utf8_cp(const unsigned char *p, unsigned *cp) {
+    int len;
+    if (*p < 0x80) { *cp = *p; len = 1; }
+    else if ((*p & 0xE0) == 0xC0) { *cp = *p & 0x1F; len = 2; }
+    else if ((*p & 0xF0) == 0xE0) { *cp = *p & 0x0F; len = 3; }
+    else { *cp = *p & 0x07; len = 4; }
+    for (int i = 1; i < len && p[i]; i++) *cp = (*cp << 6) | (p[i] & 0x3F);
+    return len;
+}
+int hl_parse_percent_bps(const char *text, int *out_bps) {
+    if (!text || !out_bps) return HL_ERR_VALIDATION;
+    long whole = 0;
+    int whole_digits = 0, frac_digits = 0, seen_sep = 0, any = 0;
+    int frac_bps = 0;      /* first two fractional digits, in bps */
+    int round_up = 0;      /* digits beyond 2 reach half a bp */
+    int frac_nonzero = 0;
+    for (const unsigned char *p = (const unsigned char *)text; *p;) {
+        unsigned cp;
+        p += hl_utf8_cp(p, &cp);
+        int d = -1;
+        if (cp >= '0' && cp <= '9') d = (int)(cp - '0');
+        else if (cp >= 0x06F0 && cp <= 0x06F9) d = (int)(cp - 0x06F0);
+        else if (cp >= 0x0660 && cp <= 0x0669) d = (int)(cp - 0x0660);
+        else if (cp == ' ' || cp == 0x00A0 || cp == '%' || cp == 0x066A)
+            continue; /* spaces and percent sign are decoration */
+        else if (cp == '.' || cp == ',' || cp == 0x066B) {
+            if (seen_sep) return HL_ERR_VALIDATION;
+            seen_sep = 1;
+            continue;
+        } else return HL_ERR_VALIDATION; /* sign/letters/etc. rejected */
+        any = 1;
+        if (!seen_sep) {
+            whole = whole * 10 + d;
+            whole_digits++;
+            if (whole > 100) return HL_ERR_VALIDATION;
+        } else {
+            frac_digits++;
+            if (d) frac_nonzero = 1;
+            if (frac_digits == 1) frac_bps += d * 10;
+            else if (frac_digits == 2) frac_bps += d;
+            else if (frac_digits == 3 && d >= 5) round_up = 1;
+        }
+    }
+    if (!any || (!whole_digits && !frac_digits)) return HL_ERR_VALIDATION;
+    if (seen_sep && !frac_digits) return HL_ERR_VALIDATION;
+    if (whole == 100 && frac_nonzero) return HL_ERR_VALIDATION;
+    long bps = whole * 100 + frac_bps + (round_up ? 1 : 0);
+    if (bps > 10000) return HL_ERR_VALIDATION;
+    *out_bps = (int)bps;
+    return HL_OK;
+}
+void hl_format_percent_bps(char *buf, size_t cap, int bps) {
+    if (!cap) return;
+    if (bps < 0) bps = 0;
+    if (bps > 10000) bps = 10000;
+    char whole[32];
+    hl_format_money(whole, sizeof whole, bps / 100);
+    int frac = bps % 100;
+    if (!frac) {
+        snprintf(buf, cap, "%s٪", whole);
+    } else if (frac % 10 == 0) {
+        snprintf(buf, cap, "%s٫%s٪", whole, FA_DIGITS[frac / 10]);
+    } else {
+        snprintf(buf, cap, "%s٫%s%s٪", whole,
+                 FA_DIGITS[frac / 10], FA_DIGITS[frac % 10]);
+    }
+}
+int hl_discount_amount(hl_money subtotal, int discount_bps, hl_money *out) {
+    if (!out || subtotal < 0 || discount_bps < 0 || discount_bps > 10000)
+        return HL_ERR_VALIDATION;
+    /* half-up: (subtotal*bps + 5000)/10000, decomposed so no
+     * intermediate exceeds int64 (q*bps <= subtotal, r*bps < 1e8). */
+    hl_money q = subtotal / 10000, r = subtotal % 10000;
+    *out = q * discount_bps + (r * discount_bps + 5000) / 10000;
     return HL_OK;
 }
 

@@ -23,6 +23,15 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     return hl_fail(db, HL_ERR,
         "PDF support not built: pangocairo/cairo/fontconfig not found");
 }
+int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
+                         const char *const *headers, int nheaders,
+                         const char *from_iso, const char *to_iso,
+                         const char *path) {
+    (void)route_id; (void)title; (void)headers; (void)nheaders;
+    (void)from_iso; (void)to_iso; (void)path;
+    return hl_fail(db, HL_ERR,
+        "PDF support not built: pangocairo/cairo/fontconfig not found");
+}
 #else
 #include <cairo.h>
 #include <cairo-pdf.h>
@@ -46,6 +55,7 @@ typedef struct {
     char contact_name[256], contact_code[64], contact_phone[64];
     char warehouse[128], business[256], currency[64];
     hl_money total, discount, tax, paid;
+    int discount_bps;
     PdfLine *lines;
     int nlines;
 } PdfDoc;
@@ -59,7 +69,7 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
     memset(d, 0, sizeof *d);
     sqlite3_stmt *st = hl_prep(db,
         "SELECT d.kind,d.number,d.status,d.date,COALESCE(d.due_date,''),"
-        "d.total,d.discount,d.tax,d.note,"
+        "d.total,d.discount,d.discount_bps,d.tax,d.note,"
         "COALESCE(c.name,''),COALESCE(c.code,''),"
         "COALESCE(NULLIF(c.mobile,''),COALESCE(c.phone,'')),"
         "COALESCE(w.name,''),"
@@ -80,13 +90,14 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
     col_text(st, 4, d->due_date, sizeof d->due_date);
     d->total = sqlite3_column_int64(st, 5);
     d->discount = sqlite3_column_int64(st, 6);
-    d->tax = sqlite3_column_int64(st, 7);
-    col_text(st, 8, d->note, sizeof d->note);
-    col_text(st, 9, d->contact_name, sizeof d->contact_name);
-    col_text(st, 10, d->contact_code, sizeof d->contact_code);
-    col_text(st, 11, d->contact_phone, sizeof d->contact_phone);
-    col_text(st, 12, d->warehouse, sizeof d->warehouse);
-    d->paid = sqlite3_column_int64(st, 13);
+    d->discount_bps = sqlite3_column_int(st, 7);
+    d->tax = sqlite3_column_int64(st, 8);
+    col_text(st, 9, d->note, sizeof d->note);
+    col_text(st, 10, d->contact_name, sizeof d->contact_name);
+    col_text(st, 11, d->contact_code, sizeof d->contact_code);
+    col_text(st, 12, d->contact_phone, sizeof d->contact_phone);
+    col_text(st, 13, d->warehouse, sizeof d->warehouse);
+    d->paid = sqlite3_column_int64(st, 14);
     sqlite3_finalize(st);
     if (d->kind < HL_DOC_SALE || d->kind > HL_DOC_QUOTATION)
         return hl_fail(db, HL_ERR_VALIDATION,
@@ -493,7 +504,13 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     TotalRow rows[6];
     int nr = 0;
     rows[nr++] = (TotalRow){"جمع اقلام", subtotal, 0, C_TEXT};
-    if (d.discount > 0) rows[nr++] = (TotalRow){"تخفیف", d.discount, 0, C_TEXT};
+    char discount_label[96];
+    {
+        char pct[48];
+        hl_format_percent_bps(pct, sizeof pct, d.discount_bps);
+        snprintf(discount_label, sizeof discount_label, "تخفیف %s", pct);
+    }
+    if (d.discount > 0) rows[nr++] = (TotalRow){discount_label, d.discount, 0, C_TEXT};
     if (d.tax > 0) rows[nr++] = (TotalRow){"مالیات", d.tax, 0, C_TEXT};
     rows[nr++] = (TotalRow){"مبلغ نهایی", d.total, 1, C_ACCENT};
     rows[nr++] = (TotalRow){"پرداخت‌شده", d.paid, 0, C_TEXT};
@@ -534,6 +551,164 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     cairo_status_t st = cairo_surface_status(surface);
     cairo_surface_destroy(surface);
     free(d.lines);
+    if (st != CAIRO_STATUS_SUCCESS)
+        return hl_fail(db, HL_ERR, "PDF rendering failed");
+    return HL_OK;
+}
+
+/* ---- Report PDF: same branding/font machinery as invoice PDF. ---- */
+int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
+                         const char *const *headers, int nheaders,
+                         const char *from_iso, const char *to_iso,
+                         const char *path) {
+    if (!path || !*path)
+        return hl_fail(db, HL_ERR_VALIDATION, "empty PDF path");
+    hl_table t;
+    int rc = hl_report_table(db, route_id, from_iso, to_iso, &t);
+    if (rc != HL_OK) return rc;
+    if (!register_vazirmatn()) {
+        hl_table_free(&t);
+        return hl_fail(db, HL_ERR,
+            "Vazirmatn font not found (set HELIUM_FONT_DIR)");
+    }
+    char business[256] = "";
+    if (hl_get_setting(db, "business_name", business, sizeof business) != HL_OK ||
+        !business[0]) {
+        sqlite3_stmt *st = hl_prep(db, "SELECT name FROM businesses ORDER BY id LIMIT 1");
+        if (st) {
+            if (sqlite3_step(st) == SQLITE_ROW)
+                col_text(st, 0, business, sizeof business);
+            sqlite3_finalize(st);
+        }
+    }
+    int landscape = t.cols > 4;
+    double W = landscape ? 841.89 : 595.28;
+    double H = landscape ? 595.28 : 841.89;
+    double margin = 42, scale = 1.0;
+    cairo_surface_t *surface = cairo_pdf_surface_create(path, W, H);
+    if (cairo_surface_status(surface) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surface);
+        hl_table_free(&t);
+        return hl_fail(db, HL_ERR, "cannot create PDF file");
+    }
+    const char *report_title = title && *title ? title : "گزارش";
+    cairo_pdf_surface_set_metadata(surface, CAIRO_PDF_METADATA_TITLE, report_title);
+    cairo_pdf_surface_set_metadata(surface, CAIRO_PDF_METADATA_CREATOR, "Helium");
+    Pdf p = {.cr = cairo_create(surface), .W = W, .H = H,
+             .margin = margin, .scale = scale, .page = 1};
+    double cw = W - 2 * margin, right = W - margin, y = margin;
+    char buf[768];
+
+    /* Header: logo + Helium · هلیوم + business (right, RTL),
+     * generated date on the left. */
+    cairo_surface_t *logo_img = helium_logo_surface();
+    double logo_h = 52, logo_w = logo_h * 192.0 / 200.0;
+    draw_logo(&p, logo_img, right - logo_w, y, logo_w, logo_h);
+    if (logo_img) cairo_surface_destroy(logo_img);
+    double title_w = cw - logo_w - 12 - cw * 0.28;
+    double tx = right - logo_w - 12 - title_w;
+    draw_text(&p, report_title, tx, y - 2, title_w, 19, 1, C_TEXT,
+              PANGO_ALIGN_RIGHT);
+    draw_text(&p, business[0] ? business : "کسب‌وکار", tx, y + 27, title_w,
+              13, 1, C_TEXT, PANGO_ALIGN_RIGHT);
+    {
+        double bw = text_width(&p, "Helium · هلیوم", 11, 0);
+        draw_text(&p, "Helium · هلیوم", right - logo_w - 12 - bw, y + 45,
+                  bw + 2, 11, 0, C_ACCENT, PANGO_ALIGN_LEFT);
+    }
+    {
+        time_t now = time(NULL);
+        struct tm tmv;
+        char iso[32] = "", fa[64] = "";
+        hl_plat_localtime(&now, &tmv);
+        snprintf(iso, sizeof iso, "%04d-%02d-%02d",
+                 tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+        hl_fmt_date_fa(fa, sizeof fa, iso);
+        snprintf(buf, sizeof buf, "تاریخ تهیه: %s", fa);
+        draw_text(&p, buf, margin, y, cw * 0.28, 11, 0, C_MUTED,
+                  PANGO_ALIGN_LEFT);
+    }
+    y += logo_h + 12;
+    hline(&p, margin, y, cw, C_BORDER);
+    y += 10;
+
+    /* Selected range in Jalali. Snapshot reports are as-of end date. */
+    {
+        const char *from = from_iso ? from_iso : "";
+        const char *to = to_iso ? to_iso : "";
+        char from_fa[64] = "", to_fa[64] = "";
+        if (from[0]) hl_fmt_date_fa(from_fa, sizeof from_fa, from);
+        if (to[0]) hl_fmt_date_fa(to_fa, sizeof to_fa, to);
+        if (hl_report_is_snapshot(route_id)) {
+            if (to[0]) snprintf(buf, sizeof buf, "وضعیت تا تاریخ %s", to_fa);
+            else snprintf(buf, sizeof buf, "همه دوره‌ها (آخرین وضعیت)");
+        } else if (from[0] && to[0])
+            snprintf(buf, sizeof buf, "بازه: از %s تا %s", from_fa, to_fa);
+        else if (from[0])
+            snprintf(buf, sizeof buf, "بازه: از %s به بعد", from_fa);
+        else if (to[0])
+            snprintf(buf, sizeof buf, "بازه: تا %s", to_fa);
+        else
+            snprintf(buf, sizeof buf, "همه دوره‌ها");
+        y += draw_text(&p, buf, margin, y, cw, 12, 0, C_MUTED,
+                       PANGO_ALIGN_RIGHT) + 10;
+    }
+
+    /* Table, RTL: first column rightmost, wider than the rest. */
+    int cols = t.cols > 0 ? t.cols : 1;
+    double weights[16];
+    double wsum = 0;
+    for (int c = 0; c < cols && c < 16; c++) {
+        weights[c] = c == 0 && cols > 2 ? 1.6 : 1.0;
+        wsum += weights[c];
+    }
+    double col_x[16], col_w[16];
+    {
+        double x = right;
+        for (int c = 0; c < cols && c < 16; c++) {
+            col_w[c] = cw * weights[c] / wsum;
+            x -= col_w[c];
+            col_x[c] = x;
+        }
+    }
+    double row_h = 25;
+    #define REPORT_HEADER() do { \
+        cairo_set_source_rgb(p.cr, C_SOFT.r, C_SOFT.g, C_SOFT.b); \
+        cairo_rectangle(p.cr, margin, y, cw, row_h); cairo_fill(p.cr); \
+        for (int c = 0; c < cols && c < 16; c++) \
+            draw_text(&p, headers && c < nheaders && headers[c] ? headers[c] : "", \
+                      col_x[c] + 4, y + 4, col_w[c] - 8, 11, 1, C_MUTED, \
+                      c == 0 ? PANGO_ALIGN_RIGHT : PANGO_ALIGN_CENTER); \
+        y += row_h; \
+    } while (0)
+    REPORT_HEADER();
+    if (t.rows == 0) {
+        draw_text(&p, "داده‌ای در این بازه نیست.", margin, y + 4, cw, 12, 0,
+                  C_MUTED, PANGO_ALIGN_CENTER);
+        y += row_h;
+        hline(&p, margin, y, cw, C_BORDER);
+    }
+    for (int r = 0; r < t.rows; r++) {
+        if (y + row_h > H - margin * 1.6) {
+            new_page(&p);
+            y = margin;
+            REPORT_HEADER();
+        }
+        for (int c = 0; c < cols && c < 16; c++)
+            draw_text(&p, t.cells[r * t.cols + c], col_x[c] + 4, y + 4,
+                      col_w[c] - 8, 11, 0, C_TEXT,
+                      c == 0 ? PANGO_ALIGN_RIGHT : PANGO_ALIGN_CENTER);
+        y += row_h;
+        hline(&p, margin, y, cw, C_BORDER);
+    }
+    #undef REPORT_HEADER
+    footer(&p);
+    cairo_show_page(p.cr);
+    cairo_destroy(p.cr);
+    cairo_surface_finish(surface);
+    cairo_status_t st = cairo_surface_status(surface);
+    cairo_surface_destroy(surface);
+    hl_table_free(&t);
     if (st != CAIRO_STATUS_SUCCESS)
         return hl_fail(db, HL_ERR, "PDF rendering failed");
     return HL_OK;

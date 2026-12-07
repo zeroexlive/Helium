@@ -10,7 +10,7 @@ limit, archived), `categories`, `units`, `products` (SKU unique, service
 flag, prices, low-stock threshold), `warehouses`, `accounts` (chart of
 accounts by code), `cash_accounts`, `document_sequences`,
 `documents` (kind, scoped number unique per kind, status
-draft/posted/voided, contact/warehouse FKs, total/discount/tax,
+draft/posted/voided, contact/warehouse FKs, total/discount (computed amount)/discount_bps (entered percent)/tax,
 original_document_id for returns, idempotency_key unique, revision),
 `document_lines` (qty, unit price, line total, captured cost_total,
 original_line_id), `stock_movements` (authoritative ledger),

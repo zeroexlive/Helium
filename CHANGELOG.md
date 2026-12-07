@@ -1,6 +1,15 @@
 # Changelog
 
 ## Unreleased
+- Discount is a percentage, not an amount: `discount_bps` (basis
+  points) on the invoice API and `documents` (migration v4 backfills
+  existing amount-only documents from amount/subtotal; computed
+  amount kept for accounting/PDF), percent parser (Persian/Arabic
+  digits, decimal), editor label تخفیف درصدی with live computed
+  amount, detail/print/PDF show percent + amount. Reporting section:
+  Jalali time-range filter on hub + each report page (period reports
+  in [from,to]; snapshot reports as-of end date), filtered CSV, and
+  branded A4 report PDF export (logo/business/range/page numbers).
 - GitHub Actions CI (`.github/workflows/build.yml`, prepared locally;
   landing pending GitHub App workflow-file permission): Linux GCC +
   Windows MSVC Release build/test/artifact matrix (push to main, v*

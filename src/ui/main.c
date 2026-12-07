@@ -34,7 +34,10 @@ typedef struct {
     char inv_due[32], inv_paid[32], inv_note[256];
     HlEditorLine lines[8];
     int line_count;
-    char discount[32], tax_pct[32];
+    char discount_pct[32], tax_pct[32];
+    /* reporting date range: Jalali input text + applied ISO bounds */
+    char report_from[32], report_to[32];
+    char report_from_iso[16], report_to_iso[16];
     /* generic form */
     char form[12][128];
     char form_route[48];
@@ -114,7 +117,9 @@ typedef struct {
     } ob;
 } App;
 static App A;
+char hl_shot_discount_pct[32] = "", hl_shot_line_price[32] = "";
 static void set_status_ok(const char *msg);
+static int have_file_dialog(void);
 static void set_status_err(void);
 static void dispatch_action(const char *action_id, int entity_kind,
                             int64_t entity_id, const char *origin_route);
@@ -712,6 +717,106 @@ static void field_focus_index(int i) {
     snprintf(A.focus_id, sizeof A.focus_id, "%s", A.fields[i].id);
     A.cursor = strlen(A.fields[i].buf);
     A.anchor = -1;
+}
+
+/* --- reporting date range (Jalali input, Gregorian storage) --- */
+static int report_apply_range(void) {
+    char from_iso[16] = "", to_iso[16] = "";
+    if (A.report_from[0] &&
+        hl_jalali_to_iso(A.report_from, from_iso, sizeof from_iso) != HL_OK) {
+        set_status_ok("تاریخ شروع نامعتبر است؛ نمونه: ۱۴۰۴/۰۱/۰۱");
+        return 0;
+    }
+    if (A.report_to[0] &&
+        hl_jalali_to_iso(A.report_to, to_iso, sizeof to_iso) != HL_OK) {
+        set_status_ok("تاریخ پایان نامعتبر است؛ نمونه: ۱۴۰۴/۱۲/۲۹");
+        return 0;
+    }
+    if (from_iso[0] && to_iso[0] && strcmp(from_iso, to_iso) > 0) {
+        set_status_ok("تاریخ شروع بعد از تاریخ پایان است.");
+        return 0;
+    }
+    snprintf(A.report_from_iso, sizeof A.report_from_iso, "%s", from_iso);
+    snprintf(A.report_to_iso, sizeof A.report_to_iso, "%s", to_iso);
+    A.page = 0;
+    set_status_ok(from_iso[0] || to_iso[0]
+                      ? "بازه زمانی گزارش اعمال شد."
+                      : "همه دوره‌ها نمایش داده می‌شود.");
+    return 1;
+}
+static void report_clear_range(void) {
+    A.report_from[0] = 0; A.report_to[0] = 0;
+    A.report_from_iso[0] = 0; A.report_to_iso[0] = 0;
+    A.page = 0;
+    set_status_ok("بازه زمانی پاک شد؛ همه دوره‌ها نمایش داده می‌شود.");
+}
+static void export_report_pdf_ui(const HlRoute *route) {
+    char path[1024];
+    snprintf(path, sizeof path, "helium-%s.pdf", route->id);
+    if (have_file_dialog()) {
+        cui_file_dialog_opts opts = {.kind = CUI_FILE_SAVE,
+            .title = "خروجی PDF گزارش", .filter_name = "PDF",
+            .filter = "pdf", .default_name = path};
+        if (!cui_app_file_dialog(NULL, &opts, path, sizeof path))
+            return; /* user cancelled */
+    }
+    const char *headers[6];
+    for (int c = 0; c < 6; c++) headers[c] = route->cols[c];
+    if (hl_export_report_pdf(A.db, route->id, route->title, headers,
+                             route->ncols, A.report_from_iso,
+                             A.report_to_iso, path) == HL_OK) {
+        char msg[240];
+        snprintf(msg, sizeof msg, "PDF گزارش ذخیره شد: %.180s", path);
+        set_status_ok(msg);
+    } else set_status_err();
+}
+/* From/to Jalali inputs + apply/clear (+ PDF on report pages).
+ * id_prefix keeps hub and report-page controls distinct. */
+static void report_range_controls(cui_ctx *ui, const char *id_prefix,
+                                  const HlRoute *route) {
+    char id[64];
+    cui_box(ui, .dir = CUI_ROW, .wrap = true, .width = CUI_FILL, .gap = 10,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, "بازه زمانی (شمسی)", 13, C_TEXT, 1);
+        text_r(ui, "از تاریخ", 12, C_MUTED, 0);
+        snprintf(id, sizeof id, "%s-from", id_prefix);
+        rtl_input(ui, id, A.report_from, sizeof A.report_from,
+                  "۱۴۰۴/۰۱/۰۱", CUI_PX(140), 40, 0, 0, 0);
+        text_r(ui, "تا تاریخ", 12, C_MUTED, 0);
+        snprintf(id, sizeof id, "%s-to", id_prefix);
+        rtl_input(ui, id, A.report_to, sizeof A.report_to,
+                  "۱۴۰۴/۱۲/۲۹", CUI_PX(140), 40, 0, 0, 0);
+        snprintf(id, sizeof id, "%s-apply", id_prefix);
+        cui_push_id(ui, id);
+        if (cui_button(ui, "اعمال بازه", .variant = CUI_BUTTON_PRIMARY,
+                       .size = CUI_SIZE_SM))
+            report_apply_range();
+        cui_pop_id(ui);
+        snprintf(id, sizeof id, "%s-clear", id_prefix);
+        cui_push_id(ui, id);
+        if (cui_button(ui, "پاک کردن بازه", .variant = CUI_BUTTON_GHOST,
+                       .size = CUI_SIZE_SM))
+            report_clear_range();
+        cui_pop_id(ui);
+        if (route) {
+            snprintf(id, sizeof id, "%s-pdf", id_prefix);
+            cui_push_id(ui, id);
+            if (cui_button(ui, "خروجی PDF", .variant = CUI_BUTTON_OUTLINE,
+                           .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM))
+                export_report_pdf_ui(route);
+            cui_pop_id(ui);
+        }
+    }
+    if (route && hl_report_is_snapshot(route->id))
+        text_r(ui, "این گزارش وضعیت را تا تاریخ پایان نشان می‌دهد؛ تاریخ شروع در آن اثر ندارد.",
+               12, C_MUTED, 0);
+    else if (route)
+        text_r(ui, "تراکنش‌های بازه انتخاب‌شده (شامل هر دو سر بازه) نمایش داده می‌شوند؛ خالی یعنی همه دوره‌ها.",
+               12, C_MUTED, 0);
+}
+static int parse_discount_pct(int *out_bps) {
+    if (!A.discount_pct[0]) { *out_bps = 0; return 1; }
+    return hl_parse_percent_bps(A.discount_pct, out_bps) == HL_OK;
 }
 static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
     (void)user;
@@ -1335,7 +1440,10 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
     hl_table t;
     int table_rc = !strcmp(route->id, "stock-ledger")
         ? hl_stock_ledger_table(A.db, A.sel_product_id, &t)
-        : hl_route_table(A.db, route->id, &t);
+        : !strcmp(route->kind, "report")
+            ? hl_report_table(A.db, route->id, A.report_from_iso,
+                              A.report_to_iso, &t)
+            : hl_route_table(A.db, route->id, &t);
     if (table_rc != HL_OK) {
         text_r(ui, "داده‌ای برای نمایش نیست.", 13, C_MUTED, 0);
         return;
@@ -1399,6 +1507,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             filtered[j + 1] = v;
         }
     }
+    if (with_toolbar && !strcmp(route->kind, "report"))
+        report_range_controls(ui, "report-page", route);
     if (with_toolbar) {
         cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW, .wrap = true,
                 .width = CUI_FILL, .gap = 12,
@@ -1723,7 +1833,17 @@ static void set_status_err(void) {
         {"fiscal period is closed", "دوره مالی بسته است."},
         {"allocation exceeds open amount", "مبلغ تخصیص از مانده باز بیشتر است."},
         {"paid amount exceeds total", "مبلغ پرداختی از مبلغ سند بیشتر است."},
-        {"discount exceeds subtotal", "تخفیف از جمع اقلام بیشتر است."},
+        {"discount percent out of range",
+         "درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."},
+        {"discount percent/payment/tax out of range",
+         "درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."},
+        {"invalid report date", "تاریخ گزارش نامعتبر است."},
+        {"report range start is after end",
+         "تاریخ شروع بعد از تاریخ پایان است."},
+        {"PDF support not built: pangocairo/cairo/fontconfig not found",
+         "خروجی PDF در این ساخت فعال نیست."},
+        {"Vazirmatn font not found (set HELIUM_FONT_DIR)",
+         "فونت وزیرمتن برای ساخت PDF یافت نشد."},
         {"amount must be positive", "مبلغ باید مثبت باشد."},
         {"line qty must be positive", "تعداد هر ردیف باید مثبت باشد."},
         {"invoice needs lines and date", "سند به اقلام و تاریخ نیاز دارد."},
@@ -2241,7 +2361,7 @@ static void invoice_init(const char *route) {
     snprintf(A.inv_method, sizeof A.inv_method, "نسیه");
     A.inv_due[0] = 0;
     snprintf(A.inv_paid, sizeof A.inv_paid, "0");
-    snprintf(A.discount, sizeof A.discount, "0");
+    snprintf(A.discount_pct, sizeof A.discount_pct, "0");
     snprintf(A.tax_pct, sizeof A.tax_pct, "0");
     A.line_count = 0; /* lines are added explicitly via the picker */
     if (A.line_count == 0) {
@@ -2250,6 +2370,14 @@ static void invoice_init(const char *route) {
         snprintf(A.lines[0].qty, sizeof A.lines[0].qty, "1");
         snprintf(A.lines[0].price, sizeof A.lines[0].price, "0");
     }
+    /* Dev/screenshot presets (--discount-pct/--line-price). */
+    extern char hl_shot_discount_pct[32], hl_shot_line_price[32];
+    if (hl_shot_discount_pct[0])
+        snprintf(A.discount_pct, sizeof A.discount_pct, "%s",
+                 hl_shot_discount_pct);
+    if (hl_shot_line_price[0])
+        snprintf(A.lines[0].price, sizeof A.lines[0].price, "%s",
+                 hl_shot_line_price);
 }
 static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
     (void)prods; (void)nprods;
@@ -2282,9 +2410,17 @@ static void invoice_post(const HlRoute *route, int draft) {
                !strcmp(route->id, "return-edit") ? HL_DOC_RETURN_SALE :
                !strcmp(route->id, "quotation") ? HL_DOC_QUOTATION : HL_DOC_SALE;
     char today[32]; today_iso(today, sizeof today);
-    hl_money discount = 0, tax_pct = 0, paid = 0;
-    hl_parse_money(A.discount, &discount);
-    hl_parse_money(A.tax_pct, &tax_pct);
+    int discount_bps = 0, tax_bps = 0;
+    hl_money paid = 0;
+    if (!parse_discount_pct(&discount_bps)) {
+        set_status_ok("درصد تخفیف باید بین ۰ تا ۱۰۰ باشد.");
+        return;
+    }
+    if (A.tax_pct[0] &&
+        hl_parse_percent_bps(A.tax_pct, &tax_bps) != HL_OK) {
+        set_status_ok("درصد مالیات نامعتبر است.");
+        return;
+    }
     hl_parse_money(A.inv_paid, &paid);
     if (strstr(A.inv_method, "نسیه") || kind == HL_DOC_QUOTATION) paid = 0;
     int64_t original = 0;
@@ -2308,7 +2444,7 @@ static void invoice_post(const HlRoute *route, int draft) {
         .warehouse_id = A.pick_warehouse_id,
         .date = strlen(A.inv_date) == 10 ? A.inv_date : today,
         .due_date = strlen(A.inv_due) == 10 ? A.inv_due : NULL,
-        .discount = discount, .tax_bps = (int)(tax_pct * 100),
+        .discount_bps = discount_bps, .tax_bps = tax_bps,
         .paid_amount = draft ? 0 : paid,
         .cash_account_id = A.pick_cash_id,
         .original_document_id = original, .note = A.inv_note,
@@ -2482,11 +2618,13 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
     }
     card_end(ui);
     hl_money sub = invoice_subtotal(prods, nprods);
-    hl_money discount = 0, tax_pct = 0;
-    hl_parse_money(A.discount, &discount);
-    hl_parse_money(A.tax_pct, &tax_pct);
+    int discount_bps = 0, tax_bps = 0;
+    int discount_ok = parse_discount_pct(&discount_bps);
+    if (A.tax_pct[0]) hl_parse_percent_bps(A.tax_pct, &tax_bps);
+    hl_money discount = 0;
+    if (discount_ok) hl_discount_amount(sub, discount_bps, &discount);
     hl_money net = sub - discount;
-    hl_money tax = net * tax_pct / 100;
+    hl_money tax = net / 10000 * tax_bps + (net % 10000) * tax_bps / 10000;
     cui_box(ui, .dir = bp_stacked(ui) ? CUI_COLUMN : CUI_ROW,
             .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
         cui_box(ui, .dir = CUI_COLUMN,
@@ -2534,8 +2672,19 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-                text_r(ui, "تخفیف", 13, C_TEXT, 0); cui_spacer(ui);
-                rtl_input(ui, "inv-discount", A.discount, sizeof A.discount, "", CUI_PX(130), 40, 0, 0, 0);
+                text_r(ui, "تخفیف درصدی ٪", 13, C_TEXT, 0); cui_spacer(ui);
+                rtl_input(ui, "inv-discount-pct", A.discount_pct,
+                          sizeof A.discount_pct, "۰", CUI_PX(90), 40, 0, 0, 0);
+            }
+            if (!discount_ok)
+                text_r(ui, "درصد تخفیف نامعتبر است (۰ تا ۱۰۰).", 12, C_MUTED, 0);
+            cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
+                char pct[48], label[96];
+                hl_format_percent_bps(pct, sizeof pct, discount_bps);
+                snprintf(label, sizeof label, "مبلغ تخفیف (%s)", pct);
+                text_r(ui, label, 13, C_TEXT, 0); cui_spacer(ui);
+                hl_format_money(buf, sizeof buf, discount);
+                text_r(ui, buf, 13, C_TEXT, 1);
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
@@ -2770,6 +2919,16 @@ static void detail_view(cui_ctx *ui) {
              !strcmp(info.status, "draft") ? "پیش‌نویس" : "باطل",
              total, paid, rem);
     text_r(ui, line, 13, C_MUTED, 0);
+    if (info.discount > 0 || info.tax > 0) {
+        char pct[48], disc[64], taxv[64];
+        hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
+        hl_format_money(disc, sizeof disc, info.discount);
+        hl_format_money(taxv, sizeof taxv, info.tax);
+        snprintf(line, sizeof line,
+                 "تخفیف %s · مبلغ تخفیف %s تومان · مالیات %s تومان",
+                 pct, disc, taxv);
+        text_r(ui, line, 13, C_MUTED, 0);
+    }
     if (info.note[0]) text_r(ui, info.note, 13, C_MUTED, 0);
     cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true, .direction = CUI_DIRECTION_RTL) {
         if (cui_button(ui, "اصلاح سند", .variant = CUI_BUTTON_OUTLINE))
@@ -3038,6 +3197,14 @@ static void reports_view(cui_ctx *ui) {
     static const char *ids[] = {"report-contacts","report-sales","report-stock",
         "report-profit","report-balance","report-trial","report-ledger",
         "report-cash","report-returns",NULL};
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+            .pad = hl_card_pad(resp_bp(ui)), .gap = 10, .bg = C_SURFACE,
+            .border = 1, .border_color = C_BORDER, .radius = 12,
+            .direction = CUI_DIRECTION_RTL) {
+        report_range_controls(ui, "report-hub", NULL);
+        text_r(ui, "بازه انتخاب‌شده روی گزارشی که باز می‌کنید اعمال می‌شود؛ خالی یعنی همه دوره‌ها. گزارش‌های وضعیت (بدهکاران، موجودی، ترازنامه، تراز آزمایشی) تا تاریخ پایان را نشان می‌دهند.",
+               12, C_MUTED, 0);
+    }
     cui_box(ui, .dir = CUI_GRID, .columns = 3,
             .min_column_width = zpx(240),
             .width = CUI_FILL, .gap = 16, .direction = CUI_DIRECTION_RTL) {
@@ -3048,7 +3215,10 @@ static void reports_view(cui_ctx *ui) {
                     .direction = CUI_DIRECTION_RTL) {
                 cui_icon(ui, CUI_ICON_CHART_BAR, 22, C_ACCENT);
                 text_r(ui, r->title, 15, C_TEXT, 1);
-                text_r(ui, "از دفتر ثبت‌شده", 12, C_MUTED, 0);
+                text_r(ui, hl_report_is_snapshot(r->id)
+                               ? "وضعیت تا تاریخ پایان بازه"
+                               : "تراکنش‌های بازه انتخاب‌شده",
+                       12, C_MUTED, 0);
                 cui_push_id(ui, r->id);
                 if (cui_button(ui, "مشاهده گزارش", .variant = CUI_BUTTON_OUTLINE))
                     go(r->id);
@@ -3073,6 +3243,17 @@ static void print_view(cui_ctx *ui) {
                  !strcmp(info.status, "draft") ? " · پیش‌نویس" : "");
     } else snprintf(line, sizeof line, "سندی برای چاپ انتخاب نشده است.");
     text_r(ui, line, 13, C_MUTED, 0);
+    if (doc_id && hl_document_info_get(A.db, doc_id, &info) == HL_OK &&
+        (info.discount > 0 || info.tax > 0)) {
+        char pct[48], disc[64], taxv[64];
+        hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
+        hl_format_money(disc, sizeof disc, info.discount);
+        hl_format_money(taxv, sizeof taxv, info.tax);
+        snprintf(line, sizeof line,
+                 "تخفیف %s · مبلغ تخفیف %s تومان · مالیات %s تومان",
+                 pct, disc, taxv);
+        text_r(ui, line, 13, C_MUTED, 0);
+    }
     cui_separator(ui);
     hl_table lt;
     if (doc_id && hl_document_lines_table(A.db, doc_id, &lt) == HL_OK) {
@@ -3141,14 +3322,12 @@ static void page_action(const HlRoute *route) {
         export_invoice_pdf_ui();
         return;
     }
-    if (!strcmp(route->kind, "report") || !strcmp(route->kind, "reports")) {
-        char path[256];
-        snprintf(path, sizeof path, "helium-%s.csv", route->id);
-        if (hl_export_route_csv(A.db, route->id, path) == HL_OK) {
-            char msg[240];
-            snprintf(msg, sizeof msg, "خروجی گزارش ذخیره شد: %.180s", path);
-            set_status_ok(msg);
-        } else go("reports");
+    if (!strcmp(route->kind, "report")) {
+        export_report_pdf_ui(route);
+        return;
+    }
+    if (!strcmp(route->kind, "reports")) {
+        set_status_ok("یک گزارش را باز کنید؛ خروجی PDF و CSV داخل صفحه گزارش است.");
         return;
     }
     if (!strcmp(route->id, "invoice-view")) {
@@ -5062,6 +5241,22 @@ int main(int argc, char **argv) {
             snprintf(A.search, sizeof A.search, "%s", argv[++i]);
             snprintf(A.focus_id, sizeof A.focus_id, "global-search");
             A.search_open = 1;
+        }
+        else if (!strcmp(argv[i], "--discount-pct") && i + 1 < argc)
+            snprintf(hl_shot_discount_pct, sizeof hl_shot_discount_pct,
+                     "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--line-price") && i + 1 < argc)
+            snprintf(hl_shot_line_price, sizeof hl_shot_line_price,
+                     "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--report-from") && i + 1 < argc) {
+            snprintf(A.report_from, sizeof A.report_from, "%s", argv[++i]);
+            hl_jalali_to_iso(A.report_from, A.report_from_iso,
+                             sizeof A.report_from_iso);
+        }
+        else if (!strcmp(argv[i], "--report-to") && i + 1 < argc) {
+            snprintf(A.report_to, sizeof A.report_to, "%s", argv[++i]);
+            hl_jalali_to_iso(A.report_to, A.report_to_iso,
+                             sizeof A.report_to_iso);
         }
         else if (!strcmp(argv[i], "--picker") && i + 1 < argc) {
             const char *pk = argv[++i];

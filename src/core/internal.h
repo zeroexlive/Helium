@@ -33,7 +33,7 @@ int hl_journal_line(hl_db *db, int64_t journal_id, const char *account_code,
                     int64_t cash_account_id);
 int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
                     int64_t warehouse_id, const char *date, const char *due,
-                    hl_money total, hl_money discount, hl_money tax,
+                    hl_money total, hl_money discount, int discount_bps, hl_money tax,
                     int64_t original_id, const char *idem, const char *note,
                     int64_t *out_id, char *number_out, size_t number_cap);
 int hl_check_open_period(hl_db *db, const char *date);

@@ -9,7 +9,7 @@
   no IME composition handling of our own (committed text only), caret
   placement in heavily mixed-direction strings is approximate, and
   multi-line note fields edit as a single logical line.
-- Printing: invoice PDF export is implemented (A4/A5/80mm thermal,
+- Printing: invoice and report PDF export are implemented (A4/A5/80mm thermal,
   multi-page with repeated table header, embedded subset Vazirmatn) via
   Cairo/Pango when those libraries are found at build time
   (`HELIUM_PDF`, default on; without them the export returns a clear
@@ -35,11 +35,17 @@
 - Invoice/payment/stock forms have searchable pickers; return source is
   chosen by document number (no source picker/eligible-lines UI yet).
   Appearance Latin-digit display and full English LTR localization are
-  partial (preference stored; brand/direction only). XLSX export, report
-  date controls, posted-document revision, and direct printing are not
-  implemented. See FEATURE_MATRIX.md for the full per-route audit.
-- Reports are correct derivations from posted ledgers but have no
-  date-range controls yet. Balance sheet groups by account group only.
+  partial (preference stored; brand/direction only). XLSX export,
+  posted-document revision, and direct printing are not implemented.
+  See FEATURE_MATRIX.md for the full per-route audit.
+- Reports: Jalali date-range filtering and report PDF export are
+  implemented. Period reports (sales/profit/ledger/cash/returns)
+  filter transactions in [from,to] inclusive; snapshot reports
+  (contacts/stock/balance/trial) are as-of the end date (start date
+  does not narrow them; the UI says so). Balance sheet groups by
+  account group only. Discount is entered as a percent (basis
+  points, half-up computed amount stored alongside); there is no
+  per-line discount.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide
