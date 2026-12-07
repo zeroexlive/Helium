@@ -35,7 +35,7 @@ label{display:block;font-size:12px;color:var(--muted);margin:12px 0 4px;font-wei
 h1{font-size:24px;margin:0;font-weight:800}h2{font-size:16px;margin:0 0 12px;font-weight:700}
 .sub{color:var(--muted);font-size:13px}
 .hidden{display:none!important}.muted{color:var(--muted)}
-.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;direction:ltr;unicode-bidi:embed}
+.mono{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;direction:ltr;unicode-bidi:embed;white-space:nowrap}
 .err{color:var(--error);min-height:24px;font-size:13px}
 .card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius-lg);
   padding:20px;margin-bottom:16px;box-shadow:0 1px 2px rgba(17,24,39,.04)}
@@ -500,7 +500,7 @@ async function refreshLicenseTable(view) {
       }));
     }
     return row([
-      monoCell(l.id), l.plan, KIND_FA[l.kind] || l.kind, pill(l.status),
+      monoCell(l.id), l.plan === "trial" ? "آزمایشی" : l.plan, KIND_FA[l.kind] || l.kind, pill(l.status),
       monoCell(l.code_hint ? "…" + l.code_hint : "—"),
       faNum(l.activations_count) + " از " + faNum(l.max_activations),
       faNum(l.duration_days) + " روز",
@@ -518,7 +518,7 @@ async function viewActs(view) {
   const card = el("div", null, "card");
   card.appendChild(el("h2", "فعال‌سازی‌ها (" + faNum(data.total) + ")"));
   const rows = data.activations.map(a => row([
-    monoCell(a.license_id), a.plan, KIND_FA[a.kind] || a.kind, pill(a.status),
+    monoCell(a.license_id), a.plan === "trial" ? "آزمایشی" : a.plan, KIND_FA[a.kind] || a.kind, pill(a.status),
     monoCell(short(a.device_id, 16)), monoCell(short(a.business_fingerprint, 16)),
     monoCell(a.business_id), fmtTime(a.issued_at), fmtTime(a.expires_at)
   ]));

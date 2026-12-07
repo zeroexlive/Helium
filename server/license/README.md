@@ -43,6 +43,9 @@ to start.
 | `HELIUM_LICENSE_SESSION_SECRET` | generated + persisted | Session cookie signing secret |
 | `HELIUM_LICENSE_DEV` | — | `1` allows password `admin` when no credentials are set (dev only) |
 | `HELIUM_LICENSE_TRUST_PROXY` | — | `1` trusts `X-Forwarded-For` for rate limiting (only behind a proxy you control) |
+| `HELIUM_LICENSE_ADMIN_TOTP_SECRET` | — | Base32 TOTP secret provisioning admin 2FA from the environment (always required; dashboard enroll/disable refused while set) |
+| `HELIUM_LICENSE_REQUIRE_2FA` | — | `1` forces 2FA enrollment before any admin API access |
+| `HELIUM_LICENSE_RESET_2FA` | — | `1` clears stored 2FA enrollment at startup (lockout recovery, audited; remove after use) |
 
 At startup the server logs its Ed25519 public key (base64, raw 32 bytes).
 Pin that key in the client (or fetch it once from `/api/v1/health` over a
@@ -137,7 +140,7 @@ Rules:
   `business_fingerprint`/`device_id` — even with a fresh install/device id.
   The only resume path is the exact same `device_id`+`business_fingerprint`
   while the trial is active. A genuinely different device+business may
-  trial. An admin can reset a claim (dashboard → Trial claims) for a
+  trial. An admin can reset a claim (dashboard → دوره‌های آزمایشی) for a
   legitimate hardware change; resetting disables the old trial license and
   allows a new claim.
 - **Identity hashes**: trial/license/heartbeat requests carry
@@ -191,12 +194,14 @@ exists for the binding. `status` is one of `active`, `trial`, `expired`,
 
 ## Admin dashboard
 
-`GET /admin` serves a self-contained dashboard (no external assets):
+`GET /admin` serves a self-contained, Persian-only RTL dashboard (no
+external assets; Helium design system, Jalali dates, Persian digits):
 overview stats, business search/list/detail, license
 list/create (code shown once)/revoke/disable/enable/extend, activations,
 trial claims list/search/reset (allow new trial),
-notification compose (broadcast or targeted)/list/deactivate, and the audit
-log. All user data is rendered via `textContent`.
+notification compose (broadcast or targeted)/list/deactivate, security
+settings (2FA), and the audit log. All user data is rendered via
+`textContent`.
 
 Auth: `POST /admin/login {"password":"…"}` sets an HttpOnly,
 SameSite=Lax session cookie (Secure over HTTPS; 12 h TTL). Mutations require
@@ -206,11 +211,50 @@ cookie client-side; a replayed cookie remains valid until expiry — rotate
 `HELIUM_LICENSE_SESSION_SECRET` (or delete `data/session_secret`) to
 invalidate all sessions immediately.
 
+### Two-factor authentication (TOTP)
+
+Admin login supports TOTP (RFC 6238: HMAC-SHA1, 30 s step, 6 digits,
+±1 step window, replay protection — each step is accepted once) plus
+one-time recovery codes (shown once at enrollment, stored hashed).
+
+- **Enroll** in the dashboard under تنظیمات امنیت (security settings):
+  confirm the password, scan the QR code (generated server-side, stdlib
+  only) or type the secret manually, then confirm with a code from the
+  authenticator app. Eight recovery codes are shown once — store them
+  safely. Disable and recovery-code regeneration require the password
+  plus a current code.
+- **Login** becomes two-step once enrolled: the password step returns
+  `two_factor_required` with a 5-minute pending session that cannot access
+  the admin API; `POST /admin/login/2fa {"code":"…"}` (CSRF header
+  required, rate-limited) completes login. A recovery code also works as
+  the second factor, exactly once. Persian/Arabic digits are accepted.
+- **Provision from env** instead: set
+  `HELIUM_LICENSE_ADMIN_TOTP_SECRET` to a base32 secret. 2FA is then
+  always required and dashboard enrollment/disable is refused until the
+  variable is removed.
+- **Require enrollment**: `HELIUM_LICENSE_REQUIRE_2FA=1` forces enrollment
+  before any admin API access (the password step returns
+  `enrollment_required` with a session that can only reach the security
+  endpoints). In dev mode (`HELIUM_LICENSE_DEV=1`) 2FA is optional unless
+  enrolled or required; if enrolled it is always required.
+- **Lockout recovery**: stop the server and run
+  `HELIUM_LICENSE_DATA_DIR=./data ./helium-license reset-2fa`, or start
+  once with `HELIUM_LICENSE_RESET_2FA=1` (then remove it). Both clear the
+  stored enrollment and write an audit entry. If the secret came from
+  `HELIUM_LICENSE_ADMIN_TOTP_SECRET`, remove that variable too.
+- The TOTP secret lives only in the 0600 store file (or the env var); it
+  is returned by the API only during enrollment and never logged.
+
 Admin JSON API (session required, CSRF on mutations):
 
 ```
 GET  /admin/me
-POST /admin/login | /admin/logout
+POST /admin/login | /admin/login/2fa | /admin/logout
+GET  /admin/api/security
+POST /admin/api/security/2fa/enroll {password,code?} -> {secret,otpauth_uri,qr_rows}
+POST /admin/api/security/2fa/confirm {code} -> {recovery_codes}
+POST /admin/api/security/2fa/disable {password,code}
+POST /admin/api/security/2fa/recovery {password,code} -> {recovery_codes}
 GET  /admin/api/stats
 GET  /admin/api/businesses?q=&limit=&offset=
 GET  /admin/api/businesses/{id}
