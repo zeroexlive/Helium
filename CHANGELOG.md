@@ -1,6 +1,18 @@
 # Changelog
 
 ## Unreleased
+- Setup layouts restyled to the approved New Layouts v2 logo + design
+  system on every setup screen (welcome, business, fiscal,
+  warehouse/cash, admin/protection, recovery key, backup/appearance
+  incl. license section card with trial chip, review, success, login
+  + login error, account selection, security/set/change/remove
+  password, restore + restore review, cancel setup, startup error,
+  connect-to-host): deep-green brand panel with Lucas's approved logo
+  on a white tile (compact logo header when stacked small), mint icon
+  tiles, stepper with mint/green-check completed + filled current,
+  info/warning/error notice tints, radius 8/12/16, Vazirmatn scale,
+  illustration/background SVGs and onboarding tokens recolored from
+  the old teal to the new greens. Setup/security logic unchanged.
 - Approved New Layouts v2 design + logo: Lucas's provided
   `helium-approved-logo.png` (two green strokes + Helium wordmark,
   cropped/downscaled, embedded as base64 text in

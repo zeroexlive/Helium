@@ -6740,14 +6740,13 @@ static void ob_action(const char *id) {
 }
 int ob_clipboard_pending = 0;
 
-/* --- Onboarding visuals: exact kit reference (style.css/pages.json) ---
+/* --- Onboarding visuals: New Layouts v2 design system ---
  * Card: width min(1160,100%) setup / 990 login-class, min-height 680,
- * grid content 1fr + brand 340px, radius 22, border --line, shadow.
- * Content padding 36x42 (login 44), gap 20. Brand: #075b59 +
- * background.svg (gradient/waves/bars drawn from the provided SVG),
- * mark tile 96px white radius22 padding10 with the provided
- * approved logo embedded (helium_mark_asset.h) on a white tile,
- * illustration.svg drawn from its exact shapes, offline pill. */
+ * content 1fr + brand 340px, radius 16, white surface on #F3F4F6.
+ * Brand: deep-green #064E3B -> primary #16A34A gradient with mint
+ * waves/bars, Lucas's approved logo (helium_mark_asset.h) on a
+ * white radius-16 tile, illustration recolored to the new greens,
+ * offline pill. Tokens: assets/tokens.json. */
 #include "../helium_mark_asset.h"
 static cui_texture logo_texture(cui_ctx *ui) {
     static cui_texture tex = 0;
@@ -6783,28 +6782,28 @@ static cui_texture logo_texture(cui_ctx *ui) {
     free(png);
     return tex;
 }
-/* illustration.svg (viewBox 340x220) drawn shape-for-shape. */
+/* illustration.svg (viewBox 340x220), recolored to New Layouts v2 greens. */
 static void ob_illustration(cui_ctx *ui, cui_rect r) {
     float sx = r.w / 340.0f, sy = r.h / 220.0f;
     #define IX(v) (r.x + (v) * sx)
     #define IY(v) (r.y + (v) * sy)
     #define IR(x,y,w,h,rad,col) cui_draw_rect(ui, (cui_rect){IX(x),IY(y),(w)*sx,(h)*sy}, CUI_CORNERS((rad)*sx), col)
-    IR(40,25,250,155,14, CUI_RGB(0xd9f6ec));
-    IR(52,37,226,130,7, CUI_RGB(0xf5fffc));
-    cui_draw_line(ui, (cui_vec2){IX(75),IY(60)}, (cui_vec2){IX(165),IY(60)}, 6*sx, CUI_RGB(0x94bfb7));
-    cui_draw_line(ui, (cui_vec2){IX(75),IY(77)}, (cui_vec2){IX(140),IY(77)}, 6*sx, CUI_RGB(0x94bfb7));
-    IR(90,117,28,34,4, CUI_RGB(0x149e8a));
-    IR(132,100,28,51,4, CUI_RGB(0x149e8a));
-    IR(174,83,28,68,4, CUI_RGB(0x149e8a));
-    IR(216,63,28,88,4, CUI_RGB(0x149e8a));
+    IR(40,25,250,155,14, CUI_RGB(0xdcfce7));
+    IR(52,37,226,130,7, CUI_RGB(0xffffff));
+    cui_draw_line(ui, (cui_vec2){IX(75),IY(60)}, (cui_vec2){IX(165),IY(60)}, 6*sx, CUI_RGB(0x86efac));
+    cui_draw_line(ui, (cui_vec2){IX(75),IY(77)}, (cui_vec2){IX(140),IY(77)}, 6*sx, CUI_RGB(0x86efac));
+    IR(90,117,28,34,4, CUI_RGB(0x86efac));
+    IR(132,100,28,51,4, CUI_RGB(0x22c55e));
+    IR(174,83,28,68,4, CUI_RGB(0x16a34a));
+    IR(216,63,28,88,4, CUI_RGB(0x064e3b));
     cui_vec2 base[] = {{IX(20),IY(182)},{IX(310),IY(182)},{IX(285),IY(199)},{IX(45),IY(199)}};
-    cui_draw_polygon(ui, base, 4, CUI_RGB(0xa6dcd0));
+    cui_draw_polygon(ui, base, 4, CUI_RGB(0xbbf7d0));
     cui_vec2 top[] = {{IX(245),IY(140)},{IX(290),IY(118)},{IX(335),IY(140)},{IX(290),IY(162)}};
-    cui_draw_polygon(ui, top, 4, CUI_RGB(0xf1cc81));
+    cui_draw_polygon(ui, top, 4, CUI_RGB(0x4ade80));
     cui_vec2 left[] = {{IX(245),IY(140)},{IX(290),IY(162)},{IX(290),IY(209)},{IX(245),IY(186)}};
-    cui_draw_polygon(ui, left, 4, CUI_RGB(0xc89c53));
+    cui_draw_polygon(ui, left, 4, CUI_RGB(0x16a34a));
     cui_vec2 right[] = {{IX(335),IY(140)},{IX(290),IY(162)},{IX(290),IY(209)},{IX(335),IY(186)}};
-    cui_draw_polygon(ui, right, 4, CUI_RGB(0xe1b76b));
+    cui_draw_polygon(ui, right, 4, CUI_RGB(0x22c55e));
     #undef IX
     #undef IY
     #undef IR
@@ -6813,11 +6812,10 @@ static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
     (void)user;
     float z = zoom_factor();
     cui_push_clip(ui, r);
-    /* background.svg: linearGradient #073e45 -> #0f9c85 (diagonal),
-     * approximated vertical; waves + translucent bars from the SVG,
+    /* Deep-green -> primary gradient; mint waves + translucent bars,
      * cover-scaled (1200x800 into the brand rect). */
     cui_draw_rect_gradient(ui, r,
-                           (cui_corners){22 * z, 0, 0, 22 * z},
+                           (cui_corners){16 * z, 0, 0, 16 * z},
                            CUI_RGB(0x064e3b), CUI_RGB(0x16a34a));
     float sc = r.w / 1200.0f > r.h / 800.0f ? r.w / 1200.0f : r.h / 800.0f;
     float ox = r.x + (r.w - 1200 * sc) / 2, oy = r.y + (r.h - 800 * sc) / 2;
@@ -6826,12 +6824,12 @@ static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
     for (int i = 0; i < 3; i++)
         cui_draw_rect(ui, (cui_rect){ox + bars_bg[i][0]*sc, oy + bars_bg[i][1]*sc,
                                      65*sc, (800-bars_bg[i][1])*sc},
-                      CUI_CORNERS(12*sc), CUI_RGBA(0xa1ead82b));
+                      CUI_CORNERS(12*sc), CUI_RGBA(0xdcfce72b));
     /* waves: M0 650 Q450 240 1200 510 V800 H0 (opacity .15) and
      * M0 750 Q500 450 1200 650 V800 H0 (opacity .18), filled strips */
     static const float waves[2][6] = {
-        {650, 450, 240, 510, 0x8ae1c926, 0},
-        {750, 500, 450, 650, 0xb9f3e22e, 0}};
+        {650, 450, 240, 510, 0xdcfce726, 0},
+        {750, 500, 450, 650, 0xbbf7d02e, 0}};
     for (int wv = 0; wv < 2; wv++) {
         cui_color col; unsigned hex = (unsigned)waves[wv][4];
         col = CUI_RGBA(hex);
@@ -6844,10 +6842,10 @@ static void brand_paint(cui_ctx *ui, cui_rect r, void *user) {
             float yy = (1-t)*(1-t)*y0 + 2*(1-t)*t*cy + t*t*y1;
             float top = oy + yy * sc;
             float bottom = r.y + r.h;
-            if (px < r.x + 22 * z) {
-                float dx = (r.x + 22 * z) - px;
-                float dy = sqrtf((22*z)*(22*z) - dx*dx);
-                bottom = r.y + r.h - 22 * z + dy;
+            if (px < r.x + 16 * z) {
+                float dx = (r.x + 16 * z) - px;
+                float dy = sqrtf((16*z)*(16*z) - dx*dx);
+                bottom = r.y + r.h - 16 * z + dy;
             }
             if (top < bottom)
                 cui_draw_rect(ui, (cui_rect){px, top, 4.5f, bottom - top},
@@ -6935,8 +6933,8 @@ static const char *ob_note_for(const char *id) {
 static void ob_field(cui_ctx *ui, const char *label, const char *id,
                      char *buf, size_t cap, const char *placeholder,
                      int rtl, int password, int show_idx) {
-    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
-        text_r(ui, label, 13, C_TEXT, 1);
+    cui_column(ui, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_TEXT, 1);
         cui_row(ui, .width = CUI_FILL, .gap = 6, .direction = CUI_DIRECTION_RTL) {
             int masked = password && !(show_idx >= 0 && A.ob.show_pw[show_idx]);
             rtl_input(ui, id, buf, cap, placeholder, CUI_FILL, 44, rtl,
@@ -6955,8 +6953,8 @@ static void ob_field(cui_ctx *ui, const char *label, const char *id,
 }
 static void ob_select(cui_ctx *ui, const char *label, const char *id,
                       const char *const *items, int n, int *idx) {
-    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
-        text_r(ui, label, 13, C_TEXT, 1);
+    cui_column(ui, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_TEXT, 1);
         cui_select(ui, id, items, n, idx, .width = CUI_FILL);
     }
 }
@@ -6987,7 +6985,8 @@ static void ob_btn_danger(cui_ctx *ui, const char *label, const char *action,
     cui_pop_disabled(ui);
     cui_pop_id(ui);
 }
-/* steps: 6 items, circle 28, label 11, current/past accent filled */
+/* Stepper (New Layouts v2): completed = mint circle + green check,
+ * current = filled primary + white number, upcoming = muted. */
 typedef struct { int step; } ObStepsPaint;
 static void ob_steps_paint(cui_ctx *ui, cui_rect r, void *user) {
     ObStepsPaint *sp = user;
@@ -6995,20 +6994,39 @@ static void ob_steps_paint(cui_ctx *ui, cui_rect r, void *user) {
                                    "مدیر", "پشتیبان", "بازبینی"};
     float z = zoom_factor();
     float seg = r.w / 6;
+    float cy = r.y + 14 * z;
+    /* connector behind circles (RTL: step 1 at right) */
+    float x1 = r.x + seg * 0.5f, x2 = r.x + r.w - seg * 0.5f;
+    cui_draw_line(ui, (cui_vec2){x1, cy}, (cui_vec2){x2, cy}, 2 * z,
+                  A.dark ? CUI_RGB(0x24473a) : CUI_RGB(0xe5e7eb));
+    if (sp->step > 1) {
+        float done_x = r.x + r.w - seg * (sp->step - 0.5f);
+        cui_draw_line(ui, (cui_vec2){done_x, cy}, (cui_vec2){x2, cy},
+                      2 * z, CUI_RGB(0x16a34a));
+    }
     for (int i = 0; i < 6; i++) {
-        /* RTL: step 1 at right */
         float cx = r.x + r.w - seg * (i + 0.5f);
         int cur = i + 1 == sp->step, past = i + 1 < sp->step;
-        cui_color bg = (cur || past) ? CUI_RGB(0x16a34a)
-                                     : (A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4));
-        cui_draw_circle(ui, (cui_vec2){cx, r.y + 14 * z}, 14 * z, bg);
-        char num[4]; snprintf(num, sizeof num, "%d", i + 1);
-        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY, 11 * z, num, -1);
-        cui_draw_text(ui, CUI_FONT_BODY, 11 * z,
-                      (cui_vec2){cx - m.width/2, r.y + 14*z - 7*z},
-                      (cur || past) ? CUI_RGB(0xffffff) : C_MUTED, num, -1);
-        m = cui_measure_text(ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY,
-                             11 * z, labels[i], -1);
+        cui_color bg = cur ? CUI_RGB(0x16a34a)
+                       : past ? (A.dark ? CUI_RGB(0x123b2a)
+                                        : CUI_RGB(0xdcfce7))
+                              : (A.dark ? CUI_RGB(0x14231d)
+                                        : CUI_RGB(0xf3f4f6));
+        cui_draw_circle(ui, (cui_vec2){cx, cy}, 14 * z, bg);
+        if (past) {
+            cui_draw_icon(ui, CUI_ICON_CHECK,
+                          (cui_rect){cx - 8 * z, cy - 8 * z, 16 * z, 16 * z},
+                          14 * z, CUI_RGB(0x16a34a));
+        } else {
+            char num[4]; snprintf(num, sizeof num, "%d", i + 1);
+            cui_text_metrics m = cui_measure_text(ui, CUI_FONT_BODY,
+                                                  11 * z, num, -1);
+            cui_draw_text(ui, CUI_FONT_BODY, 11 * z,
+                          (cui_vec2){cx - m.width/2, cy - 7 * z},
+                          cur ? CUI_RGB(0xffffff) : C_MUTED, num, -1);
+        }
+        cui_text_metrics m = cui_measure_text(
+            ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 11 * z, labels[i], -1);
         cui_draw_text(ui, cur ? CUI_FONT_MEDIUM : CUI_FONT_BODY, 11 * z,
                       (cui_vec2){cx - m.width/2, r.y + 33 * z},
                       cur ? CUI_RGB(0x16a34a) : C_MUTED, labels[i], -1);
@@ -7021,15 +7039,24 @@ static void ob_steps(cui_ctx *ui, int step) {
     cui_canvas(ui, "ob-steps", CUI_FILL, CUI_PX(15 + 28 + 5 + 16),
                ob_steps_paint, &sp, sizeof sp);
 }
-static void ob_notice(cui_ctx *ui, const char *note) {
-    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 15, .pad_y = 12,
-            .gap = 10, .bg = A.dark ? CUI_RGB(0x142329) : CUI_RGB(0xeef3f4),
-            .border = 1, .border_color = C_BORDER, .radius = 10,
-            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-        cui_icon(ui, CUI_ICON_INFO, 21, CUI_RGB(0x16a34a));
-        cui_text(ui, note, .size = 13, .color = C_MUTED,
+/* Notice box: kind 0 info (mint), 1 warning (amber), 2 error (red). */
+static void ob_notice_kind(cui_ctx *ui, const char *note, int kind) {
+    cui_color bg = kind == 2 ? (A.dark ? CUI_RGB(0x3b1d1d) : CUI_RGB(0xfee2e2))
+                   : kind == 1 ? (A.dark ? CUI_RGB(0x3a2c10) : CUI_RGB(0xfef3c7))
+                               : (A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xf0fdf4));
+    cui_color fg = kind == 2 ? C_DANGER : kind == 1 ? C_WARN
+                                                     : CUI_RGB(0x16a34a);
+    cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 16, .pad_y = 12,
+            .gap = 8, .bg = bg, .border = 1, .border_color = C_BORDER,
+            .radius = 12, .align = CUI_ALIGN_CENTER,
+            .direction = CUI_DIRECTION_RTL) {
+        cui_icon(ui, kind ? CUI_ICON_TRIANGLE_ALERT : CUI_ICON_INFO, 20, fg);
+        cui_text(ui, note, .size = 12, .color = C_MUTED,
                  .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
     }
+}
+static void ob_notice(cui_ctx *ui, const char *note) {
+    ob_notice_kind(ui, note, 0);
 }
 static int ob_small(cui_ctx *ui) {
     return bp_small(ui) || cui_viewport_size(ui).x <= 800 * zoom_factor();
@@ -7045,19 +7072,55 @@ static void ob_half_begin(cui_ctx *ui, int small) {
         .direction = CUI_DIRECTION_RTL});
 }
 static void ob_readonly(cui_ctx *ui, const char *label, const char *value) {
-    cui_column(ui, .gap = 6, .direction = CUI_DIRECTION_RTL) {
-        text_r(ui, label, 13, C_TEXT, 1);
+    cui_column(ui, .gap = 8, .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_TEXT, 1);
         cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12,
-                .height = CUI_PX(zpx(44)), .bg = C_SURFACE, .border = 1,
-                .border_color = C_BORDER, .radius = 9,
+                .height = CUI_PX(zpx(44)), .bg = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf3f4f6), .border = 1,
+                .border_color = C_BORDER, .radius = 8,
                 .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-            cui_text(ui, value, .size = 15, .color = C_TEXT,
+            cui_text(ui, value, .size = 14, .color = C_TEXT,
                      .align = CUI_TEXT_RIGHT, .direction = CUI_DIRECTION_RTL);
         }
     }
 }
+static void ob_feature(cui_ctx *ui, const char *icon, const char *title,
+                       const char *sub) {
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1), .pad = 16,
+            .gap = 8, .bg = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf0fdf4),
+            .border = 1, .border_color = C_BORDER, .radius = 12,
+            .direction = CUI_DIRECTION_RTL) {
+        cui_box(ui, .width = CUI_PX(zpx(40)), .height = CUI_PX(zpx(40)),
+                .bg = A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xdcfce7),
+                .radius = 8, .align = CUI_ALIGN_CENTER,
+                .justify = CUI_JUSTIFY_CENTER) {
+            cui_icon(ui, icon, 22, CUI_RGB(0x16a34a));
+        }
+        text_r(ui, title, 14, C_TEXT, 1);
+        text_r(ui, sub, 12, C_MUTED, 0);
+    }
+}
 static void ob_fields(cui_ctx *ui, const char *id, int small) {
-    (void)small;
+    if (!strcmp(id, "welcome")) {
+        cui_box(ui, .dir = small ? CUI_COLUMN : CUI_ROW, .width = CUI_FILL,
+                .gap = 12, .direction = CUI_DIRECTION_RTL) {
+            ob_feature(ui, CUI_ICON_BUILDING_2, "کسب‌وکار محلی",
+                       "داده‌ها روی همین دستگاه می‌مانند");
+            ob_feature(ui, CUI_ICON_WIFI, "اتصال به میزبان",
+                       "حسابداران روی شبکه محلی کار می‌کنند");
+            ob_feature(ui, CUI_ICON_FOLDER, "بازیابی پشتیبان",
+                       "شروع از نسخه پشتیبان قبلی");
+        }
+    } else if (!strcmp(id, "success") || !strcmp(id, "removed")) {
+        cui_row(ui, .width = CUI_FILL, .justify = CUI_JUSTIFY_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .width = CUI_PX(zpx(72)), .height = CUI_PX(zpx(72)),
+                    .bg = A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xdcfce7),
+                    .radius = 36, .align = CUI_ALIGN_CENTER,
+                    .justify = CUI_JUSTIFY_CENTER) {
+                cui_icon(ui, CUI_ICON_CIRCLE_CHECK, 40, CUI_RGB(0x16a34a));
+            }
+        }
+    }
     if (!strcmp(id, "connect-host")) {
         net_paths_init();
         if (!hl_net_available()) {
@@ -7176,7 +7239,26 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
         bool auto_b = A.ob.backup_auto;
         if (cui_checkbox(ui, "پشتیبان خودکار هنگام اجرای برنامه", &auto_b))
             A.ob.backup_auto = auto_b;
-        text_r(ui, "مجوز و اشتراک", 14, C_TEXT, 1);
+        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 16,
+                .gap = 12,
+                .bg = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf0fdf4),
+                .border = 1, .border_color = C_BORDER, .radius = 12,
+                .direction = CUI_DIRECTION_RTL) {
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .width = CUI_PX(zpx(36)), .height = CUI_PX(zpx(36)),
+                    .bg = A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xdcfce7),
+                    .radius = 8, .align = CUI_ALIGN_CENTER,
+                    .justify = CUI_JUSTIFY_CENTER) {
+                cui_icon(ui, CUI_ICON_BADGE_CHECK, 20, CUI_RGB(0x16a34a));
+            }
+            text_r(ui, "مجوز و اشتراک", 16, C_TEXT, 1);
+            cui_box(ui, .pad_x = 8, .pad_y = 4,
+                    .bg = A.dark ? CUI_RGB(0x123b2a) : CUI_RGB(0xdcfce7),
+                    .radius = 12, .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "آزمایشی ۱۴ روزه", 11, CUI_RGB(0x16a34a), 1);
+            }
+        }
         ob_field(ui, "نشانی سرور مجوز", "license.endpoint",
                  A.ob.lic_endpoint, sizeof A.ob.lic_endpoint,
                  HL_LICENSE_DEFAULT_ENDPOINT, 0, 0, -1);
@@ -7192,6 +7274,7 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
         }
         text_r(ui, "دوره آزمایشی پس از ثبت آنلاین روی سرور شروع می‌شود و برای هر دستگاه/کسب‌وکار یک بار است؛ اگر سرور در دسترس نباشد فقط مهلت موقت ۷۲ ساعته دارید. شناسه‌های هش‌شده دستگاه/کسب‌وکار برای جلوگیری از تکرار ارسال می‌شود؛ داده مالی ارسال نمی‌شود.",
                12, C_MUTED, 0);
+        }
         ob_pair_begin(ui, small);
         ob_half_begin(ui, small);
         static const char *themes[] = {"روشن", "تاریک", "سیستم"};
@@ -7472,7 +7555,7 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                 dispatch_action(PRIMARY[i].action, HL_ENT_NONE, 0, route->id);
         route = &ROUTES[A.route];
     }
-    /* Kit palette (style.css :root / body.dark), exact for onboarding. */
+    /* New Layouts v2 tokens for every setup layout (assets/tokens.json). */
     cui_theme *t = cui_theme_get(ui);
     t->colors[CUI_TOKEN_BACKGROUND] = A.dark ? CUI_RGB(0x0c1713) : CUI_RGB(0xf3f4f6);
     t->colors[CUI_TOKEN_SURFACE] = A.dark ? CUI_RGB(0x14231d) : CUI_RGB(0xffffff);
@@ -7486,9 +7569,9 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
     t->colors[CUI_TOKEN_BORDER_STRONG] = t->colors[CUI_TOKEN_BORDER];
     t->colors[CUI_TOKEN_ACCENT] = CUI_RGB(0x16a34a); /* approved primary */
     t->colors[CUI_TOKEN_ACCENT_STRONG] = CUI_RGB(0x064e3b);
-    t->radius_control = 9;
+    t->radius_control = 8;
     t->control_md = zpx(42);
-    t->text_body = 15;
+    t->text_body = 14;
     C_CANVAS = t->colors[CUI_TOKEN_BACKGROUND];
     C_SURFACE = t->colors[CUI_TOKEN_SURFACE];
     C_TEXT = t->colors[CUI_TOKEN_FOREGROUND];
@@ -7516,19 +7599,35 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                 .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
             cui_box(ui, .dir = CUI_ROW, .width = CUI_PX(card_w * z),
                     .min_height = 680 * z, .bg = C_SURFACE, .border = 1,
-                    .border_color = C_BORDER, .radius = 22,
+                    .border_color = C_BORDER, .radius = 16,
                     .clip = true, .direction = CUI_DIRECTION_LTR) {
                 if (!small)
                     cui_canvas(ui, "brand", CUI_PX(340 * z), CUI_FILL,
                                brand_paint, NULL, 0);
                 cui_box(ui, .dir = CUI_COLUMN, .width = CUI_GROW(1),
                         .min_height = 680 * z,
-                        .pad_x = small ? 22 : (step ? 42 : 44) * z,
-                        .pad_y = small ? 22 : (step ? 36 : 44) * z,
-                        .gap = 20, .direction = CUI_DIRECTION_RTL) {
-                    cui_text(ui, step ? "HELIUM / FIRST TIME SETUP · نمونه طراحی"
-                                      : "HELIUM / LOCAL WORKSPACE · نمونه طراحی",
-                             .size = 12, .color = A.dark ? CUI_RGB(0x22c55e)
+                        .pad_x = small ? 16 : 32 * z,
+                        .pad_y = small ? 16 : 32 * z,
+                        .gap = 16, .direction = CUI_DIRECTION_RTL) {
+                    if (small) {
+                        /* Compact brand header: logo stays visible
+                         * when the brand panel is stacked away. */
+                        cui_row(ui, .width = CUI_FILL, .gap = 12,
+                                .align = CUI_ALIGN_CENTER,
+                                .direction = CUI_DIRECTION_RTL) {
+                            cui_box(ui, .pad = 8, .bg = CUI_RGB(0xffffff),
+                                    .border = 1, .border_color = C_BORDER,
+                                    .radius = 12,
+                                    .direction = CUI_DIRECTION_RTL) {
+                                logo_canvas(ui, "ob-logo-small",
+                                            150 * z, 39 * z, 1);
+                            }
+                            text_r(ui, "حسابداری و انبارداری", 12, C_MUTED, 0);
+                        }
+                    }
+                    cui_text(ui, step ? "HELIUM · راه‌اندازی نخست"
+                                      : "HELIUM · فضای کاری محلی",
+                             .size = 11, .color = A.dark ? CUI_RGB(0x22c55e)
                                                          : CUI_RGB(0x16a34a),
                              .font = CUI_FONT_MEDIUM, .align = CUI_TEXT_RIGHT,
                              .direction = CUI_DIRECTION_RTL);
@@ -7537,7 +7636,9 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                             .direction = CUI_DIRECTION_RTL) {
                         cui_box(ui, .width = CUI_PX(42 * z),
                                 .height = CUI_PX(42 * z), .pad = 9 * z,
-                                .bg = CUI_RGB(0xdcfce7), .radius = 12,
+                                .bg = A.dark ? CUI_RGB(0x123b2a)
+                                             : CUI_RGB(0xdcfce7),
+                                .radius = 12,
                                 .align = CUI_ALIGN_CENTER,
                                 .justify = CUI_JUSTIFY_CENTER) {
                             const char *icon = CUI_ICON_BUILDING_2;
@@ -7548,34 +7649,38 @@ static void onboarding_view(cui_ctx *ui, const HlRoute *route) {
                                 icon = CUI_ICON_FOLDER;
                             cui_icon(ui, icon, 24, CUI_RGB(0x16a34a));
                         }
-                        cui_text(ui, title, .size = 28, .color = C_TEXT,
+                        cui_text(ui, title, .size = 24, .color = C_TEXT,
                                  .font = CUI_FONT_DISPLAY,
                                  .align = CUI_TEXT_RIGHT,
                                  .direction = CUI_DIRECTION_RTL);
                     }
-                    cui_text(ui, sub, .size = 15, .color = C_MUTED,
+                    cui_text(ui, sub, .size = 14, .color = C_MUTED,
                              .align = CUI_TEXT_RIGHT,
                              .direction = CUI_DIRECTION_RTL);
                     if (step) ob_steps(ui, step);
                     if (A.ob.error[0] && strcmp(route->id, "login-error"))
-                        cui_box(ui, .width = CUI_FILL, .pad_x = 15,
-                                .pad_y = 12, .bg = C_SOFT, .border = 1,
-                                .border_color = C_BORDER, .radius = 10,
-                                .direction = CUI_DIRECTION_RTL) {
-                            text_r(ui, A.ob.error, 13, C_DANGER, 0);
-                        }
+                        ob_notice_kind(ui, A.ob.error, 2);
                     else if (A.status[0])
                         text_r(ui, A.status, 12, C_ACCENT, 0);
                     /* .fields grid gap 17x20 */
                     cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
-                            .gap = 17, .direction = CUI_DIRECTION_RTL) {
+                            .gap = 16, .direction = CUI_DIRECTION_RTL) {
                         ob_fields(ui, route->id, small);
                     }
                     const char *note = ob_note_for(route->id);
-                    if (note) ob_notice(ui, note);
+                    if (note) {
+                        int kind = (!strcmp(route->id, "login-error") ||
+                                    !strcmp(route->id, "startup-error")) ? 2
+                            : (!strcmp(route->id, "recovery-key") ||
+                               !strcmp(route->id, "admin") ||
+                               !strcmp(route->id, "remove-password") ||
+                               !strcmp(route->id, "confirm-remove") ||
+                               !strcmp(route->id, "cancel-setup")) ? 1 : 0;
+                        ob_notice_kind(ui, note, kind);
+                    }
                     cui_spacer(ui);
                     ob_actions(ui, route->id);
-                    cui_text(ui, "Helium • Offline · C + CUI · این نمونه فقط مرجع طراحی است",
+                    cui_text(ui, "Helium • حسابداری و انبارداری",
                              .size = 11, .color = C_MUTED,
                              .align = CUI_TEXT_RIGHT,
                              .direction = CUI_DIRECTION_RTL);

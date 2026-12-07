@@ -122,7 +122,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Multi-business switching | partial | workspace manifest + choose/restore-to-new; login business field is prefill/display, not a full selector |
 | Auto-backup scheduling | partial | preference persisted; no background scheduler while running |
 | English LTR onboarding | partial | language choice persisted; onboarding UI remains Persian-first |
-| Reference visuals/assets | partial | kit `style.css`/`pages.json` layout replicated (1160/990x680 card, 340 brand, eyebrow/chip/steps/notice/actions/footer, kit palette light+dark); provided approved logo `helium-approved-logo.png` embedded base64 text (`src/helium_mark_asset.h`, replaces previous mark everywhere) + `illustration.svg`/`background.svg` drawn shape-for-shape, kit SVGs in `assets/onboarding/`; Vazirmatn vs reference Noto Sans Arabic, CUI select/eye-button styling differ slightly |
+| Reference visuals/assets | partial | New Layouts v2 design system on all setup layouts (1160/990x680 card radius 16, 340 deep-green brand panel, approved logo on white tile + compact logo header small, mint icon tiles, stepper mint/check completed + filled current, info/warning/error notices, license card; light+dark, 720x520 stacking); provided approved logo `helium-approved-logo.png` embedded base64 text (`src/helium_mark_asset.h`); `illustration.svg`/`background.svg`/onboarding tokens recolored to new greens; CUI select/eye-button styling differ slightly |
 
 ## Networking (LAN host + clients)
 
