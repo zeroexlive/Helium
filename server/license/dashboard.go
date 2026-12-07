@@ -99,6 +99,68 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 .recovery-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px;margin:12px 0}
 .recovery-grid div{background:var(--mint2);border:1px solid var(--border);border-radius:8px;
   padding:10px;text-align:center;font-weight:700}
+/* نمای کلی الهام‌گرفته از مراجع: کارت‌های انباشته، نمودارها، فعالیت اخیر */
+nav button .ic{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;
+  border-radius:10px;background:var(--mint2);color:var(--dark);flex:0 0 auto}
+nav button.active .ic{background:rgba(255,255,255,.22);color:#fff}
+.search-pill{display:flex;align-items:center;gap:8px;background:#fff;border:1px solid var(--border);
+  border-radius:99px;padding:4px 8px 4px 16px;min-width:min(340px,80vw)}
+.search-pill input{border:none;outline:none;padding:7px 4px;background:transparent}
+.search-pill input:focus{outline:none}
+.search-pill svg{width:17px;height:17px;stroke:var(--muted);fill:none;stroke-width:2;stroke-linecap:round;flex:0 0 auto}
+.hero h1{font-size:32px;letter-spacing:-.01em}
+.ov-grid{display:grid;grid-template-columns:repeat(12,1fr);gap:16px}
+.ov-grid>*{min-width:0}
+.span5{grid-column:span 5}.span7{grid-column:span 7}.span8{grid-column:span 8}.span4{grid-column:span 4}
+.stat-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;height:100%}
+.stat-card{background:#fff;border:1px solid var(--border);border-radius:var(--radius-lg);
+  padding:18px;box-shadow:0 1px 2px rgba(17,24,39,.04);display:flex;flex-direction:column;gap:2px}
+.stat-card .head{display:flex;align-items:center;gap:10px}
+.stat-card .ic{display:inline-flex;align-items:center;justify-content:center;width:36px;height:36px;
+  border-radius:11px;background:var(--mint);color:var(--dark)}
+.stat-card .ic svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.stat-card .l{font-weight:700;font-size:14px}
+.stat-card .n{font-size:34px;font-weight:800;line-height:1.25;color:var(--text)}
+.stat-card .foot{display:flex;align-items:center;gap:8px;margin-top:auto;padding-top:8px}
+.delta{font-size:11px;font-weight:800;border-radius:99px;padding:2px 9px;background:var(--mint);color:var(--dark);white-space:nowrap}
+.delta.down{background:#FEE2E2;color:#991B1B}
+.delta.flat{background:#E5E7EB;color:#4B5563}
+.spark{margin-inline-start:auto}
+.stack-wrap{position:relative;padding-top:34px;height:100%}
+.stack-card{position:absolute;inset-inline:14px;top:0;height:64px;border-radius:18px}
+.stack-card.back2{background:linear-gradient(120deg,#A7F3D0,#DCFCE7);transform:rotate(-3deg);top:0}
+.stack-card.back1{background:linear-gradient(120deg,#34D399,#A7F3D0);transform:rotate(1.8deg);top:17px;inset-inline:8px}
+.stack-front{position:relative;border-radius:20px;color:#fff;padding:24px;min-height:238px;height:calc(100% - 34px);
+  background:linear-gradient(135deg,var(--dark),var(--primary) 62%,#22C55E);
+  box-shadow:0 18px 34px rgba(6,78,59,.28);display:flex;flex-direction:column;overflow:hidden}
+.stack-front::after{content:"";position:absolute;width:340px;height:340px;border-radius:50%;
+  background:radial-gradient(circle,rgba(255,255,255,.28),transparent 65%);inset-inline-end:-110px;top:-150px}
+.stack-front .row1{display:flex;align-items:center;gap:10px;position:relative;z-index:1}
+.stack-front .mark{font-weight:800;font-size:18px;letter-spacing:.02em}
+.stack-front .seeall{margin-inline-start:auto;background:rgba(255,255,255,.18);border-color:transparent;color:#fff}
+.stack-front .seeall:hover{background:rgba(255,255,255,.3)}
+.stack-front .big{font-size:46px;font-weight:800;line-height:1.2;position:relative;z-index:1}
+.stack-front .lbl{opacity:.88;font-size:13px;font-weight:600;position:relative;z-index:1}
+.stack-front .mini{display:flex;gap:22px;margin-top:auto;padding-top:18px;position:relative;z-index:1;flex-wrap:wrap}
+.stack-front .mini b{font-size:19px;display:block;line-height:1.3}
+.stack-front .mini span{opacity:.85;font-size:11px;font-weight:600}
+.chart-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:8px}
+.chart-head h2{margin:0}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--muted);font-weight:600}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-inline-end:6px;vertical-align:-1px}
+.donut-wrap{display:flex;align-items:center;gap:20px;flex-wrap:wrap}
+.donut-legend{display:flex;flex-direction:column;gap:9px;font-size:13px;font-weight:600}
+.quick{display:grid;grid-template-columns:1fr;gap:10px}
+.quick button{display:flex;align-items:center;gap:12px;text-align:right;padding:14px 16px;border-radius:14px;font-weight:700}
+.quick button .ic{display:inline-flex;align-items:center;justify-content:center;width:38px;height:38px;
+  border-radius:11px;background:var(--mint);color:var(--dark);flex:0 0 auto}
+.quick button .ic svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
+.quick button small{display:block;color:var(--muted);font-weight:500;font-size:12px}
+.mini-strip{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px}
+.mini-strip .badge{background:#fff;border:1px solid var(--border);color:var(--muted)}
+.mini-strip .badge b{color:var(--dark)}
+.empty{color:var(--muted);text-align:center;padding:26px 10px;font-size:13px}
+@media (max-width:1150px){.span5,.span7,.span8,.span4{grid-column:span 12}}
 @media (max-width:860px){
   #app{grid-template-columns:1fr}
   aside{position:static;height:auto;border-inline-end:none;border-bottom:1px solid var(--border)}
@@ -140,14 +202,14 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
       <div class="sub">پنل مدیریت مجوزها</div>
     </div>
     <nav id="tabs">
-      <button data-tab="overview" class="active"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>نمای کلی</button>
-      <button data-tab="businesses"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>کسب‌وکارها</button>
-      <button data-tab="licenses"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg>مجوزها</button>
-      <button data-tab="activations"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg>فعال‌سازی‌ها</button>
-      <button data-tab="trial-claims"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>دوره‌های آزمایشی</button>
-      <button data-tab="notifications"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10 21a2 2 0 0 0 4 0"/></svg>اعلان‌ها</button>
-      <button data-tab="security"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.5 7.5-8 9-4.5-1.5-8-4.5-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg>تنظیمات امنیت</button>
-      <button data-tab="audit"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg>گزارش رویدادها</button>
+      <button data-tab="overview" class="active"><span class="ic"><svg viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg></span>نمای کلی</button>
+      <button data-tab="businesses"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg></span>کسب‌وکارها</button>
+      <button data-tab="licenses"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span>مجوزها</button>
+      <button data-tab="activations"><span class="ic"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg></span>فعال‌سازی‌ها</button>
+      <button data-tab="trial-claims"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></span>دوره‌های آزمایشی</button>
+      <button data-tab="notifications"><span class="ic"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10 21a2 2 0 0 0 4 0"/></svg></span>اعلان‌ها</button>
+      <button data-tab="security"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.5 7.5-8 9-4.5-1.5-8-4.5-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span>تنظیمات امنیت</button>
+      <button data-tab="audit"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>گزارش رویدادها</button>
     </nav>
     <div class="spacer"></div>
     <div class="foot">
@@ -156,12 +218,16 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
     </div>
   </aside>
   <main>
-    <div class="topbar">
+    <div class="topbar" id="topbar">
       <div>
-        <h1 id="page-title">نمای کلی</h1>
-        <div class="sub" id="page-sub">وضعیت مجوزها و کسب‌وکارهای هلیوم در یک نگاه</div>
+        <h1 id="page-title">داشبورد مدیریت</h1>
+        <div class="sub" id="page-sub">وضعیت مجوزها، کسب‌وکارها و دوره‌های آزمایشی هلیوم در یک نگاه</div>
       </div>
       <div class="spacer"></div>
+      <div class="search-pill">
+        <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="global-search" placeholder="جستجو در کسب‌وکارها…">
+      </div>
       <span class="badge" id="server-date"></span>
     </div>
     <p class="err" id="app-err"></p>
@@ -174,9 +240,10 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 let csrf = "";
 let currentTab = "overview";
 let enrollmentForced = false;
+let bizQuery = "";
 
 const TAB_TITLES = {
-  "overview": ["نمای کلی", "وضعیت مجوزها و کسب‌وکارهای هلیوم در یک نگاه"],
+  "overview": ["داشبورد مدیریت", "وضعیت مجوزها، کسب‌وکارها و دوره‌های آزمایشی هلیوم در یک نگاه"],
   "businesses": ["کسب‌وکارها", "کسب‌وکارهای ثبت‌شده و آخرین مراجعه آن‌ها"],
   "licenses": ["مجوزها", "ساخت، تمدید، غیرفعال‌سازی و لغو کدهای مجوز"],
   "activations": ["فعال‌سازی‌ها", "دستگاه‌های فعال‌شده با هر مجوز"],
@@ -319,9 +386,10 @@ async function render() {
   const title = TAB_TITLES[currentTab] || TAB_TITLES.overview;
   document.getElementById("page-title").textContent = title[0];
   document.getElementById("page-sub").textContent = title[1];
+  document.getElementById("topbar").classList.toggle("hero", currentTab === "overview");
   try {
     if (currentTab === "overview") await viewHome(view);
-    else if (currentTab === "businesses") await viewBiz(view);
+    else if (currentTab === "businesses") await viewBiz(view, bizQuery);
     else if (currentTab === "licenses") await viewLics(view);
     else if (currentTab === "activations") await viewActs(view);
     else if (currentTab === "trial-claims") await viewTrials(view);
@@ -331,33 +399,337 @@ async function render() {
   } catch (e) { showErr(e.message); }
 }
 
+const SVGNS = "http" + "://www.w3.org/2000/svg"; // فضای نام SVG، نه نشانی خارجی
+function svgEl(tag, attrs) {
+  const n = document.createElementNS(SVGNS, tag);
+  Object.keys(attrs || {}).forEach(k => n.setAttribute(k, attrs[k]));
+  return n;
+}
+function iconTile(shapes) {
+  const span = el("span", null, "ic");
+  const svg = svgEl("svg", {viewBox: "0 0 24 24"});
+  shapes.forEach(sh => svg.appendChild(svgEl(sh[0], sh[1])));
+  span.appendChild(svg);
+  return span;
+}
+const ICONS = {
+  biz: [["rect", {x:3,y:7,width:18,height:13,rx:2}], ["path", {d:"M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"}]],
+  lic: [["rect", {x:3,y:5,width:18,height:14,rx:2}], ["path", {d:"M3 10h18"}]],
+  trial: [["circle", {cx:12,cy:12,r:9}], ["path", {d:"M12 7v5l3 3"}]],
+  act: [["path", {d:"M13 2 4 14h6l-1 8 9-12h-6z"}]],
+  bell: [["path", {d:"M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"}], ["path", {d:"M10 21a2 2 0 0 0 4 0"}]],
+  plus: [["path", {d:"M12 5v14M5 12h14"}]]
+};
+function goTab(tab) { currentTab = tab; render(); }
+function seriesVals(series, key, days) {
+  return (series || []).slice(-days).map(d => d[key] || 0);
+}
+function deltaChip(series, key) {
+  const vals = seriesVals(series, key, 60);
+  const last = vals.slice(-30).reduce((a, b) => a + b, 0);
+  const prev = vals.slice(0, Math.max(0, vals.length - 30)).reduce((a, b) => a + b, 0);
+  if (prev === 0 && last === 0) return el("span", "بدون رویداد در ۳۰ روز گذشته", "delta flat");
+  if (prev === 0) return el("span", "تازه در ۳۰ روز گذشته", "delta");
+  const pct = Math.round((last - prev) * 100 / prev);
+  const chip = el("span", (pct >= 0 ? "↗ " : "↘ ") + faNum(Math.abs(pct)) + "٪ در ۳۰ روز",
+    "delta" + (pct < 0 ? " down" : pct === 0 ? " flat" : ""));
+  return chip;
+}
+function sparkline(values) {
+  const w = 104, h = 34, max = Math.max.apply(null, values.concat([1]));
+  const pts = values.map((v, i) => [
+    (i * (w - 4) / Math.max(1, values.length - 1) + 2).toFixed(1),
+    (h - 3 - v * (h - 8) / max).toFixed(1)
+  ]);
+  const svg = svgEl("svg", {width: w, height: h, "class": "spark", "aria-hidden": "true"});
+  const area = pts.map(p => p.join(",")).join(" ") + " " + (w - 2) + "," + h + " 2," + h;
+  svg.appendChild(svgEl("polygon", {points: area, fill: "#DCFCE7"}));
+  svg.appendChild(svgEl("polyline", {
+    points: pts.map(p => p.join(",")).join(" "),
+    fill: "none", stroke: "#16A34A", "stroke-width": "2",
+    "stroke-linecap": "round", "stroke-linejoin": "round"
+  }));
+  const last = pts[pts.length - 1];
+  if (last) svg.appendChild(svgEl("circle", {cx: last[0], cy: last[1], r: "3", fill: "#064E3B"}));
+  return svg;
+}
+function statCard(label, value, icon, series, key) {
+  const c = el("div", null, "stat-card");
+  const head = el("div", null, "head");
+  head.appendChild(iconTile(icon));
+  head.appendChild(el("span", label, "l"));
+  c.appendChild(head);
+  c.appendChild(el("div", faNum(value), "n"));
+  const foot = el("div", null, "foot");
+  foot.appendChild(deltaChip(series, key));
+  foot.appendChild(sparkline(seriesVals(series, key, 14)));
+  c.appendChild(foot);
+  return c;
+}
+const JALALI_MONTHS = ["فروردین","اردیبهشت","خرداد","تیر","مرداد","شهریور",
+  "مهر","آبان","آذر","دی","بهمن","اسفند"];
+function monthlyBuckets(series) {
+  const fmt = new Intl.DateTimeFormat("en-u-ca-persian", {year: "numeric", month: "numeric"});
+  const map = {};
+  (series || []).forEach(d => {
+    const parts = fmt.formatToParts(new Date(d.day * 1000));
+    let y = 0, m = 0;
+    parts.forEach(p => {
+      if (p.type === "year") y = parseInt(p.value, 10);
+      if (p.type === "month") m = parseInt(p.value, 10);
+    });
+    const k = y * 12 + (m - 1);
+    if (!map[k]) map[k] = {activations: 0, businesses: 0};
+    map[k].activations += d.activations || 0;
+    map[k].businesses += d.businesses || 0;
+  });
+  const nowParts = fmt.formatToParts(new Date());
+  let cy = 0, cm = 0;
+  nowParts.forEach(p => {
+    if (p.type === "year") cy = parseInt(p.value, 10);
+    if (p.type === "month") cm = parseInt(p.value, 10);
+  });
+  const cur = cy * 12 + (cm - 1);
+  const out = [];
+  for (let k = cur - 11; k <= cur; k++) {
+    const b = map[k] || {activations: 0, businesses: 0};
+    out.push({label: JALALI_MONTHS[((k % 12) + 12) % 12],
+      activations: b.activations, businesses: b.businesses, current: k === cur});
+  }
+  return out;
+}
+function monthlyChart(series) {
+  const months = monthlyBuckets(series);
+  const total = months.reduce((a, m) => a + m.activations + m.businesses, 0);
+  if (!total) return el("div", "هنوز فعال‌سازی یا ثبت کسب‌وکاری در دوازده ماه گذشته ثبت نشده است.", "empty");
+  const w = 720, h = 250, base = 214, top = 34;
+  const max = Math.max.apply(null, months.map(m => Math.max(m.activations, m.businesses)).concat([1]));
+  const step = w / months.length, bw = Math.min(34, step * 0.52);
+  const svg = svgEl("svg", {viewBox: "0 0 " + w + " " + h, width: "100%", role: "img"});
+  [0.25, 0.5, 0.75, 1].forEach(f => {
+    const y = base - f * (base - top);
+    svg.appendChild(svgEl("line", {x1: 0, x2: w, y1: y, y2: y, stroke: "#E5E7EB", "stroke-width": 1}));
+  });
+  const linePts = [];
+  months.forEach((m, i) => {
+    // RTL: newest month at the right edge, oldest at the left.
+    const cx = w - step * (i + 0.5);
+    const bh = Math.max(m.activations ? 4 : 0, m.activations * (base - top) / max);
+    svg.appendChild(svgEl("rect", {
+      x: (cx - bw / 2).toFixed(1), y: (base - bh).toFixed(1),
+      width: bw, height: bh, rx: 7,
+      fill: m.current ? "#16A34A" : "#BBF7D0"
+    }));
+    if (m.current && m.activations) {
+      const t = svgEl("text", {x: cx, y: base - bh - 10, "text-anchor": "middle",
+        "font-size": "13", "font-weight": "800", fill: "#064E3B"});
+      t.textContent = faNum(m.activations);
+      svg.appendChild(t);
+    }
+    const ly = base - Math.max(m.businesses ? 3 : 0, m.businesses * (base - top) / max);
+    linePts.push(cx.toFixed(1) + "," + ly.toFixed(1));
+    const lbl = svgEl("text", {x: cx, y: base + 22, "text-anchor": "middle",
+      "font-size": "11.5", fill: m.current ? "#064E3B" : "#6B7280",
+      "font-weight": m.current ? "800" : "500"});
+    lbl.textContent = m.label;
+    svg.appendChild(lbl);
+  });
+  svg.appendChild(svgEl("polyline", {points: linePts.join(" "), fill: "none",
+    stroke: "#064E3B", "stroke-width": "2.2", "stroke-linecap": "round", "stroke-linejoin": "round"}));
+  linePts.forEach(p => {
+    const xy = p.split(",");
+    svg.appendChild(svgEl("circle", {cx: xy[0], cy: xy[1], r: "3.2",
+      fill: "#fff", stroke: "#064E3B", "stroke-width": "2"}));
+  });
+  return svg;
+}
+function donutCard(s) {
+  const segs = [
+    ["مجوز فعال پولی", s.licenses_active_paid || 0, "#16A34A"],
+    ["دوره آزمایشی فعال", s.trial_claims_active || 0, "#4ADE80"],
+    ["لغوشده", s.licenses_revoked || 0, "#EF4444"],
+    ["غیرفعال", s.licenses_disabled || 0, "#F59E0B"]
+  ];
+  const total = segs.reduce((a, x) => a + x[1], 0);
+  const wrap = el("div", null, "donut-wrap");
+  if (!total) {
+    wrap.appendChild(el("div", "هنوز مجوزی ثبت نشده است.", "empty"));
+    return wrap;
+  }
+  const r = 62, c = 2 * Math.PI * r;
+  const svg = svgEl("svg", {width: 168, height: 168, viewBox: "0 0 168 168", role: "img"});
+  svg.appendChild(svgEl("circle", {cx: 84, cy: 84, r: r, fill: "none",
+    stroke: "#E5E7EB", "stroke-width": 20}));
+  let offset = 0;
+  segs.forEach(seg => {
+    if (!seg[1]) return;
+    const frac = seg[1] / total;
+    svg.appendChild(svgEl("circle", {cx: 84, cy: 84, r: r, fill: "none",
+      stroke: seg[2], "stroke-width": 20,
+      "stroke-dasharray": (frac * c).toFixed(1) + " " + c.toFixed(1),
+      "stroke-dashoffset": (-offset * c).toFixed(1),
+      transform: "rotate(-90 84 84)"}));
+    offset += frac;
+  });
+  const center = svgEl("text", {x: 84, y: 82, "text-anchor": "middle",
+    "font-size": "30", "font-weight": "800", fill: "#111827"});
+  center.textContent = faNum(s.licenses);
+  svg.appendChild(center);
+  const centerSub = svgEl("text", {x: 84, y: 106, "text-anchor": "middle",
+    "font-size": "11.5", fill: "#6B7280"});
+  centerSub.textContent = "همه مجوزها";
+  svg.appendChild(centerSub);
+  wrap.appendChild(svg);
+  const legend = el("div", null, "donut-legend");
+  segs.forEach(seg => {
+    const item = el("div");
+    const dot = el("i");
+    dot.style.cssText = "display:inline-block;width:10px;height:10px;border-radius:3px;" +
+      "margin-inline-end:7px;background:" + seg[2];
+    item.appendChild(dot);
+    item.appendChild(el("span",
+      seg[0] + " (" + faNum(Math.round(seg[1] * 100 / total)) + "٪) · " + faNum(seg[1])));
+    legend.appendChild(item);
+  });
+  wrap.appendChild(legend);
+  return wrap;
+}
+function chartCard(title, legendItems, body) {
+  const card = el("div", null, "card");
+  card.style.marginBottom = "0";
+  card.style.height = "100%";
+  const head = el("div", null, "chart-head");
+  head.appendChild(el("h2", title));
+  const legend = el("div", null, "legend");
+  legendItems.forEach(item => {
+    const span = el("span");
+    const dot = el("i"); dot.style.background = item[1];
+    span.appendChild(dot);
+    span.appendChild(el("span", item[0]));
+    legend.appendChild(span);
+  });
+  head.appendChild(legend);
+  card.appendChild(head);
+  card.appendChild(body);
+  return card;
+}
+
 async function viewHome(view) {
   const s = await api("/admin/api/stats");
-  const grid = el("div", null, "grid");
-  [["کسب‌وکارها", s.businesses], ["مراجعه در ۲۴ ساعت گذشته", s.businesses_seen_24h],
-   ["مراجعه در ۷ روز گذشته", s.businesses_seen_7d],
-   ["همه مجوزها", s.licenses], ["مجوزهای فعال", s.licenses_active],
-   ["دوره‌های آزمایشی", s.trials], ["مجوزهای لغوشده", s.licenses_revoked],
-   ["مجوزهای غیرفعال", s.licenses_disabled], ["فعال‌سازی‌ها", s.activations],
-   ["درخواست‌های آزمایشی", s.trial_claims],
-   ["دوره‌های آزمایشی فعال", s.trial_claims_active],
-   ["اعلان‌های فعال", s.notifications_active]
+  const series = s.series_daily || [];
+
+  const row1 = el("div", null, "ov-grid");
+  const stackCell = el("div", null, "span5");
+  const stackWrap = el("div", null, "stack-wrap");
+  stackWrap.appendChild(el("div", null, "stack-card back2"));
+  stackWrap.appendChild(el("div", null, "stack-card back1"));
+  const front = el("div", null, "stack-front");
+  const r1 = el("div", null, "row1");
+  r1.appendChild(el("span", "هلیوم", "mark"));
+  r1.appendChild(actionBtn("مشاهده همه", "seeall", async () => goTab("licenses")));
+  front.appendChild(r1);
+  front.appendChild(el("div", "مجوزهای فعال", "lbl"));
+  front.appendChild(el("div", faNum(s.licenses_active), "big"));
+  const mini = el("div", null, "mini");
+  [["کسب‌وکارها", s.businesses], ["دوره‌های آزمایشی فعال", s.trial_claims_active],
+   ["فعال‌سازی‌ها", s.activations], ["اعلان‌های فعال", s.notifications_active]
   ].forEach(pair => {
-    const c = el("div", null, "stat");
-    c.appendChild(el("div", faNum(pair[1]), "n"));
-    c.appendChild(el("div", pair[0], "l"));
-    grid.appendChild(c);
+    const d = el("div");
+    d.appendChild(el("b", faNum(pair[1])));
+    d.appendChild(el("span", pair[0]));
+    mini.appendChild(d);
   });
-  view.appendChild(grid);
-  const card = el("div", null, "card");
-  card.appendChild(el("h2", "مشخصات سرور"));
+  front.appendChild(mini);
+  stackWrap.appendChild(front);
+  stackCell.appendChild(stackWrap);
+  row1.appendChild(stackCell);
+
+  const statsCell = el("div", null, "span7");
+  const stats = el("div", null, "stat-grid");
+  stats.appendChild(statCard("کسب‌وکارها", s.businesses, ICONS.biz, series, "businesses"));
+  stats.appendChild(statCard("مجوزهای فعال", s.licenses_active, ICONS.lic, series, "licenses"));
+  stats.appendChild(statCard("دوره‌های آزمایشی فعال", s.trial_claims_active, ICONS.trial, series, "trials"));
+  stats.appendChild(statCard("فعال‌سازی‌ها", s.activations, ICONS.act, series, "activations"));
+  statsCell.appendChild(stats);
+  row1.appendChild(statsCell);
+  view.appendChild(row1);
+
+  const strip = el("div", null, "mini-strip");
+  [["مراجعه در ۲۴ ساعت گذشته", s.businesses_seen_24h],
+   ["مراجعه در ۷ روز گذشته", s.businesses_seen_7d],
+   ["همه مجوزها", s.licenses], ["درخواست‌های آزمایشی", s.trial_claims],
+   ["مجوزهای لغوشده", s.licenses_revoked], ["مجوزهای غیرفعال", s.licenses_disabled]
+  ].forEach(pair => {
+    const b = el("span", null, "badge");
+    b.appendChild(el("span", pair[0] + " "));
+    b.appendChild(el("b", faNum(pair[1])));
+    strip.appendChild(b);
+  });
+  view.appendChild(strip);
+
+  const row2 = el("div", null, "ov-grid");
+  row2.style.marginTop = "16px";
+  const chartCell = el("div", null, "span8");
+  chartCell.appendChild(chartCard("روند ماهانه فعال‌سازی و ثبت کسب‌وکار",
+    [["فعال‌سازی", "#16A34A"], ["ثبت کسب‌وکار", "#064E3B"]], monthlyChart(series)));
+  row2.appendChild(chartCell);
+  const donutCell = el("div", null, "span4");
+  donutCell.appendChild(chartCard("سهم وضعیت مجوزها", [], donutCard(s)));
+  row2.appendChild(donutCell);
+  view.appendChild(row2);
+
+  const row3 = el("div", null, "ov-grid");
+  row3.style.marginTop = "16px";
+  const actCell = el("div", null, "span8");
+  const actCard = el("div", null, "card");
+  actCard.style.marginBottom = "0";
+  actCard.style.height = "100%";
+  const actHead = el("div", null, "chart-head");
+  actHead.appendChild(el("h2", "فعالیت‌های اخیر"));
+  actHead.appendChild(actionBtn("گزارش کامل", "", async () => goTab("audit")));
+  actCard.appendChild(actHead);
+  const recent = s.recent_activity || [];
+  if (!recent.length) {
+    actCard.appendChild(el("div", "هنوز رویدادی ثبت نشده است.", "empty"));
+  } else {
+    actCard.appendChild(table(["رویداد", "جزئیات", "زمان"], recent.map(e => row([
+      el("span", ACTION_FA[e.action] || "رویداد", "pill active"),
+      monoCell(short(e.detail, 42)), fmtTime(e.at)
+    ]))));
+  }
+  actCell.appendChild(actCard);
+  row3.appendChild(actCell);
+
+  const quickCell = el("div", null, "span4");
+  const quickCard = el("div", null, "card");
+  quickCard.style.marginBottom = "0";
+  quickCard.style.height = "100%";
+  quickCard.appendChild(el("h2", "دسترسی سریع"));
+  const quick = el("div", null, "quick");
+  [["ساخت مجوز", "صدور کد مجوز تازه برای مشتری", ICONS.plus, "licenses"],
+   ["ارسال اعلان", "پیام همگانی یا هدفمند به مشتریان", ICONS.bell, "notifications"],
+   ["مشاهده کسب‌وکارها", "کسب‌وکارهای ثبت‌شده و آخرین مراجعه", ICONS.biz, "businesses"]
+  ].forEach(q => {
+    const b = el("button");
+    b.appendChild(iconTile(q[2]));
+    const txt = el("span", q[0]);
+    txt.appendChild(el("small", q[1]));
+    b.appendChild(txt);
+    b.addEventListener("click", () => goTab(q[3]));
+    quick.appendChild(b);
+  });
+  quickCard.appendChild(quick);
   const dl = el("dl", null, "kv");
+  dl.style.marginTop = "16px";
+  dl.style.gridTemplateColumns = "104px 1fr";
   dl.appendChild(el("dt", "زمان سرور"));
   dl.appendChild(el("dd", fmtTime(s.server_time)));
   dl.appendChild(el("dt", "کلید عمومی سرور"));
-  const dd = el("dd"); dd.appendChild(monoCell(s.public_key)); dl.appendChild(dd);
-  card.appendChild(dl);
-  view.appendChild(card);
+  const dd = el("dd"); dd.appendChild(monoCell(short(s.public_key, 16))); dl.appendChild(dd);
+  quickCard.appendChild(dl);
+  quickCell.appendChild(quickCard);
+  row3.appendChild(quickCell);
+  view.appendChild(row3);
 }
 
 async function viewBiz(view, query) {
@@ -897,6 +1269,12 @@ document.getElementById("logout").addEventListener("click", async () => {
 });
 document.querySelectorAll("#tabs button").forEach(b => {
   b.addEventListener("click", () => { currentTab = b.dataset.tab; render(); });
+});
+document.getElementById("global-search").addEventListener("keydown", (ev) => {
+  if (ev.key !== "Enter") return;
+  bizQuery = ev.target.value.trim();
+  currentTab = "businesses";
+  render();
 });
 boot();
 </script>

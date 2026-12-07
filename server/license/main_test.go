@@ -930,3 +930,64 @@ func TestTrialAntiCheatClaims(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminStatsSeriesAndRecentActivity(t *testing.T) {
+	e := newTestEnv(t, nil)
+	e.login()
+	now := e.now.Load() // 1_800_000_000
+	day := int64(86400)
+	err := e.srv.store.mutate(func(d *storeData) error {
+		d.Businesses = append(d.Businesses,
+			&Business{ID: "b1", FirstSeen: now - day, LastSeen: now},
+			&Business{ID: "b2", FirstSeen: now - 40*day, LastSeen: now},
+			&Business{ID: "b3", FirstSeen: now - 400*day, LastSeen: now})
+		d.Licenses = append(d.Licenses,
+			&License{ID: "l1", Kind: "paid", Status: "active", CreatedAt: now - 2*day},
+			&License{ID: "l2", Kind: "trial", Status: "active", CreatedAt: now - 2*day},
+			&License{ID: "l3", Kind: "paid", Status: "revoked", CreatedAt: now - 90*day})
+		d.Activations = append(d.Activations,
+			&Activation{ID: "a1", IssuedAt: now - 3*day},
+			&Activation{ID: "a2", IssuedAt: now - 3*day})
+		d.TrialClaims = append(d.TrialClaims,
+			&TrialClaim{ID: "t1", ClaimedAt: now - day, ExpiresAt: now + 13*day, Status: "active"})
+		d.Audit = append(d.Audit,
+			&AuditEntry{ID: "e1", At: now - 3600, Action: "license.create", Detail: "l1"},
+			&AuditEntry{ID: "e2", At: now - 60, Action: "trial.activate", Detail: "t1"})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, stats := e.admin("GET", "/admin/api/stats", nil)
+	if stats["licenses_active_paid"].(float64) != 1 || stats["licenses_active_trial"].(float64) != 1 {
+		t.Fatalf("active paid/trial split: %v", stats)
+	}
+	series, ok := stats["series_daily"].([]any)
+	if !ok || len(series) != 365 {
+		t.Fatalf("series_daily len: %v", stats["series_daily"])
+	}
+	sum := func(key string) float64 {
+		total := 0.0
+		for _, item := range series {
+			total += item.(map[string]any)[key].(float64)
+		}
+		return total
+	}
+	// b3 is older than the 365-day window and must be excluded.
+	if sum("businesses") != 2 || sum("licenses") != 3 || sum("activations") != 2 || sum("trials") != 1 {
+		t.Fatalf("series sums: businesses=%v licenses=%v activations=%v trials=%v",
+			sum("businesses"), sum("licenses"), sum("activations"), sum("trials"))
+	}
+	last := series[len(series)-1].(map[string]any)
+	if last["day"].(float64) > float64(now) || float64(now)-last["day"].(float64) >= 86400 {
+		t.Fatalf("last bucket is not today: %v now=%d", last, now)
+	}
+	recent, ok := stats["recent_activity"].([]any)
+	if !ok || len(recent) != 3 { // seeded two + admin.login
+		t.Fatalf("recent_activity: %v", stats["recent_activity"])
+	}
+	if recent[0].(map[string]any)["action"] != "admin.login" ||
+		recent[1].(map[string]any)["action"] != "trial.activate" {
+		t.Fatalf("recent activity not newest-first: %v", recent)
+	}
+}

@@ -339,11 +339,17 @@ func (s *server) adminStats(w http.ResponseWriter, r *http.Request) {
 	stats := map[string]any{"ok": true, "server_time": now, "public_key": s.pubB64}
 	s.store.view(func(d *storeData) {
 		var licActive, licRevoked, licDisabled, trials, notifActive int
+		var licActivePaid, licActiveTrial int
 		var seen24h, seen7d int
 		for _, l := range d.Licenses {
 			switch l.Status {
 			case "active":
 				licActive++
+				if l.Kind == "trial" {
+					licActiveTrial++
+				} else {
+					licActivePaid++
+				}
 			case "revoked":
 				licRevoked++
 			case "disabled":
@@ -385,6 +391,73 @@ func (s *server) adminStats(w http.ResponseWriter, r *http.Request) {
 		stats["trial_claims_active"] = claimsActive
 		stats["notifications_active"] = notifActive
 		stats["notifications"] = len(d.Notifications)
+		stats["licenses_active_paid"] = licActivePaid
+		stats["licenses_active_trial"] = licActiveTrial
+		// Daily series for the overview charts: one bucket per UTC day for
+		// the last 365 days (oldest first, today last). The dashboard
+		// aggregates these into Jalali months client-side, so bucketing
+		// here stays timezone-simple and exact.
+		const days = 365
+		todayStart := now - now%86400
+		type dayBucket struct {
+			Day         int64 `json:"day"`
+			Businesses  int   `json:"businesses"`
+			Licenses    int   `json:"licenses"`
+			Activations int   `json:"activations"`
+			Trials      int   `json:"trials"`
+		}
+		series := make([]dayBucket, days)
+		for i := range series {
+			series[i].Day = todayStart - int64(days-1-i)*86400
+		}
+		bucket := func(ts int64) int {
+			if ts <= 0 {
+				return -1
+			}
+			idx := days - 1 - int((todayStart-ts)/86400)
+			if ts > todayStart+86399 || idx < 0 || idx >= days {
+				return -1
+			}
+			return idx
+		}
+		for _, b := range d.Businesses {
+			if i := bucket(b.FirstSeen); i >= 0 {
+				series[i].Businesses++
+			}
+		}
+		for _, l := range d.Licenses {
+			if i := bucket(l.CreatedAt); i >= 0 {
+				series[i].Licenses++
+			}
+		}
+		for _, a := range d.Activations {
+			if i := bucket(a.IssuedAt); i >= 0 {
+				series[i].Activations++
+			}
+		}
+		for _, c := range d.TrialClaims {
+			if i := bucket(c.ClaimedAt); i >= 0 {
+				series[i].Trials++
+			}
+		}
+		stats["series_daily"] = series
+		// Latest audit events for the overview activity table.
+		type activity struct {
+			At     int64  `json:"at"`
+			Action string `json:"action"`
+			Detail string `json:"detail,omitempty"`
+		}
+		entries := make([]*AuditEntry, len(d.Audit))
+		copy(entries, d.Audit)
+		sort.SliceStable(entries, func(i, j int) bool { return entries[i].At > entries[j].At })
+		recent := make([]activity, 0, 10)
+		for _, e := range entries {
+			if len(recent) >= 10 {
+				break
+			}
+			recent = append(recent, activity{At: e.At, Action: e.Action, Detail: e.Detail})
+		}
+		stats["recent_activity"] = recent
 	})
 	writeJSON(w, http.StatusOK, stats)
 }
