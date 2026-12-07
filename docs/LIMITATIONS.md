@@ -59,6 +59,13 @@
   have no offline business-data copy and no DB-file sync/merge; backup
   and restore are host-local. TLS uses a self-signed host certificate
   with client fingerprint pinning. See `docs/NETWORKING.md`.
+- Licensing: the Go license server (`server/license/`) is not deployed
+  and no public endpoint exists; the compiled default is
+  `http://127.0.0.1:8090`. The 14-day `Helium` trial is server-claimed
+  (one per hashed device/business identity); offline only a 72-hour
+  provisional grace applies. Without a valid entitlement the app is
+  read-only. Local licensing is not tamper-proof against reverse
+  engineering. See `docs/LICENSING.md`.
 - First opening shows onboarding/setup or connect-to-host. No sample or predefined
   business data is shipped; a fresh install is empty until the user
   creates their business (chart-of-accounts baseline excepted).

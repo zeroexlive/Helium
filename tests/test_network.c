@@ -164,6 +164,17 @@ int main(void) {
     CHECK(hl_create_workspace(db_path, &setup) == HL_OK);
     hl_db *host = hl_open(db_path, err, sizeof err);
     CHECK(host != NULL);
+    /* Host entitlement: offline trial (unreachable endpoint). */
+    remove("helium-net-host.db.license");
+    remove("helium-net-host.db.license.key");
+    remove("helium-net-marker.dat");
+#if defined(_WIN32)
+    _putenv("HELIUM_LICENSE_MARKER=helium-net-marker.dat");
+#else
+    setenv("HELIUM_LICENSE_MARKER", "helium-net-marker.dat", 1);
+#endif
+    CHECK(hl_license_activate(host, "Helium", "http://127.0.0.1:9", 0)
+          == HL_OK);
     for (int i = 1; i <= 16; i++) {
         char user[32];
         snprintf(user, sizeof user, "acc%d", i);

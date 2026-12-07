@@ -116,6 +116,8 @@ typedef struct {
         char error[256];
         int show_pw[8];
         char selected_user[128];
+        char lic_endpoint[512], lic_code[160];
+        int lic_share;
     } ob;
     /* networking: local config separate from business DB; password
      * is held only in client_pw until the connect attempt ends. */
@@ -134,6 +136,15 @@ typedef struct {
         char lan[8][64];
         int lan_count, lan_loaded;
     } net;
+    /* licensing */
+    struct {
+        char endpoint[512], code[160];
+        int share, loaded;
+        hl_license_status status;
+        hl_server_notification notes[64];
+        int nnotes, unread, notes_loaded, endpoint_loaded;
+        int notif_req; /* 1 toggle popover */
+    } lic;
 } App;
 static App A;
 char hl_shot_discount_pct[32] = "", hl_shot_line_price[32] = "";
@@ -156,6 +167,8 @@ static void manifest_write(const char *path);
 static void net_paths_init(void);
 static int net_host_start(void);
 static int net_host_start_as(int check_role);
+static void lic_reload(void);
+static void license_view(cui_ctx *ui);
 
 static const HlRoute *route_by_id(const char *id) {
     for (int i = 0; i < ROUTE_COUNT; i++)
@@ -1070,11 +1083,11 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
             }
         }
         cui_gap(ui, 8);
-        static const struct { const char *group; const char *ids[8]; } GROUPS[] = {
+        static const struct { const char *group; const char *ids[10]; } GROUPS[] = {
             {"فضای کاری", {"dashboard","contacts","sales","purchases","returns",NULL}},
             {"کالا و انبار", {"products","inventory","warehouses","stock-ledger","stock-adjust","stock-count","stock-transfer",NULL}},
             {"مالی", {"payments","cash","expenses","cheques","accounts","journal","reports",NULL}},
-            {"مدیریت", {"settings","networking","appearance","fiscal","backup","audit","users",NULL}},
+            {"مدیریت", {"settings","networking","license","appearance","fiscal","backup","audit","users",NULL}},
         };
         cui_scroll(ui, .id = "nav-scroll", .width = CUI_FILL, .height = CUI_FILL, .gap = 2) {
             for (size_t g = 0; g < sizeof GROUPS / sizeof GROUPS[0]; g++) {
@@ -1199,6 +1212,8 @@ static void header_icons(cui_ctx *ui) {
                     go("settings");
                 if (cui_menu_item(ui, "شبکه", .icon = CUI_ICON_WIFI))
                     go("networking");
+                if (cui_menu_item(ui, "مجوز و اشتراک", .icon = CUI_ICON_SHIELD))
+                    go("license");
                 if (cui_menu_item(ui, "کاربران و دسترسی", .icon = CUI_ICON_USERS))
                     go("users");
                 if (cui_menu_item(ui, "امنیت و ورود", .icon = CUI_ICON_SHIELD))
@@ -1211,13 +1226,135 @@ static void header_icons(cui_ctx *ui) {
             }
         }
     }
-    hl_notification notes[24]; int nnotes = 0;
-    hl_notifications(A.db, notes, 24, &nnotes);
-    char bell_tip[64];
-    snprintf(bell_tip, sizeof bell_tip, "اعلان‌ها (%d)", nnotes);
-    if (cui_icon_button(ui, CUI_ICON_BELL, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+    if (!A.lic.notes_loaded && A.db) lic_reload();
+    {
+        hl_notification notes[24]; int nnotes = 0;
+        if (A.db) hl_notifications(A.db, notes, 24, &nnotes);
+        int lic_remind = A.db && A.authenticated &&
+            (!A.lic.status.can_write || A.lic.status.days_left < 4 ||
+             A.lic.status.state == HL_LIC_PROVISIONAL);
+        int total_unread = A.lic.unread + (lic_remind ? 1 : 0);
+        char bell_tip[96], bell_label[32];
+        snprintf(bell_tip, sizeof bell_tip, "مرکز اعلان‌ها (%d خوانده‌نشده)",
+                 total_unread);
+        if (total_unread > 0) {
+            char num[24];
+            hl_format_money(num, sizeof num, total_unread);
+            snprintf(bell_label, sizeof bell_label, "%s", num);
+            if (cui_button(ui, bell_label, .variant = CUI_BUTTON_OUTLINE,
+                           .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
+                           .icon = CUI_ICON_BELL, .tooltip = bell_tip))
+                cui_popover_toggle(ui, "notification-center");
+        } else if (cui_icon_button(ui, CUI_ICON_BELL,
+                        .variant = CUI_BUTTON_OUTLINE,
+                        .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                         .tooltip = bell_tip))
-        A.show_notifications = !A.show_notifications;
+            cui_popover_toggle(ui, "notification-center");
+        if (A.lic.notif_req == 1) cui_popover_toggle(ui, "notification-center");
+        A.lic.notif_req = 0;
+        float vw2 = cui_viewport_size(ui).x;
+        float pw2 = zpx(380);
+        if (vw2 > 0 && pw2 > vw2 - 24) pw2 = vw2 - 24;
+        if (pw2 < 260) pw2 = 260;
+        cui_popover(ui, "notification-center",
+                    .placement = CUI_PLACE_BOTTOM_START,
+                    .width = pw2, .pad = 12, .gap = 8) {
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                cui_row(ui, .width = CUI_FILL, .gap = 8, .wrap = true,
+                        .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    text_r(ui, "مرکز اعلان‌ها", 15, C_TEXT, 1);
+                    cui_spacer(ui);
+                    cui_push_id(ui, "notif-refresh");
+                    if (cui_button(ui, "بازخوانی", .variant = CUI_BUTTON_GHOST,
+                                   .size = CUI_SIZE_SM)) {
+                        if (A.db && !net_is_remote())
+                            hl_license_refresh(A.db);
+                        lic_reload();
+                    }
+                    cui_pop_id(ui);
+                    cui_push_id(ui, "notif-read-all");
+                    if (cui_button(ui, "خواندن همه",
+                                   .variant = CUI_BUTTON_GHOST,
+                                   .size = CUI_SIZE_SM)) {
+                        if (A.db && !net_is_remote())
+                            hl_license_notifications_mark_all_read(A.db);
+                        lic_reload();
+                    }
+                    cui_pop_id(ui);
+                }
+                if (lic_remind) {
+                    char msg[420], days[24];
+                    hl_format_money(days, sizeof days,
+                                    A.lic.status.days_left);
+                    if (!A.lic.status.can_write)
+                        snprintf(msg, sizeof msg,
+                            "مجوز: دوره آزمایشی/اشتراک تمام شده و برنامه فقط‌خواندنی است؛ هلیوم را بخرید و کد مجوز را فعال کنید.");
+                    else if (A.lic.status.state == HL_LIC_PROVISIONAL)
+                        snprintf(msg, sizeof msg,
+                            "مجوز: مهلت موقت ۷۲ ساعته فعال است (%s روز مانده)؛ برای ثبت دوره آزمایشی ۱۴ روزه به سرور مجوز وصل شوید.", days);
+                    else
+                        snprintf(msg, sizeof msg,
+                            "مجوز: فقط %s روز تا پایان دوره آزمایشی/اشتراک مانده است؛ برای ادامه هلیوم را بخرید.", days);
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                            .pad = 10, .gap = 6, .bg = C_SOFT, .radius = 8,
+                            .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, msg, 12, C_TEXT, 0);
+                        cui_push_id(ui, "notif-license");
+                        if (cui_button(ui, "مجوز و اشتراک",
+                                       .variant = CUI_BUTTON_PRIMARY,
+                                       .size = CUI_SIZE_SM))
+                            go("license");
+                        cui_pop_id(ui);
+                    }
+                }
+                for (int i = 0; i < A.lic.nnotes; i++) {
+                    hl_server_notification *n = &A.lic.notes[i];
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
+                            .pad = 10, .gap = 4,
+                            .bg = n->read ? C_SURFACE : C_SOFT,
+                            .border = 1, .border_color = C_BORDER,
+                            .radius = 8, .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, n->title[0] ? n->title : "پیام هلیوم",
+                               13, C_TEXT, 1);
+                        if (n->body[0]) text_r(ui, n->body, 12, C_MUTED, 0);
+                        if (n->url[0]) text_r(ui, n->url, 11, C_ACCENT, 0);
+                        if (!n->read && !net_is_remote()) {
+                            char scope[128];
+                            snprintf(scope, sizeof scope, "notif-read-%s",
+                                     n->id);
+                            cui_push_id(ui, scope);
+                            if (cui_button(ui, "خواندم",
+                                           .variant = CUI_BUTTON_GHOST,
+                                           .size = CUI_SIZE_SM)) {
+                                hl_license_notification_mark_read(A.db, n->id);
+                                lic_reload();
+                            }
+                            cui_pop_id(ui);
+                        }
+                    }
+                }
+                if (nnotes) {
+                    cui_separator(ui);
+                    text_r(ui, "هشدارهای کسب‌وکار", 12, C_MUTED, 1);
+                    for (int i = 0; i < nnotes; i++) {
+                        char label[380];
+                        snprintf(label, sizeof label, "%.150s — %.180s",
+                                 notes[i].title, notes[i].detail);
+                        cui_push_id_int(ui, 1000 + i);
+                        if (cui_button(ui, label,
+                                       .variant = CUI_BUTTON_GHOST,
+                                       .full_width = true))
+                            go(notes[i].route);
+                        cui_pop_id(ui);
+                    }
+                }
+                if (!lic_remind && !A.lic.nnotes && !nnotes)
+                    text_r(ui, "اعلانی نیست.", 13, C_MUTED, 0);
+            }
+        }
+    }
     if (cui_icon_button(ui, CUI_ICON_SHIELD, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                         .tooltip = "پشتیبان‌گیری"))
         dispatch_action("shell.backup", HL_ENT_NONE, 0, "shell");
@@ -1317,26 +1454,6 @@ static void header(cui_ctx *ui) {
                     cui_pop_id(ui);
                 }
                 if (!nres && !ncmd) text_r(ui, "نتیجه‌ای یافت نشد.", 13, C_MUTED, 0);
-            }
-        }
-    }
-    if (A.show_notifications) {
-        hl_notification notes[24]; int nnotes = 0;
-        hl_notifications(A.db, notes, 24, &nnotes);
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
-                .radius = P_.radius, .direction = CUI_DIRECTION_RTL) {
-            text_r(ui, "اعلان‌ها: کم‌موجودی، سررسید اسناد و چک‌ها", 13, C_TEXT, 1);
-            if (!nnotes) text_r(ui, "اعلانی نیست.", 13, C_MUTED, 0);
-            for (int i = 0; i < nnotes; i++) {
-                char label[380];
-                snprintf(label, sizeof label, "%.150s — %.180s", notes[i].title, notes[i].detail);
-                cui_push_id_int(ui, i);
-                if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                    A.show_notifications = 0;
-                    go(notes[i].route);
-                }
-                cui_pop_id(ui);
             }
         }
     }
@@ -2001,6 +2118,24 @@ static void set_status_err(void) {
         {"malformed host response", "پاسخ میزبان معتبر نیست؛ اتصال قطع شد."},
         {"host address required", "نشانی میزبان را وارد کنید."},
         {"invalid port", "درگاه باید بین ۱ تا ۶۵۵۳۵ باشد."},
+        {"license expired or not activated: read-only mode; buy Helium and activate a license to restore writing",
+         "دوره آزمایشی یا اشتراک تمام شده است؛ برنامه فقط‌خواندنی است. برای ثبت و ویرایش، هلیوم را بخرید و کد مجوز را در «مجوز و اشتراک» فعال کنید."},
+        {"license expired or not activated: read-only mode; buy Helium and activate a license on the host",
+         "مجوز میزبان تمام شده است؛ برنامه فقط‌خواندنی است. مالک باید روی سیستم میزبان هلیوم را بخرد و مجوز را فعال کند."},
+        {"trial_already_used",
+         "دوره آزمایشی قبلاً برای این دستگاه یا کسب‌وکار استفاده شده است؛ برای ادامه هلیوم را بخرید."},
+        {"trial already used; buy Helium and activate a license code",
+         "دوره آزمایشی قبلاً استفاده شده است؛ برای ادامه هلیوم را بخرید و کد مجوز را فعال کنید."},
+        {"license endpoint unreachable; paid activation needs the server",
+         "سرور مجوز در دسترس نیست؛ فعال‌سازی کد خریداری‌شده نیازمند اتصال به سرور است."},
+        {"license endpoint unreachable",
+         "سرور مجوز در دسترس نیست؛ نشانی سرور و اتصال اینترنت/شبکه را بررسی کنید."},
+        {"custom endpoint must use HTTPS (plain HTTP only for localhost)",
+         "نشانی سفارشی سرور باید HTTPS باشد؛ HTTP فقط برای localhost مجاز است."},
+        {"license file is damaged or tampered; reactivate",
+         "فایل مجوز آسیب دیده یا دست‌کاری شده است؛ برنامه فقط‌خواندنی است و باید مجوز دوباره فعال شود."},
+        {"licensing not built: OpenSSL not found",
+         "مجوز در این ساخت فعال نیست، چون OpenSSL یافت نشد."},
     };
     const char *err = hl_last_error(A.db);
     const char *fa = "عملیات انجام نشد. داده‌ها را بررسی و دوباره تلاش کنید.";
@@ -2464,6 +2599,16 @@ static void form_view(cui_ctx *ui, const HlRoute *route) {
                 if (cui_button(ui, "تنظیمات شبکه", .variant = CUI_BUTTON_PRIMARY,
                                .icon = CUI_ICON_WIFI))
                     go("networking");
+            }
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12,
+                    .gap = 8, .bg = C_SOFT, .radius = 8,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "مجوز و اشتراک", 14, C_TEXT, 1);
+                text_r(ui, "کد Helium دوره آزمایشی ۱۴ روزه را پس از ثبت روی سرور فعال می‌کند؛ بدون مجوز معتبر برنامه فقط‌خواندنی است.",
+                       12, C_MUTED, 0);
+                if (cui_button(ui, "مجوز و اشتراک", .variant = CUI_BUTTON_PRIMARY,
+                               .icon = CUI_ICON_SHIELD))
+                    go("license");
             }
             if (cui_button(ui, "ظاهر برنامه (تم، رنگ، فونت…)", .variant = CUI_BUTTON_OUTLINE))
                 go("appearance");
@@ -4301,6 +4446,139 @@ static void net_client_fields(cui_ctx *ui, const char *prefix) {
             text_r(ui, "اثر انگشت تأیید و ذخیره شده است.", 13, C_ACCENT, 1);
     }
 }
+
+/* --- Licensing: Settings -> License --- */
+static void lic_reload(void) {
+    if (!A.db) return;
+    hl_license_status_get(A.db, &A.lic.status);
+    A.lic.loaded = 1;
+    if (!A.lic.endpoint_loaded) {
+        A.lic.endpoint_loaded = 1;
+        snprintf(A.lic.endpoint, sizeof A.lic.endpoint, "%s",
+                 A.lic.status.endpoint[0] ? A.lic.status.endpoint
+                                           : HL_LICENSE_DEFAULT_ENDPOINT);
+    }
+    A.lic.share = A.lic.status.share_business;
+    A.lic.nnotes = 0;
+    A.lic.unread = 0;
+    hl_license_notifications(A.db, A.lic.notes, 64, &A.lic.nnotes,
+                             &A.lic.unread);
+    A.lic.notes_loaded = 1;
+}
+static const char *lic_state_fa(int state) {
+    switch (state) {
+    case HL_LIC_TRIAL: return "دوره آزمایشی ۱۴ روزه فعال";
+    case HL_LIC_PAID: return "اشتراک فعال";
+    case HL_LIC_PROVISIONAL: return "مهلت موقت ۷۲ ساعته (در انتظار ثبت روی سرور)";
+    case HL_LIC_EXPIRED: return "تمام‌شده — فقط‌خواندنی";
+    case HL_LIC_REVOKED: return "لغوشده — فقط‌خواندنی";
+    case HL_LIC_TAMPERED: return "فایل مجوز آسیب‌دیده — فقط‌خواندنی";
+    case HL_LIC_UNAVAILABLE: return "مجوز در این ساخت در دسترس نیست";
+    default: return "فعال نشده — فقط‌خواندنی";
+    }
+}
+static void license_view(cui_ctx *ui) {
+    if (!A.lic.loaded) lic_reload();
+    hl_license_status *ls = &A.lic.status;
+    card_begin(ui, "license-status");
+    text_r(ui, "وضعیت مجوز", 16, C_TEXT, 1);
+    {
+        char line[640], days[24], exp_fa[64] = "—";
+        hl_format_money(days, sizeof days, ls->days_left);
+        if (ls->expires_at > 0) {
+            time_t t = (time_t)ls->expires_at;
+            struct tm tmv;
+            hl_plat_localtime(&t, &tmv);
+            char iso[32];
+            strftime(iso, sizeof iso, "%Y-%m-%d", &tmv);
+            hl_fmt_date_fa(exp_fa, sizeof exp_fa, iso);
+        }
+        snprintf(line, sizeof line, "%s · طرح: %s · %s روز مانده · پایان: %s",
+                 lic_state_fa(ls->state),
+                 ls->plan[0] ? ls->plan : "—", days, exp_fa);
+        text_r(ui, line, 14, ls->can_write ? C_ACCENT : C_TEXT, 1);
+    }
+    if (!ls->can_write)
+        text_r(ui, "برنامه فقط‌خواندنی است: مشاهده، جست‌وجو، گزارش، خروجی PDF/CSV و پشتیبان‌گیری ممکن است؛ ثبت و ویرایش ممکن نیست. برای ادامه هلیوم را بخرید و کد مجوز را فعال کنید.",
+               13, C_TEXT, 0);
+    else if (ls->state == HL_LIC_PROVISIONAL)
+        text_r(ui, "مهلت موقت فقط برای رسیدن به سرور مجوز است. دوره آزمایشی کامل ۱۴ روزه پس از ثبت آنلاین روی سرور شروع می‌شود و برای هر دستگاه/کسب‌وکار فقط یک بار است.",
+               13, C_TEXT, 0);
+    else if (ls->days_left < 4)
+        text_r(ui, "کمتر از ۴ روز تا پایان مانده است؛ برای ادامه هلیوم را بخرید و کد مجوز جدید را فعال کنید.",
+               13, C_TEXT, 0);
+    if (net_is_remote())
+        text_r(ui, "این سیستم حسابدار شبکه است و مجوز سیستم میزبان را به ارث می‌برد؛ فعال‌سازی باید روی میزبان انجام شود.",
+               12, C_MUTED, 0);
+    card_end(ui);
+    card_begin(ui, "license-activate");
+    text_r(ui, "فعال‌سازی", 16, C_TEXT, 1);
+    text_r(ui, "نشانی سرور مجوز (API)", 12, C_MUTED, 0);
+    rtl_input(ui, "license-endpoint", A.lic.endpoint,
+              sizeof A.lic.endpoint, HL_LICENSE_DEFAULT_ENDPOINT,
+              CUI_FILL, 40, 0, 0, 0);
+    text_r(ui, "کد آزمایشی Helium یا کد مجوز خریداری‌شده", 12, C_MUTED, 0);
+    rtl_input(ui, "license-code", A.lic.code, sizeof A.lic.code,
+              "Helium", CUI_FILL, 40, 0, 0, 0);
+    {
+        bool share = A.lic.share != 0;
+        if (cui_checkbox(ui,
+            "ارسال اطلاعات کسب‌وکار به سرور مجوز (نام کسب‌وکار، مالک، تلفن، شناسه مالیاتی و نشانی، فقط برای شناسایی و پشتیبانی)",
+            &share))
+            A.lic.share = share;
+    }
+    text_r(ui, "برای جلوگیری از استفاده تکراری از دوره آزمایشی، شناسه‌های هش‌شده دستگاه و کسب‌وکار (بدون شماره سریال یا داده مالی) به سرور ارسال می‌شود. نشانی سفارشی باید HTTPS باشد؛ HTTP فقط برای localhost مجاز است. تغییر نشانی، کلید سرور را دوباره ثبت می‌کند.",
+           12, C_MUTED, 0);
+    cui_row(ui, .width = CUI_FILL, .gap = 10, .wrap = true,
+            .direction = CUI_DIRECTION_RTL) {
+        cui_push_disabled(ui, net_is_remote() || !A.lic.code[0]);
+        cui_push_id(ui, "license-activate");
+        if (cui_button(ui, "فعال‌سازی", .variant = CUI_BUTTON_PRIMARY,
+                       .icon = CUI_ICON_SHIELD)) {
+            if (hl_license_activate(A.db, A.lic.code, A.lic.endpoint,
+                                    A.lic.share) == HL_OK) {
+                A.lic.code[0] = 0;
+                lic_reload();
+                set_status_ok(A.lic.status.state == HL_LIC_PROVISIONAL
+                    ? "مهلت موقت ۷۲ ساعته فعال شد؛ برای ثبت دوره آزمایشی ۱۴ روزه به سرور مجوز وصل شوید."
+                    : "مجوز فعال شد.");
+            } else set_status_err();
+        }
+        cui_pop_id(ui);
+        cui_pop_disabled(ui);
+        cui_push_id(ui, "license-test");
+        if (cui_button(ui, "آزمایش سرور", .variant = CUI_BUTTON_OUTLINE)) {
+            if (hl_license_test_endpoint(A.db, A.lic.endpoint) == HL_OK)
+                set_status_ok("سرور مجوز در دسترس است.");
+            else set_status_err();
+        }
+        cui_pop_id(ui);
+        cui_push_disabled(ui, net_is_remote());
+        cui_push_id(ui, "license-save-endpoint");
+        if (cui_button(ui, "ذخیره نشانی و رضایت",
+                       .variant = CUI_BUTTON_OUTLINE)) {
+            if (hl_license_configure(A.db, A.lic.endpoint,
+                                     A.lic.share) == HL_OK) {
+                lic_reload();
+                set_status_ok("تنظیمات مجوز ذخیره شد.");
+            } else set_status_err();
+        }
+        cui_pop_id(ui);
+        cui_push_id(ui, "license-refresh");
+        if (cui_button(ui, "بازخوانی از سرور",
+                       .variant = CUI_BUTTON_OUTLINE,
+                       .icon = CUI_ICON_REFRESH_CW)) {
+            if (hl_license_refresh(A.db) == HL_OK) {
+                lic_reload();
+                set_status_ok("وضعیت مجوز و اعلان‌ها بازخوانی شد.");
+            } else set_status_err();
+        }
+        cui_pop_id(ui);
+        cui_pop_disabled(ui);
+    }
+    card_end(ui);
+}
+
 static void networking_view(cui_ctx *ui) {
     net_paths_init();
     if (!hl_net_available()) {
@@ -4811,6 +5089,24 @@ static void ob_action(const char *id) {
         snprintf(A.auth_user, sizeof A.auth_user, "%s", A.ob.admin_user);
         A.authenticated = 1;
         A.locked = 0;
+        if (A.ob.lic_code[0]) {
+            if (hl_license_activate(A.db, A.ob.lic_code,
+                                    A.ob.lic_endpoint[0]
+                                        ? A.ob.lic_endpoint : NULL,
+                                    A.ob.lic_share) == HL_OK) {
+                lic_reload();
+                set_status_ok(A.lic.status.state == HL_LIC_PROVISIONAL
+                    ? "مهلت موقت ۷۲ ساعته فعال شد؛ برای ثبت دوره آزمایشی به سرور مجوز وصل شوید."
+                    : "مجوز فعال شد.");
+            } else set_status_err();
+            ob_wipe_buf(A.ob.lic_code, sizeof A.ob.lic_code);
+        } else {
+            hl_license_configure(A.db,
+                                 A.ob.lic_endpoint[0]
+                                     ? A.ob.lic_endpoint : NULL,
+                                 A.ob.lic_share);
+            lic_reload();
+        }
         ob_go("success");
     } else if (!strcmp(id, "review.back")) ob_go("setup-backup");
     else if (!strcmp(id, "review.cancel")) ob_cancel_setup("review");
@@ -5526,6 +5822,22 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
         bool auto_b = A.ob.backup_auto;
         if (cui_checkbox(ui, "پشتیبان خودکار هنگام اجرای برنامه", &auto_b))
             A.ob.backup_auto = auto_b;
+        text_r(ui, "مجوز و اشتراک", 14, C_TEXT, 1);
+        ob_field(ui, "نشانی سرور مجوز", "license.endpoint",
+                 A.ob.lic_endpoint, sizeof A.ob.lic_endpoint,
+                 HL_LICENSE_DEFAULT_ENDPOINT, 0, 0, -1);
+        ob_field(ui, "کد آزمایشی یا مجوز (Helium = آزمایشی ۱۴ روزه)",
+                 "license.code", A.ob.lic_code, sizeof A.ob.lic_code,
+                 "Helium", 0, 0, -1);
+        {
+            bool share = A.ob.lic_share != 0;
+            if (cui_checkbox(ui,
+                "ارسال اطلاعات کسب‌وکار به سرور مجوز برای شناسایی و پشتیبانی",
+                &share))
+                A.ob.lic_share = share;
+        }
+        text_r(ui, "دوره آزمایشی پس از ثبت آنلاین روی سرور شروع می‌شود و برای هر دستگاه/کسب‌وکار یک بار است؛ اگر سرور در دسترس نباشد فقط مهلت موقت ۷۲ ساعته دارید. شناسه‌های هش‌شده دستگاه/کسب‌وکار برای جلوگیری از تکرار ارسال می‌شود؛ داده مالی ارسال نمی‌شود.",
+               12, C_MUTED, 0);
         ob_pair_begin(ui, small);
         ob_half_begin(ui, small);
         static const char *themes[] = {"روشن", "تاریک", "سیستم"};
@@ -6133,7 +6445,42 @@ static void frame(cui_ctx *ui) {
                         if (!open) dispatch_action("dirty-dialog.stay",
                                                    HL_ENT_NONE, 0, route->id);
                     }
+                    if (A.authenticated && A.db) {
+                        if (!A.lic.loaded) lic_reload();
+                        hl_license_status *ls = &A.lic.status;
+                        if ((!ls->can_write || ls->days_left < 4 ||
+                             ls->state == HL_LIC_PROVISIONAL) &&
+                            strcmp(route->id, "license")) {
+                            char msg[512], days[24];
+                            hl_format_money(days, sizeof days, ls->days_left);
+                            if (!ls->can_write)
+                                snprintf(msg, sizeof msg,
+                                    "برنامه فقط‌خواندنی است: دوره آزمایشی/اشتراک تمام شده است. مشاهده، گزارش و خروجی ممکن است؛ برای ثبت و ویرایش هلیوم را بخرید و کد مجوز را فعال کنید.");
+                            else if (ls->state == HL_LIC_PROVISIONAL)
+                                snprintf(msg, sizeof msg,
+                                    "مهلت موقت ۷۲ ساعته فعال است (%s روز مانده)؛ برای ثبت دوره آزمایشی ۱۴ روزه به سرور مجوز وصل شوید.", days);
+                            else
+                                snprintf(msg, sizeof msg,
+                                    "فقط %s روز تا پایان دوره آزمایشی/اشتراک مانده است؛ برای ادامه هلیوم را بخرید.", days);
+                            cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL,
+                                    .pad = 12, .gap = 10, .wrap = true,
+                                    .bg = C_SOFT, .radius = 8,
+                                    .align = CUI_ALIGN_CENTER,
+                                    .direction = CUI_DIRECTION_RTL) {
+                                text_r(ui, msg, 13, C_TEXT, 1);
+                                cui_spacer(ui);
+                                cui_push_id(ui, "license-banner");
+                                if (cui_button(ui, "مجوز و اشتراک",
+                                               .variant = CUI_BUTTON_PRIMARY,
+                                               .size = CUI_SIZE_SM,
+                                               .icon = CUI_ICON_SHIELD))
+                                    go("license");
+                                cui_pop_id(ui);
+                            }
+                        }
+                    }
                     if (!strcmp(route->id, "networking")) networking_view(ui);
+                    else if (!strcmp(route->id, "license")) license_view(ui);
                     else if (!strcmp(route->id, "appearance")) appearance_view(ui);
                     else if (!strcmp(route->id, "contact")) contact_view(ui);
                     else if (!strcmp(route->kind, "dashboard")) dashboard(ui);
@@ -6182,6 +6529,8 @@ int main(int argc, char **argv) {
     const char *pdf_doc = NULL, *pdf_path = NULL;
     int pdf_page = HL_PAGE_A4, route_explicit = 0, zoom_arg = 0, dark_arg = 0;
     int net_host_port_arg = 0;
+    const char *lic_activate_arg = NULL, *lic_endpoint_arg = NULL;
+    int lic_share_arg = -1, lic_status_arg = 0, lic_refresh_arg = 0;
     const char *connect_host_arg = NULL, *connect_user_arg = NULL;
     const char *connect_fp_arg = NULL;
     int connect_port_arg = 0;
@@ -6202,6 +6551,14 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dark")) { A.dark = 1; dark_arg = 1; }
         else if (!strcmp(argv[i], "--nav-open")) A.nav_open = 1;
         else if (!strcmp(argv[i], "--profile-menu")) A.profile_menu_req = 1; /* dev/screenshot preset */
+        else if (!strcmp(argv[i], "--notifications-open")) A.lic.notif_req = 1;
+        else if (!strcmp(argv[i], "--license-activate") && i + 1 < argc)
+            lic_activate_arg = argv[++i];
+        else if (!strcmp(argv[i], "--license-endpoint") && i + 1 < argc)
+            lic_endpoint_arg = argv[++i];
+        else if (!strcmp(argv[i], "--license-share")) lic_share_arg = 1;
+        else if (!strcmp(argv[i], "--license-status")) lic_status_arg = 1;
+        else if (!strcmp(argv[i], "--license-refresh")) lic_refresh_arg = 1;
         else if (!strcmp(argv[i], "--net-host-port") && i + 1 < argc)
             net_host_port_arg = atoi(argv[++i]); /* dev/screenshot preset */
         else if (!strcmp(argv[i], "--connect-host") && i + 1 < argc)
@@ -6285,6 +6642,10 @@ int main(int argc, char **argv) {
     }
     snprintf(A.db_path, sizeof A.db_path, "%s", db_path);
     A.ob.remember = 1;
+    snprintf(A.ob.lic_endpoint, sizeof A.ob.lic_endpoint, "%s",
+             HL_LICENSE_DEFAULT_ENDPOINT);
+    snprintf(A.lic.endpoint, sizeof A.lic.endpoint, "%s",
+             HL_LICENSE_DEFAULT_ENDPOINT);
     prefs_defaults();
     net_paths_init();
     /* Startup state machine: inspect without modifying. No workspace
@@ -6360,6 +6721,24 @@ int main(int argc, char **argv) {
         hl_close(A.db);
         return 0;
     }
+    if ((lic_activate_arg || lic_status_arg || lic_refresh_arg) && A.db) {
+        int rc = HL_OK;
+        if (lic_activate_arg)
+            rc = hl_license_activate(A.db, lic_activate_arg,
+                                     lic_endpoint_arg, lic_share_arg);
+        else if (lic_refresh_arg)
+            rc = hl_license_refresh(A.db);
+        hl_license_status ls;
+        hl_license_status_get(A.db, &ls);
+        printf("license state=%d can_write=%d days_left=%d plan=%s "
+               "expires=%lld endpoint=%s detail=%s\n",
+               ls.state, ls.can_write, ls.days_left, ls.plan,
+               (long long)ls.expires_at, ls.endpoint, ls.detail);
+        if (rc != HL_OK)
+            fprintf(stderr, "helium: %s\n", hl_last_error(A.db));
+        hl_close(A.db);
+        return rc == HL_OK ? 0 : 1;
+    }
     if (client_mode) {
         /* already routed to connect-host / connected dashboard */
     } else if (ws.state == HL_START_ERROR) {
@@ -6407,6 +6786,13 @@ int main(int argc, char **argv) {
                      net_host_port_arg);
         if (!net_host_start_as(0))
             set_status_ok(A.net.error);
+    }
+    if (!client_mode && A.db && hl_is_configured(A.db)) {
+        lic_reload();
+        if (A.lic.status.state == HL_LIC_PROVISIONAL ||
+            A.lic.status.share_business) {
+            if (hl_license_refresh(A.db) == HL_OK) lic_reload();
+        }
     }
     prefs_load();
     if (dark_arg) { A.prefs.theme_mode = 1; A.dark = 1; }

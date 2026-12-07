@@ -1,6 +1,20 @@
 # Changelog
 
 ## Unreleased
+- Licensing: Go license server with embedded admin dashboard in
+  `server/license/` (businesses, license codes shown once/hash-only,
+  activations, trial claims, broadcast/targeted notifications, audit;
+  Ed25519-signed entitlements; Docker/compose; not deployed). Desktop:
+  setup + Settings → مجوز و اشتراک endpoint (default
+  `http://127.0.0.1:8090`, HTTPS required except localhost) and code
+  activation; `Helium` = server-claimed 14-day trial, once per hashed
+  device/business identity (reinstall-proof, admin reset), 72-hour
+  offline provisional grace with disclosed marker; expired/no
+  entitlement = read-only enforced in core + host RPC; encrypted
+  AES-256-GCM entitlement file with anti-clock-rollback; <4-day
+  reminder banner + notification-center bell popover with server
+  messages; consented business-info heartbeat (never financial data).
+  See `docs/LICENSING.md`.
 - Networking: host-authoritative LAN multi-user in Settings → شبکه.
   One system hosts its SQLite workspace over an embedded OpenSSL TLS
   server with typed RPC; authenticated accountant clients have no

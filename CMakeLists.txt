@@ -116,7 +116,7 @@ endif()
 
 add_library(helium-core STATIC
   src/core/db.c src/core/posting.c src/core/query.c
-  src/core/pdf.c src/core/spec.c src/core/auth.c src/core/net.c)
+  src/core/pdf.c src/core/spec.c src/core/auth.c src/core/net.c src/core/license.c)
 target_include_directories(helium-core PUBLIC include)
 include(GNUInstallDirs)
 # The schema SQL file is read at runtime, never embedded. These are
@@ -251,6 +251,17 @@ if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
   target_compile_options(helium-network-test PRIVATE -UNDEBUG)
 endif()
 add_test(NAME network COMMAND helium-network-test)
+add_executable(helium-license-test tests/test_license.c)
+target_link_libraries(helium-license-test PRIVATE helium-core)
+helium_defaults(helium-license-test)
+if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+  target_compile_options(helium-license-test PRIVATE -UNDEBUG)
+endif()
+add_test(NAME license COMMAND helium-license-test)
+if(HELIUM_SANITIZERS)
+  set_tests_properties(license PROPERTIES ENVIRONMENT
+    "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")
+endif()
 if(HELIUM_SANITIZERS)
   set_tests_properties(network PROPERTIES ENVIRONMENT
     "LSAN_OPTIONS=suppressions=${CMAKE_SOURCE_DIR}/tests/lsan.supp")

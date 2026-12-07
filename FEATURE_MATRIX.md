@@ -134,3 +134,13 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Remote GUI coverage | partial | Remote core proxy covers dashboard/search/tables/reports/pickers/documents/master data/invoices/payments/stock/cheques/journals/settings/users/password/PDF bytes; backup/restore host-local; appearance/network config local |
 | Client caching | implemented | Short-TTL read cache with host version invalidation; mutations never cached |
 | Docs | implemented | `docs/NETWORKING.md` host/client setup, LAN-only warning, firewall, backup responsibility, security model/limits |
+
+## Licensing
+
+| Capability | Status | Evidence / gap |
+|---|---|---|
+| Go license server + admin dashboard | implemented, tested | `server/license/` stdlib-only, atomic JSON store, Ed25519 entitlements, businesses/licenses/activations/trial-claims/notifications/audit; `go vet` + 13 Go tests; not deployed |
+| Server-claimed 14-day trial (`Helium`) | implemented, tested | One online claim per hashed device/business identity; reinstall/same-business second trial refused; 72h offline provisional + disclosed marker; admin reset |
+| Read-only enforcement | implemented, tested | Core mutating APIs + host RPC deny writes without entitlement; reads/reports/PDF/backup allowed; `tests/test_license.c` |
+| Setup/Settings license UI + notification center | implemented | Endpoint (HTTPS except localhost), code activation, consent disclosure, days-left/<4-day reminder, bell popover with server messages |
+| Docs | implemented | `docs/LICENSING.md`, `server/license/README.md` |

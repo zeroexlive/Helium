@@ -1,0 +1,251 @@
+# Helium License Server
+
+Standalone Go (standard library only) backend for Helium licensing, trials,
+business registration/heartbeats, notifications, and an embedded admin
+dashboard. It is the server counterpart of the Helium desktop client's
+licensing protocol; the client verifies entitlements offline with the
+server's Ed25519 public key.
+
+## Run
+
+```sh
+# 1. Create an admin password hash (password is read from stdin):
+go run . hash-password
+# -> pbkdf2-sha256$210000$<salt>$<hash>
+
+# 2. Start the server:
+HELIUM_LICENSE_ADMIN_PASSWORD_HASH='pbkdf2-sha256$210000$...' \
+HELIUM_LICENSE_DATA_DIR=./data \
+go run .
+# listening on :8090, dashboard at http://localhost:8090/admin
+```
+
+Or with Docker:
+
+```sh
+export HELIUM_LICENSE_ADMIN_PASSWORD_HASH='pbkdf2-sha256$...'
+docker compose up -d --build
+```
+
+For local development only, `HELIUM_LICENSE_DEV=1` (with no password hash or
+token set) enables the password `admin` and prints a loud warning. Never use
+it in production. With neither credentials nor dev mode, the server refuses
+to start.
+
+## Configuration (environment)
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HELIUM_LICENSE_ADDR` | `:8090` | Listen address |
+| `HELIUM_LICENSE_DATA_DIR` | `./data` | State, signing key, session secret |
+| `HELIUM_LICENSE_ADMIN_PASSWORD_HASH` | — | `sha256:<hex>` or `pbkdf2-sha256$iter$saltb64$hashb64` |
+| `HELIUM_LICENSE_ADMIN_TOKEN` | — | Alternative: a long random token used as the admin password |
+| `HELIUM_LICENSE_SESSION_SECRET` | generated + persisted | Session cookie signing secret |
+| `HELIUM_LICENSE_DEV` | — | `1` allows password `admin` when no credentials are set (dev only) |
+| `HELIUM_LICENSE_TRUST_PROXY` | — | `1` trusts `X-Forwarded-For` for rate limiting (only behind a proxy you control) |
+
+At startup the server logs its Ed25519 public key (base64, raw 32 bytes).
+Pin that key in the client (or fetch it once from `/api/v1/health` over a
+trusted channel); entitlements are only trustworthy against a pinned key.
+
+## Data directory
+
+```
+data/
+  store.json        all state (0600)
+  store.json.bak    previous good state (0600)
+  signing_key       Ed25519 private key, base64 (0600) — back this up, keep it secret
+  session_secret    generated session secret (0600), if env secret not set
+```
+
+Back up the whole directory. Losing `signing_key` means previously issued
+entitlements will not verify against a new key; leaking it means anyone can
+forge licenses.
+
+### Why a JSON file store?
+
+The expected scale is a single-operator license server: businesses,
+licenses, activations, notifications, and an audit log — thousands of
+records, low write rate (activations/heartbeats). A single JSON document
+with a mutex, atomic temp-file + fsync + rename persistence, a `.bak` of the
+previous good state, and rollback on persist failure gives durable,
+concurrent-safe, restart-persistent state with zero external dependencies
+and trivial backup/inspection. It is not a multi-instance or high-write
+database: run exactly one server process per data directory. If scale ever
+demands it, the store layer (`store.go`) is the single place to swap in
+SQLite/Postgres.
+
+## Protocol
+
+All responses are JSON. Errors are generic: `{"ok":false,"error":"<code>"}`.
+Request bodies are capped at 64 KiB. Per-IP rate limiting applies
+(600 req/min general, 10 logins/5 min).
+
+### `GET /api/v1/health`
+
+```json
+{"ok":true,"version":"1","public_key":"<base64 raw 32-byte Ed25519>","server_time":1234567890}
+```
+
+### Activation: `POST /api/v1/trial/activate`, `/api/v1/license/activate`, `/api/v1/license/renew`
+
+Request:
+
+```json
+{
+  "code": "HELIUM-XXXX-XXXX-XXXX-XXXX",
+  "device_id": "…",
+  "business_fingerprint": "…",
+  "device_fingerprint": "<hex hash>",
+  "device_signals": ["<hex hash>", "…"],
+  "business_identity_hashes": ["<hex hash>", "…"],
+  "consent": true,
+  "business": {"name":"…","owner_name":"…","username":"…","phone":"…",
+               "tax_id":"…","address":"…","os":"…","app_version":"…"}
+}
+```
+
+Response:
+
+```json
+{"ok":true,"entitlement":"<b64url(payloadJSON)>.<b64url(ed25519sig)>",
+ "plan":"pro","kind":"paid","expires_at":1234567890,
+ "server_time":1234567890,"public_key":"…"}
+```
+
+Entitlement payload (signature is over the raw payload JSON bytes;
+base64url is unpadded):
+
+```json
+{"v":1,"license_id":"lic_000001","plan":"pro","kind":"paid",
+ "device_id":"…","business_fingerprint":"…",
+ "issued_at":1234567890,"expires_at":1234567890,"features":["write"]}
+```
+
+Rules:
+
+- **Trial**: code is exactly `Helium` (trimmed, case-insensitive), 14 days,
+  `kind:"trial"`, `plan:"trial"`. The full trial is **server-claimed only**:
+  each claim is a first-class server record (`id`, `device_fingerprint`,
+  `device_signals[]`, `business_identity_hashes[]`, `business_fingerprint`,
+  `device_id`, `claimed_at`, `expires_at`, `status`
+  `active|reset|expired`, `license_id`), so deleting local client state or
+  reinstalling does not reset it. `device_fingerprint` (hex hash) is
+  required for a trial claim. A second trial is refused atomically if any
+  non-reset claim matches on exact `device_fingerprint`, **≥2 overlapping
+  `device_signals`**, any `business_identity_hash`, or the same
+  `business_fingerprint`/`device_id` — even with a fresh install/device id.
+  The only resume path is the exact same `device_id`+`business_fingerprint`
+  while the trial is active. A genuinely different device+business may
+  trial. An admin can reset a claim (dashboard → Trial claims) for a
+  legitimate hardware change; resetting disables the old trial license and
+  allows a new claim.
+- **Identity hashes**: trial/license/heartbeat requests carry
+  `device_fingerprint` (hex hash), `device_signals` (array of hex hashes,
+  domain-separated client-side), and `business_identity_hashes` (array of
+  hex hashes of normalized tax/phone/business-name+owner). The server
+  validates hex format (16–128 hex chars, ≤64 per array) and stores **only
+  the hashes** — raw serials/MACs/tax ids are never sent, stored, or
+  logged; non-hex values are rejected with `invalid_request`.
+- **Paid codes**: `HELIUM-XXXX-XXXX-XXXX-XXXX` (80 bits of entropy). Only
+  the SHA-256 hash of the normalized code is stored; the plaintext is shown
+  once at creation in the dashboard. Code entry is case-insensitive and
+  hyphens/spaces are optional.
+- Activation binds `device_id` + `business_fingerprint`. Re-activating the
+  same binding with the same code returns the existing entitlement without
+  consuming a slot or extending expiry. New bindings count against
+  `max_activations` (default 1).
+- **Renew** with a new code extends from `max(now, current expiry for the
+  same binding)` plus the new code's duration.
+- Revoked/disabled licenses refuse activation and heartbeat entitlement.
+- Business details are stored only when `consent` is true; otherwise only
+  ids/status/last-seen are kept (and previously stored details are cleared).
+
+Error codes: `invalid_request`, `invalid_json`, `request_too_large`,
+`invalid_code`, `trial_already_used`, `max_activations_reached`,
+`license_revoked`, `license_disabled`, `license_expired`, `rate_limited`.
+
+### `POST /api/v1/business/heartbeat`
+
+```json
+{"device_id":"…","business_fingerprint":"…",
+ "device_fingerprint":"<hex hash>","device_signals":["<hex hash>"],
+ "business_identity_hashes":["<hex hash>"],"consent":true,
+ "business":{…},"license_id":"lic_000001","app_version":"…","os":"…"}
+```
+
+Returns `{ok, server_time, revoked, status, expires_at}` plus a fresh
+`entitlement` (and `plan`/`kind`/`public_key`) when a valid license/trial
+exists for the binding. `status` is one of `active`, `trial`, `expired`,
+`revoked`, `disabled`, `none`. A revoked/disabled license yields
+`revoked:true` and no entitlement.
+
+### Notifications
+
+- `GET /api/v1/notifications?device_id=…&business_fingerprint=…` →
+  `{ok, notifications:[{id,title,body,url,created_at}]}` — active broadcast
+  notifications plus those targeted at the fingerprint, device, or business
+  id, excluding ones this device already acked.
+- `POST /api/v1/notifications/ack` `{"device_id":"…","ids":["ntf_000001"]}`
+  → `{ok:true}`.
+
+## Admin dashboard
+
+`GET /admin` serves a self-contained dashboard (no external assets):
+overview stats, business search/list/detail, license
+list/create (code shown once)/revoke/disable/enable/extend, activations,
+trial claims list/search/reset (allow new trial),
+notification compose (broadcast or targeted)/list/deactivate, and the audit
+log. All user data is rendered via `textContent`.
+
+Auth: `POST /admin/login {"password":"…"}` sets an HttpOnly,
+SameSite=Lax session cookie (Secure over HTTPS; 12 h TTL). Mutations require
+the `X-CSRF-Token` header (token from login / `GET /admin/me`). Login is
+rate-limited. Sessions are stateless signed cookies, so logout clears the
+cookie client-side; a replayed cookie remains valid until expiry — rotate
+`HELIUM_LICENSE_SESSION_SECRET` (or delete `data/session_secret`) to
+invalidate all sessions immediately.
+
+Admin JSON API (session required, CSRF on mutations):
+
+```
+GET  /admin/me
+POST /admin/login | /admin/logout
+GET  /admin/api/stats
+GET  /admin/api/businesses?q=&limit=&offset=
+GET  /admin/api/businesses/{id}
+GET  /admin/api/licenses
+POST /admin/api/licenses {plan,duration_days,max_activations,note} -> {license, code}
+POST /admin/api/licenses/{id}/revoke|disable|enable|extend {days}
+GET  /admin/api/activations
+GET  /admin/api/trial-claims?q=&limit=&offset=
+POST /admin/api/trial-claims/{id}/reset
+GET  /admin/api/notifications
+POST /admin/api/notifications {title,body,url,target_type,target_value}
+POST /admin/api/notifications/{id}/deactivate|activate
+GET  /admin/api/audit
+```
+
+`target_type` is `broadcast`, `fingerprint`, `device`, or `business`
+(business id as shown in the dashboard).
+
+## Deployment notes
+
+- Put the server behind HTTPS (reverse proxy) in production: license codes,
+  business details, and the admin password travel over this connection.
+  Set `HELIUM_LICENSE_TRUST_PROXY=1` only when the proxy is yours and it
+  overwrites `X-Forwarded-For`.
+- Run one instance per data directory; the JSON store is not shared.
+- Back up the data directory (especially `signing_key`) regularly.
+
+## Development
+
+```sh
+go vet ./...
+go test ./...        # auth/CSRF, activation/renew/revoke/max, trial
+                     # anti-cheat claims (reinstall/identity/reset),
+                     # businesses, notifications, token tamper,
+                     # persistence, size/rate limits, concurrency
+go build -o helium-license .
+./helium-license version
+```

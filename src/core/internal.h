@@ -13,7 +13,20 @@
  * server enforces permissions per method). */
 struct hl_remote;
 struct hl_db { sqlite3 *sq; char err[256]; struct hl_remote *remote;
-               char actor[256]; /* audit actor, set for network clients */ };
+               char actor[256]; /* audit actor, set for network clients */
+               char path[1024]; /* local workspace path ("" remote) */
+               /* license status cache keyed by entitlement file stat */
+               int lic_cached; int64_t lic_mtime; int64_t lic_size;
+               unsigned char lic_hash[32];
+               hl_license_status lic_status; };
+/* license.c: 0 = write allowed, HL_ERR_LICENSE = read-only. */
+int hl_license_guard(hl_db *db);
+int hl_license_can_write_db(hl_db *db);
+void hl_license_cache_clear(hl_db *db);
+/* net.c helpers for remote (host) entitlement. */
+int hl_net_license_status(hl_db *db, hl_license_status *out);
+int hl_net_license_notifications(hl_db *db, hl_server_notification *out,
+                                 int cap, int *count, int *unread);
 void hl_remote_free(struct hl_remote *remote);
 /* Local implementations (defined in db/posting/query/spec/pdf/auth). */
 int hl_local_backup(hl_db *db, const char *dest_path);

@@ -366,6 +366,18 @@ int hl_net_client_info_get(hl_db *db, hl_net_client_info *out) {
     (void)db; (void)out; return HL_ERR;
 }
 void hl_remote_free(struct hl_remote *remote) { (void)remote; }
+int hl_net_license_status(hl_db *db, hl_license_status *out) {
+    (void)db;
+    if (out) { memset(out, 0, sizeof *out); out->state = HL_LIC_UNAVAILABLE; }
+    return HL_OK;
+}
+int hl_net_license_notifications(hl_db *db, hl_server_notification *out,
+                                 int cap, int *count, int *unread) {
+    (void)db; (void)out; (void)cap;
+    if (count) *count = 0;
+    if (unread) *unread = 0;
+    return HL_OK;
+}
 int hl_net_server_start(const hl_net_server_opts *opts,
                         hl_net_server **out, char *err, size_t err_cap) {
     (void)opts; if (out) *out = NULL;
@@ -858,6 +870,9 @@ struct hl_remote {
     char host[256];
     int port;
     char username[128], role[32], business[128];
+    int lic_state, lic_can_write, lic_days_left;
+    int64_t lic_expires;
+    char lic_plan[64], lic_kind[16];
     KvStore local; /* client-local ui.* settings */
     CacheEntry cache[64];
     int cache_next;
@@ -1218,6 +1233,18 @@ int hl_net_connect(const hl_net_connect_opts *opts, hl_db **out,
     rd_str_into(&rd, username, sizeof username);
     rd_str_into(&rd, role, sizeof role);
     rd_str_into(&rd, business, sizeof business);
+    int lic_state = 0, lic_can_write = 0, lic_days = 0;
+    int64_t lic_expires = 0;
+    char lic_plan[64] = "", lic_kind[16] = "";
+    if (!rd.err && rd.pos < rd.len) {
+        lic_state = (int)rd_i64(&rd);
+        lic_can_write = (int)rd_i64(&rd);
+        lic_days = (int)rd_i64(&rd);
+        lic_expires = rd_i64(&rd);
+        rd_str_into(&rd, lic_plan, sizeof lic_plan);
+        rd_str_into(&rd, lic_kind, sizeof lic_kind);
+        if (rd.err) { lic_state = 0; lic_can_write = 0; rd.err = 0; }
+    }
     if (rd.err || lrc != HL_OK) {
         if (err && err_cap)
             snprintf(err, err_cap, "%s",
@@ -1252,6 +1279,12 @@ int hl_net_connect(const hl_net_connect_opts *opts, hl_db **out,
     snprintf(r->role, sizeof r->role, "%s", role);
     snprintf(r->business, sizeof r->business, "%s",
              business[0] ? business : info.business_name);
+    r->lic_state = lic_state;
+    r->lic_can_write = lic_can_write;
+    r->lic_days_left = lic_days;
+    r->lic_expires = lic_expires;
+    snprintf(r->lic_plan, sizeof r->lic_plan, "%s", lic_plan);
+    snprintf(r->lic_kind, sizeof r->lic_kind, "%s", lic_kind);
     kv_load(&r->local, opts->local_settings_path);
     db->remote = r;
     *out = db;
@@ -1412,6 +1445,16 @@ static void *client_thread(void *argp)
         buf_str(&resp, username);
         buf_str(&resp, role);
         buf_str(&resp, business);
+        {
+            hl_license_status ls;
+            hl_license_status_get(db, &ls);
+            buf_i64(&resp, ls.state);
+            buf_i64(&resp, ls.can_write);
+            buf_i64(&resp, ls.days_left);
+            buf_i64(&resp, ls.expires_at);
+            buf_str(&resp, ls.plan);
+            buf_str(&resp, ls.kind);
+        }
         int ok = !resp.oom &&
                  send_frame(ssl, FT_LOGIN_RESP, resp.p, resp.len) == 0;
         buf_free(&resp);
@@ -1799,6 +1842,61 @@ int hl_net_server_disconnect(hl_net_server *server, int64_t client_id) {
     mutex_unlock(&server->lock);
     return found ? HL_OK : HL_ERR_NOT_FOUND;
 }
+
+int hl_net_license_status(hl_db *db, hl_license_status *out) {
+    if (!db || !db->remote || !out) return HL_ERR;
+    memset(out, 0, sizeof *out);
+    out->state = db->remote->lic_state;
+    out->can_write = db->remote->lic_can_write;
+    out->days_left = db->remote->lic_days_left;
+    out->expires_at = db->remote->lic_expires;
+    snprintf(out->plan, sizeof out->plan, "%s", db->remote->lic_plan);
+    snprintf(out->kind, sizeof out->kind, "%s", db->remote->lic_kind);
+    snprintf(out->endpoint, sizeof out->endpoint, "%s",
+             HL_LICENSE_DEFAULT_ENDPOINT);
+    snprintf(out->detail, sizeof out->detail,
+             out->can_write ? "host license active"
+                            : "host license expired or not activated: "
+                              "read-only; buy Helium and activate on host");
+    if (out->can_write && out->expires_at > 0 &&
+        (int64_t)time(NULL) >= out->expires_at) {
+        out->can_write = 0;
+        out->days_left = 0;
+        out->state = HL_LIC_EXPIRED;
+    }
+    return HL_OK;
+}
+int hl_net_license_notifications(hl_db *db, hl_server_notification *out,
+                                 int cap, int *count, int *unread) {
+    if (!db || !db->remote) return HL_ERR;
+    Buf req = {0};
+    Reader resp;
+    Buf storage;
+    int rc = rpc_call(db, "license_notifications", &req, 1, &resp,
+                      &storage);
+    buf_free(&req);
+    if (rc != HL_OK) { buf_free(&storage); return rc; }
+    int n = (int)rd_i64(&resp);
+    int un = (int)rd_i64(&resp);
+    if (resp.err || n < 0 || n > 64) { buf_free(&storage); return HL_ERR; }
+    int fill = n < cap ? n : cap;
+    for (int i = 0; i < n; i++) {
+        hl_server_notification note;
+        memset(&note, 0, sizeof note);
+        rd_str_into(&resp, note.id, sizeof note.id);
+        rd_str_into(&resp, note.title, sizeof note.title);
+        rd_str_into(&resp, note.body, sizeof note.body);
+        rd_str_into(&resp, note.url, sizeof note.url);
+        note.created_at = rd_i64(&resp);
+        note.read = (int)rd_i64(&resp);
+        if (i < fill && out) out[i] = note;
+    }
+    if (count) *count = fill;
+    if (unread) *unread = un;
+    buf_free(&storage);
+    return resp.err ? HL_ERR : HL_OK;
+}
+
 /* ---------- RPC dispatch (host side) ---------- */
 enum { PERM_READ = 0, PERM_WRITE = 1, PERM_ADMIN = 2, PERM_SELF = 3 };
 static const struct { const char *name; int perm; } METHODS[] = {
@@ -1822,7 +1920,7 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"search", PERM_READ}, {"notifications", PERM_READ},
     {"user_role", PERM_READ}, {"user_has_password", PERM_READ},
     {"user_protection", PERM_READ}, {"list_users", PERM_READ},
-    {"startup_state", PERM_READ},
+    {"startup_state", PERM_READ}, {"license_notifications", PERM_READ},
     {"export_invoice_pdf", PERM_READ}, {"export_report_pdf", PERM_READ},
     {"create_contact", PERM_WRITE}, {"create_product", PERM_WRITE},
     {"create_warehouse", PERM_WRITE}, {"create_cash", PERM_WRITE},
@@ -1922,13 +2020,36 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
         free(method);
         return hl_fail(db, HL_ERR_VALIDATION, "permission denied");
     }
+    if ((perm == PERM_WRITE || perm == PERM_ADMIN) &&
+        !hl_license_can_write_db(db)) {
+        free(method);
+        return hl_fail(db, HL_ERR_LICENSE,
+                       "license expired or not activated: read-only mode; "
+                       "buy Helium and activate a license on the host");
+    }
     *is_mutation = perm != PERM_READ;
     if (*is_mutation) mutex_lock(&server->write_lock);
     int rc = HL_ERR;
     /* Shorthand readers; strings must be freed by each branch. */
 #define RS() rd_str(&rd)
 #define RI() rd_i64(&rd)
-    if (!strcmp(method, "is_configured")) {
+    if (!strcmp(method, "license_notifications")) {
+        hl_server_notification notes[64];
+        int n = 0, unread = 0;
+        rc = hl_license_notifications(db, notes, 64, &n, &unread);
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            buf_i64(resp, unread);
+            for (int i = 0; i < n; i++) {
+                buf_str(resp, notes[i].id);
+                buf_str(resp, notes[i].title);
+                buf_str(resp, notes[i].body);
+                buf_str(resp, notes[i].url);
+                buf_i64(resp, notes[i].created_at);
+                buf_i64(resp, notes[i].read);
+            }
+        }
+    } else if (!strcmp(method, "is_configured")) {
         buf_i64(resp, hl_local_is_configured(db));
         rc = HL_OK;
     } else if (!strcmp(method, "session_get")) {
@@ -2668,6 +2789,7 @@ int hl_backup(hl_db *db, const char *dest_path) {
     return hl_local_backup(db, dest_path);
 }
 int hl_restore(hl_db *db, const char *src_path) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (REMOTE(db))
         return hl_fail(db, HL_ERR, "backup/restore is host-local only");
     return hl_local_restore(db, src_path);
@@ -2708,7 +2830,16 @@ static int local_setting_key(const char *key) {
     return key && (!strncmp(key, "ui.", 3) || !strncmp(key, "net.", 4));
 }
 int hl_set_setting(hl_db *db, const char *key, const char *value) {
-    if (!REMOTE(db)) return hl_local_set_setting(db, key, value);
+    if (!REMOTE(db)) {
+        int allowed = key && (!strncmp(key, "ui.", 3) ||
+                              !strncmp(key, "session.", 8) ||
+                              !strncmp(key, "auth.", 5) ||
+                              !strncmp(key, "net.", 4) ||
+                              !strcmp(key, "last_backup_path") ||
+                              !strcmp(key, "last_backup_date"));
+        if (!allowed && hl_license_guard(db)) return HL_ERR_LICENSE;
+        return hl_local_set_setting(db, key, value);
+    }
     if (local_setting_key(key))
         return kv_set(&db->remote->local, key, value ? value : "") == 0
                    ? HL_OK
@@ -2755,6 +2886,7 @@ int hl_first_id(hl_db *db, const char *table, int64_t *out_id) {
 int hl_create_contact(hl_db *db, const char *code, const char *name,
                       const char *kind, const char *phone,
                       hl_money credit_limit, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_create_contact(db, code, name, kind, phone,
                                        credit_limit, out_id);
@@ -2767,6 +2899,7 @@ int hl_create_product(hl_db *db, const char *sku, const char *name,
                       const char *unit, int is_service,
                       hl_money purchase_price, hl_money sale_price,
                       hl_qty low_stock_milli, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_create_product(db, sku, name, unit, is_service,
                                        purchase_price, sale_price,
@@ -2779,6 +2912,7 @@ int hl_create_product(hl_db *db, const char *sku, const char *name,
 }
 int hl_create_warehouse(hl_db *db, const char *code, const char *name,
                         int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_create_warehouse(db, code, name, out_id);
     REQ_BEGIN;
     buf_str(&req, code); buf_str(&req, name);
@@ -2786,6 +2920,7 @@ int hl_create_warehouse(hl_db *db, const char *code, const char *name,
 }
 int hl_create_cash_account(hl_db *db, const char *name, const char *kind,
                            int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_create_cash_account(db, name, kind, out_id);
     REQ_BEGIN;
@@ -2831,10 +2966,12 @@ static int remote_invoice(hl_db *db, const hl_invoice *inv, int draft,
     REQ_END(draft ? "create_draft" : "post_invoice", 0, out_id);
 }
 int hl_post_invoice(hl_db *db, const hl_invoice *inv, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_post_invoice(db, inv, out_id);
     return remote_invoice(db, inv, 0, out_id);
 }
 int hl_create_draft(hl_db *db, const hl_invoice *inv, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_create_draft(db, inv, out_id);
     return remote_invoice(db, inv, 1, out_id);
 }
@@ -2842,6 +2979,7 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
                     int64_t cash_account_id, hl_money amount,
                     const char *date, int64_t alloc_document_id,
                     const char *idempotency_key, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_post_payment(db, is_receipt, contact_id,
                                      cash_account_id, amount, date,
@@ -2873,6 +3011,7 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
 int hl_post_expense(hl_db *db, int is_income, const char *category,
                     int64_t cash_account_id, hl_money amount,
                     const char *date, int64_t contact_id, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_post_expense(db, is_income, category,
                                      cash_account_id, amount, date,
@@ -2888,6 +3027,7 @@ int hl_post_expense(hl_db *db, int is_income, const char *category,
 }
 int hl_cash_transfer(hl_db *db, int64_t from_cash, int64_t to_cash,
                      hl_money amount, const char *date, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_cash_transfer(db, from_cash, to_cash, amount, date,
                                       out_id);
@@ -2899,6 +3039,7 @@ int hl_cash_transfer(hl_db *db, int64_t from_cash, int64_t to_cash,
 int hl_stock_adjust(hl_db *db, int64_t product_id, int64_t warehouse_id,
                     hl_qty delta_milli, hl_money unit_cost, const char *date,
                     const char *reason, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_stock_adjust(db, product_id, warehouse_id,
                                      delta_milli, unit_cost, date, reason,
@@ -2912,6 +3053,7 @@ int hl_stock_adjust(hl_db *db, int64_t product_id, int64_t warehouse_id,
 int hl_opening_stock(hl_db *db, int64_t product_id, int64_t warehouse_id,
                      hl_qty qty_milli, hl_money unit_cost, const char *date,
                      int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_opening_stock(db, product_id, warehouse_id, qty_milli,
                                       unit_cost, date, out_id);
@@ -2924,6 +3066,7 @@ int hl_opening_stock(hl_db *db, int64_t product_id, int64_t warehouse_id,
 int hl_stock_transfer(hl_db *db, int64_t product_id, int64_t from_wh,
                       int64_t to_wh, hl_qty qty_milli, const char *date,
                       int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_stock_transfer(db, product_id, from_wh, to_wh,
                                        qty_milli, date, out_id);
@@ -2935,6 +3078,7 @@ int hl_stock_transfer(hl_db *db, int64_t product_id, int64_t from_wh,
 int hl_create_cheque(hl_db *db, int is_received, int64_t contact_id,
                      const char *number, const char *bank, hl_money amount,
                      const char *due_date, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_create_cheque(db, is_received, contact_id, number,
                                       bank, amount, due_date, out_id);
@@ -2946,6 +3090,7 @@ int hl_create_cheque(hl_db *db, int is_received, int64_t contact_id,
 }
 int hl_settle_cheque(hl_db *db, int64_t cheque_id, int64_t cash_account_id,
                      const char *date) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_settle_cheque(db, cheque_id, cash_account_id, date);
     REQ_BEGIN;
@@ -2956,6 +3101,7 @@ int hl_settle_cheque(hl_db *db, int64_t cheque_id, int64_t cash_account_id,
 int hl_manual_journal(hl_db *db, const char *debit_code,
                       const char *credit_code, hl_money amount,
                       const char *date, const char *note, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_manual_journal(db, debit_code, credit_code, amount,
                                        date, note, out_id);
@@ -2965,6 +3111,7 @@ int hl_manual_journal(hl_db *db, const char *debit_code,
     REQ_END("manual_journal", 0, out_id);
 }
 int hl_void_document(hl_db *db, int64_t document_id, const char *reason) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_void_document(db, document_id, reason);
     REQ_BEGIN;
     buf_i64(&req, document_id); buf_str(&req, reason);
@@ -2973,6 +3120,7 @@ int hl_void_document(hl_db *db, int64_t document_id, const char *reason) {
 int hl_opening_balance(hl_db *db, int64_t contact_id,
                        hl_money debit_minus_credit, const char *date,
                        int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_opening_balance(db, contact_id, debit_minus_credit,
                                         date, out_id);
@@ -2983,6 +3131,7 @@ int hl_opening_balance(hl_db *db, int64_t contact_id,
 }
 int hl_close_fiscal_period(hl_db *db, const char *name, const char *start,
                            const char *end) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_close_fiscal_period(db, name, start, end);
     REQ_BEGIN;
     buf_str(&req, name); buf_str(&req, start); buf_str(&req, end);
@@ -3223,6 +3372,7 @@ int hl_list_local_users(hl_db *db, hl_named *out, int cap, int *count) {
     return remote_named(db, "list_users", out, cap, count);
 }
 int hl_set_contact_archived(hl_db *db, int64_t contact_id, int archived) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_set_contact_archived(db, contact_id, archived);
     REQ_BEGIN;
@@ -3230,6 +3380,7 @@ int hl_set_contact_archived(hl_db *db, int64_t contact_id, int archived) {
     REQ_END("set_contact_archived", 0, NULL);
 }
 int hl_set_product_active(hl_db *db, int64_t product_id, int active) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_set_product_active(db, product_id, active);
     REQ_BEGIN;
     buf_i64(&req, product_id); buf_i64(&req, active);
@@ -3238,6 +3389,7 @@ int hl_set_product_active(hl_db *db, int64_t product_id, int active) {
 int hl_update_contact(hl_db *db, int64_t id, const char *name,
                       const char *kind, const char *phone,
                       hl_money credit_limit) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_update_contact(db, id, name, kind, phone, credit_limit);
     REQ_BEGIN;
@@ -3248,6 +3400,7 @@ int hl_update_contact(hl_db *db, int64_t id, const char *name,
 int hl_update_product(hl_db *db, int64_t id, const char *name,
                       const char *unit, hl_money purchase_price,
                       hl_money sale_price, hl_qty low_stock_milli) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_update_product(db, id, name, unit, purchase_price,
                                        sale_price, low_stock_milli);
@@ -3314,6 +3467,7 @@ int hl_find_journal_by_number(hl_db *db, const char *number, int64_t *out_id) {
 }
 int hl_create_account(hl_db *db, const char *code, const char *name,
                       const char *grp, const char *nature, int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_create_account(db, code, name, grp, nature, out_id);
     REQ_BEGIN;
@@ -3323,6 +3477,7 @@ int hl_create_account(hl_db *db, const char *code, const char *name,
 }
 int hl_create_user(hl_db *db, const char *username, const char *role,
                    int64_t *out_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_create_user(db, username, role, out_id);
     REQ_BEGIN;
     buf_str(&req, username); buf_str(&req, role);
@@ -3398,6 +3553,7 @@ int hl_document_info_get(hl_db *db, int64_t document_id,
 }
 int hl_duplicate_document(hl_db *db, int64_t document_id,
                           int64_t *out_draft_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
         return hl_local_duplicate_document(db, document_id, out_draft_id);
     REQ_BEGIN;
@@ -3405,6 +3561,7 @@ int hl_duplicate_document(hl_db *db, int64_t document_id,
     REQ_END("duplicate_document", 0, out_draft_id);
 }
 int hl_delete_draft(hl_db *db, int64_t document_id) {
+    if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db)) return hl_local_delete_draft(db, document_id);
     REQ_BEGIN;
     buf_i64(&req, document_id);

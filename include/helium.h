@@ -23,7 +23,8 @@ enum {
     HL_ERR_OVERFLOW = -5,
     HL_ERR_NOT_FOUND = -6,
     HL_ERR_CLOSED_PERIOD = -7,
-    HL_ERR_OVER_ALLOCATION = -8
+    HL_ERR_OVER_ALLOCATION = -8,
+    HL_ERR_LICENSE = -9 /* no valid entitlement: read-only */
 };
 
 enum hl_doc_kind {
@@ -494,6 +495,71 @@ int hl_net_server_clients(hl_net_server *server, hl_net_client_entry *out,
 int hl_net_server_disconnect(hl_net_server *server, int64_t client_id);
 /* This machine's LAN IPv4 addresses (for giving to accountants). */
 int hl_net_lan_addresses(char out[][64], int cap, int *count);
+
+
+/* --- Licensing (per business workspace / network host) -------------
+ * Trial code "Helium" = 14 days once, server-claimed online
+ * (72h provisional grace offline until claim); paid codes are created in the
+ * Go admin dashboard (server/license). Entitlements are Ed25519-signed
+ * by the server and stored locally in an AES-256-GCM encrypted file
+ * beside the workspace. Without a valid entitlement the workspace is
+ * read-only: reads/reports/PDF/CSV/backup/appearance/license
+ * activation/notification reading stay available, every business
+ * mutation (local core API and host RPC) is denied in core.
+ * Network accountant clients inherit the host entitlement.
+ * Default endpoint is a local/self-hosted backend; custom production
+ * endpoints must be HTTPS (plain HTTP only for localhost). */
+#define HL_LICENSE_DEFAULT_ENDPOINT "http://127.0.0.1:8090"
+enum hl_license_state {
+    HL_LIC_NONE = 0, HL_LIC_TRIAL = 1, HL_LIC_PAID = 2,
+    HL_LIC_EXPIRED = 3, HL_LIC_REVOKED = 4, HL_LIC_TAMPERED = 5,
+    HL_LIC_UNAVAILABLE = 6, HL_LIC_PROVISIONAL = 7
+};
+typedef struct {
+    int state;          /* enum hl_license_state */
+    int can_write;
+    int days_left;      /* ceil days until expiry, 0 when expired */
+    int64_t issued_at;  /* unix seconds, 0 unknown */
+    int64_t expires_at; /* unix seconds, 0 unknown */
+    int share_business; /* consent to send business info */
+    char plan[64];
+    char kind[16];      /* trial / paid / "" */
+    char license_id[96];
+    char endpoint[512];
+    char device_id[96];
+    char business_fingerprint[96];
+    char detail[256];
+} hl_license_status;
+typedef struct {
+    char id[96];
+    char title[192];
+    char body[768];
+    char url[512];
+    int64_t created_at;
+    int read;
+} hl_server_notification;
+int hl_license_available(void);
+int hl_license_status_get(hl_db *db, hl_license_status *out);
+/* Activate trial ("Helium", server-claimed; 72h provisional
+ * grace if endpoint unreachable) or a paid code (online).
+ * endpoint NULL/empty keeps stored/default. share_business <0 keeps
+ * stored consent. Business info is sent only when consent is on. */
+int hl_license_activate(hl_db *db, const char *code,
+                        const char *endpoint, int share_business);
+/* Persist endpoint/consent without activating. Endpoint change
+ * re-pins the server public key on next successful contact. */
+int hl_license_configure(hl_db *db, const char *endpoint,
+                         int share_business);
+/* Test endpoint health + pinned-key check. */
+int hl_license_test_endpoint(hl_db *db, const char *endpoint);
+/* Heartbeat (business info only with consent), revocation/renewal
+ * check and server-notification fetch. Failure never removes a
+ * valid offline entitlement. */
+int hl_license_refresh(hl_db *db);
+int hl_license_notifications(hl_db *db, hl_server_notification *out,
+                             int cap, int *count, int *unread);
+int hl_license_notification_mark_read(hl_db *db, const char *id);
+int hl_license_notifications_mark_all_read(hl_db *db);
 
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
 /* Jalali date text (Persian/Arabic/Latin digits, / - . separators)

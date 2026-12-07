@@ -142,6 +142,7 @@ static void hl_migrate_discount_bps(hl_db *db) {
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
+    snprintf(db->path, sizeof db->path, "%s", path ? path : ":memory:");
     if (sqlite3_open(path ? path : ":memory:", &db->sq) != SQLITE_OK) {
         if (err) snprintf(err, err_cap, "%s", db->sq ? sqlite3_errmsg(db->sq) : "open failed");
         if (db->sq) sqlite3_close(db->sq);

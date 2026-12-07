@@ -1,0 +1,40 @@
+# Helium license server.
+#
+# Before first start, generate an admin password hash:
+#   go run . hash-password        (or: docker compose run --rm license hash-password)
+# then export it:
+#   export HELIUM_LICENSE_ADMIN_PASSWORD_HASH='pbkdf2-sha256$...'
+# Alternatively set HELIUM_LICENSE_ADMIN_TOKEN to a long random token.
+#
+# Put this behind an HTTPS reverse proxy in production.
+
+services:
+  license:
+    build: .
+    image: helium-license
+    container_name: helium-license
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    environment:
+      HELIUM_LICENSE_ADDR: ":8090"
+      HELIUM_LICENSE_DATA_DIR: "/data"
+      # One of these two must be set or the server refuses to start.
+      HELIUM_LICENSE_ADMIN_PASSWORD_HASH: "${HELIUM_LICENSE_ADMIN_PASSWORD_HASH:-}"
+      HELIUM_LICENSE_ADMIN_TOKEN: "${HELIUM_LICENSE_ADMIN_TOKEN:-}"
+      # Optional: fixed session secret (otherwise generated + persisted in /data).
+      HELIUM_LICENSE_SESSION_SECRET: "${HELIUM_LICENSE_SESSION_SECRET:-}"
+      # Set to 1 only behind a trusted proxy that overwrites X-Forwarded-For.
+      HELIUM_LICENSE_TRUST_PROXY: "${HELIUM_LICENSE_TRUST_PROXY:-}"
+    volumes:
+      - helium-license-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  helium-license-data:

@@ -1,0 +1,4 @@
+data/
+helium-license
+*.md
+docker-compose.yml

@@ -176,9 +176,16 @@ static int setup_empty(void) {
 }
 static int backup_restore_and_format(void) {
     char err[256] = "";
-    remove("helium-test.db"); remove("helium-test-backup.db");
+    remove("helium-test.db"); remove("helium-test.db.license");
+    remove("helium-test.db.license.key");
+    remove("helium-test-backup.db"); remove("helium-test-backup.db.license");
+    remove("helium-test-backup.db.license.key");
+    remove("helium-test-marker.dat");
+    setenv("HELIUM_LICENSE_MARKER", "helium-test-marker.dat", 1);
     hl_db *db = hl_open("helium-test.db", err, sizeof err);
     CHECK(db != NULL);
+    /* Offline provisional trial so the file workspace can write. */
+    CHECK(hl_license_activate(db, "Helium", "http://127.0.0.1:9", 0) == HL_OK);
     /* Test-only fixture created in this temp DB; nothing shipped. */
     int64_t contact, product, wh, doc;
     CHECK(hl_create_contact(db, "T1", "مشتری تست", "customer", "", 0, &contact) == HL_OK);
@@ -719,6 +726,7 @@ static int discount_percent_and_reports(void) {
     char err[256] = "";
     db = hl_open("helium-discount-mig.db", err, sizeof err);
     CHECK(db != NULL);
+    CHECK(hl_license_activate(db, "Helium", "http://127.0.0.1:9", 0) == HL_OK);
     int64_t mc, mp, mwh;
     CHECK(hl_create_contact(db, "4004", "مشتری مهاجرت", "customer", "", 0, &mc) == HL_OK);
     CHECK(hl_create_product(db, "M-1", "کالای مهاجرت", "عدد", 0, 1000, 2000, 0, &mp) == HL_OK);

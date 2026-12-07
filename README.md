@@ -22,7 +22,11 @@ key, verifier only); unprotected accounts go straight to the dashboard.
 Restore imports to a new workspace only. See
 `docs/OFFLINE-ONBOARDING-SPEC.md`. Networking setup and security model:
 `docs/NETWORKING.md` (Settings → شبکه; LAN only, host must stay on,
-fingerprint pinning, accountant/viewer roles).
+fingerprint pinning, accountant/viewer roles). Licensing (Go server +
+admin dashboard in `server/license/`, server-claimed 14-day `Helium`
+trial, read-only after expiry, notification center):
+`docs/LICENSING.md`. The license server is not deployed; the app's
+default endpoint is `http://127.0.0.1:8090`.
 
 ## Build
 
