@@ -439,7 +439,8 @@ static const char *icon_for(const char *name) {
 }
 /* Approved design tokens (New Layouts v2 board; assets/tokens.json). */
 static cui_color C_CANVAS, C_SURFACE, C_TEXT, C_MUTED, C_BORDER, C_ACCENT,
-    C_SOFT, C_DANGER, C_WARN, C_DEEP, C_INFO, C_SUCCESS;
+    C_SOFT, C_DANGER, C_WARN, C_DEEP, C_INFO, C_SUCCESS,
+    C_HOVER, C_PRESSED;
 static void palette(void) {
     if (A.dark) {
         C_CANVAS = CUI_RGB(0x0c1713); C_SURFACE = CUI_RGB(0x14231d);
@@ -474,6 +475,19 @@ static void palette(void) {
         C_MUTED = A.dark ? CUI_RGB(0xd7e3e3) : CUI_RGB(0x334155);
         C_BORDER = A.dark ? CUI_RGB(0x5b737a) : CUI_RGB(0x94a3b8);
     }
+    /* Hover/pressed states derive from the resolved accent (preset or
+     * custom HEX) mixed into the surface, so a non-green accent never
+     * gets green mint hover. Default green hover ~= mint #DCFCE7 and
+     * pressed is a deeper mint; dark mode mixes more accent in so the
+     * state stays visible on the dark surface; high contrast mixes
+     * further still. C_SOFT (tiles/chips) follows the accent too. */
+    C_SOFT = cui_mix(C_SURFACE, C_ACCENT, A.dark ? 0.24f : 0.17f);
+    C_HOVER = cui_mix(C_SURFACE, C_ACCENT,
+                      P_.contrast ? 0.27f : A.dark ? 0.20f : 0.13f);
+    C_PRESSED = cui_mix(C_SURFACE, C_ACCENT,
+                        P_.contrast ? 0.40f : A.dark ? 0.33f : 0.23f);
+    if (ai != 0 || P_.accent_hex[0])
+        C_DEEP = cui_mix(C_ACCENT, CUI_RGB(0x000000), A.dark ? 0.15f : 0.45f);
 }
 static void apply_theme(cui_ctx *ui) {
     palette();
@@ -496,7 +510,24 @@ static void apply_theme(cui_ctx *ui) {
     t->colors[CUI_TOKEN_WARNING] = C_WARN;
     t->colors[CUI_TOKEN_SUCCESS] = C_SUCCESS;
     t->colors[CUI_TOKEN_INFO] = C_INFO;
-    t->colors[CUI_TOKEN_HOVER] = C_SOFT;
+    /* Interaction states: CUI buttons/menus/selects/cards paint hover
+     * from HOVER, pressed/selected/menu-highlight from ACTIVE, outline
+     * and card hover borders from BORDER_STRONG, switch/checkbox tracks
+     * from CONTROL_TRACK_HOVER. Setting every token here is what makes
+     * hover+click feedback consistent app-wide (all cui_button /
+     * cui_icon_button / cui_menu_item call sites inherit it). */
+    t->colors[CUI_TOKEN_HOVER] = C_HOVER;
+    t->colors[CUI_TOKEN_ACTIVE] = C_PRESSED;
+    t->colors[CUI_TOKEN_ACCENT_STRONG] =
+        cui_mix(C_ACCENT, CUI_RGB(0x000000), A.dark ? 0.05f : 0.28f);
+    t->colors[CUI_TOKEN_BORDER_STRONG] = cui_mix(C_BORDER, C_TEXT, 0.38f);
+    t->colors[CUI_TOKEN_CONTROL_ON] = C_ACCENT;
+    t->colors[CUI_TOKEN_CONTROL_GLYPH] = CUI_RGB(0xffffff);
+    t->colors[CUI_TOKEN_CONTROL_TRACK] = cui_mix(C_SURFACE, C_TEXT, 0.16f);
+    t->colors[CUI_TOKEN_CONTROL_TRACK_HOVER] =
+        cui_mix(C_SURFACE, C_ACCENT, 0.38f);
+    t->colors[CUI_TOKEN_CONTROL_THUMB] = C_SURFACE;
+    t->colors[CUI_TOKEN_CONTROL_THUMB_ON] = CUI_RGB(0xffffff);
     t->colors[CUI_TOKEN_FOCUS_RING] = C_ACCENT;
     t->colors[CUI_TOKEN_SERIES_1] = C_DEEP;
     t->colors[CUI_TOKEN_SERIES_2] = C_ACCENT;
@@ -518,6 +549,20 @@ static void apply_theme(cui_ctx *ui) {
     }
     t->font_scale = zoom_factor();
     t->motion = P_.motion / 100.0f;
+}
+/* Hover/pressed prediction for custom canvas/box surfaces: CUI paints
+ * canvas callbacks after layout with data copied at submission, so the
+ * state must be known before submitting. The previous frame's rect for
+ * this id (cui_get_rect) plus the live mouse position gives it; the
+ * first frame simply shows the resting state. */
+static int ui_hover_state(cui_ctx *ui, const char *id, int *pressed) {
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+    cui_vec2 m = cui_mouse_pos(ui);
+    int hovered = r.w > 0 && m.x >= r.x && m.x < r.x + r.w &&
+                  m.y >= r.y && m.y < r.y + r.h;
+    if (pressed)
+        *pressed = hovered && cui_mouse_down(ui, CUI_MOUSE_LEFT);
+    return hovered;
 }
 static int try_font(cui_ctx *ui, const char *dir, const char *file, cui_font *out) {
     if (!dir || !*dir) return 0;
@@ -679,31 +724,59 @@ static void logo_canvas(cui_ctx *ui, const char *id, float w, float h, int full)
 }
 
 
-/* --- sidebar nav item painted on canvas for exact RTL placement --- */
-typedef struct { char label[96]; const char *icon; int selected; } NavPaint;
+/* --- sidebar nav item painted on canvas for exact RTL placement ---
+ * Hover: mint (accent-derived) fill + text/icon darken to C_TEXT.
+ * Pressed: deeper mint. Selected: deep-green pill, hover lightens it,
+ * pressed darkens it. Focusable canvas: Tab reaches it, Enter/Space
+ * activates, focus ring painted; pointer cursor on hover. */
+typedef struct { char label[96]; const char *icon; int selected;
+                 int hovered, pressed, focused; } NavPaint;
 static void nav_paint(cui_ctx *ui, cui_rect r, void *user) {
     NavPaint *n = user;
+    cui_color bg;
+    int have_bg = 1;
     if (n->selected)
-        cui_draw_rect(ui, r, CUI_CORNERS(10), C_DEEP);
-    cui_color col = n->selected ? CUI_RGB(0xffffff) : C_MUTED;
+        bg = n->pressed ? cui_mix(C_DEEP, CUI_RGB(0x000000), 0.20f)
+             : n->hovered ? cui_mix(C_DEEP, CUI_RGB(0xffffff), 0.15f)
+                          : C_DEEP;
+    else if (n->pressed) bg = C_PRESSED;
+    else if (n->hovered) bg = C_HOVER;
+    else have_bg = 0, bg = C_SURFACE;
+    if (have_bg) cui_draw_rect(ui, r, CUI_CORNERS(10), bg);
+    if (n->focused)
+        cui_draw_rect_border(ui, (cui_rect){r.x + 1, r.y + 1, r.w - 2, r.h - 2},
+                             CUI_CORNERS(9), CUI_RGBA(0x00000000), C_ACCENT, 2);
+    cui_color col = n->selected ? CUI_RGB(0xffffff)
+                    : (n->hovered || n->pressed || n->focused) ? C_TEXT
+                                                               : C_MUTED;
     float z = zoom_factor();
     float fs = 14 * z;
     float icon = P_.icon_size * z;
     cui_rect ir = {r.x + r.w - 14 * z - icon, r.y + (r.h - icon) / 2, icon, icon};
     cui_draw_icon(ui, n->icon, ir, icon, col);
-    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, n->label, -1);
-    cui_push_clip(ui, r);
-    cui_draw_text(ui, n->selected ? CUI_FONT_MEDIUM : CUI_FONT_BODY, fs,
-                  (cui_vec2){r.x + r.w - 24 * z - icon - m.width,
-                             r.y + (r.h - fs * 1.35f) / 2}, col, n->label, -1);
-    cui_pop_clip(ui);
+    if (r.w > 90 * z) { /* collapsed rail: icon only, label is tooltip */
+        cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, n->label, -1);
+        cui_push_clip(ui, r);
+        cui_draw_text(ui, (n->selected || n->hovered) ? CUI_FONT_MEDIUM
+                                                      : CUI_FONT_BODY, fs,
+                      (cui_vec2){r.x + r.w - 24 * z - icon - m.width,
+                                 r.y + (r.h - fs * 1.35f) / 2}, col, n->label, -1);
+        cui_pop_clip(ui);
+    }
 }
 static int nav_item(cui_ctx *ui, const char *id, const char *label, const char *icon, int selected) {
     NavPaint np; memset(&np, 0, sizeof np);
     snprintf(np.label, sizeof np.label, "%s", label);
     np.icon = icon; np.selected = selected;
-    cui_canvas_result res = cui_canvas(ui, id, CUI_FILL,
-                                       CUI_PX(zpx_min(36, 30)), nav_paint, &np, sizeof np);
+    np.hovered = ui_hover_state(ui, id, &np.pressed);
+    np.focused = cui_focus_visible(ui, cui_make_id(ui, id));
+    const cui_canvas_opts opts = {.focusable = true};
+    cui_canvas_result res = cui_canvas_ex(ui, id, CUI_FILL,
+                                       CUI_PX(zpx_min(36, 30)), nav_paint,
+                                       &np, sizeof np, &opts);
+    if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_HAND);
+    if (res.rect.w > 0 && res.rect.w <= 90 * zoom_factor())
+        cui_tooltip(ui, label);
     return res.clicked;
 }
 /* --- Custom RTL text field -------------------------------------------------
@@ -715,14 +788,17 @@ static int nav_item(cui_ctx *ui, const char *id, const char *label, const char *
 typedef struct {
     char text[320];
     char placeholder[128];
-    int focused, rtl, password, search;
+    int focused, rtl, password, search, hovered;
     size_t cursor;
     long anchor;
 } FieldPaint;
 static void field_paint(cui_ctx *ui, cui_rect r, void *user) {
     FieldPaint *f = user;
     cui_draw_rect_border(ui, r, CUI_CORNERS(8), C_SURFACE,
-                         f->focused ? C_ACCENT : C_BORDER, f->focused ? 2 : 1);
+                         f->focused ? C_ACCENT
+                         : f->hovered ? cui_mix(C_BORDER, C_ACCENT, 0.55f)
+                                      : C_BORDER,
+                         f->focused ? 2 : 1);
     char display[320];
     if (f->password && f->text[0]) {
         size_t o = 0, pos = 0, len = strlen(f->text);
@@ -801,6 +877,7 @@ static int rtl_input(cui_ctx *ui, const char *id, char *buf, size_t cap,
     snprintf(fp.text, sizeof fp.text, "%s", buf);
     snprintf(fp.placeholder, sizeof fp.placeholder, "%s", placeholder ? placeholder : "");
     fp.focused = focused; fp.rtl = rtl; fp.password = password; fp.search = search;
+    fp.hovered = ui_hover_state(ui, id, NULL);
     fp.cursor = focused ? A.cursor : strlen(buf);
     fp.anchor = focused ? A.anchor : -1;
     const cui_canvas_opts opts = {.focusable = true, .component_input = true};
@@ -1158,7 +1235,7 @@ static void sidebar_content(cui_ctx *ui, int collapsed, int in_drawer) {
                 for (int i = 0; GROUPS[g].ids[i]; i++) {
                     const HlRoute *r = route_by_id(GROUPS[g].ids[i]);
                     char id[64]; snprintf(id, sizeof id, "nav-%s", r->id);
-                    if (nav_item(ui, id, collapsed ? "" : r->title, icon_for(r->icon),
+                    if (nav_item(ui, id, r->title, icon_for(r->icon),
                                  strcmp(ROUTES[A.route].id, r->id) == 0)) {
                         A.nav_open = 0;
                         char act[80];
@@ -1700,6 +1777,49 @@ static void donut_paint(cui_ctx *ui, cui_rect r, void *user) {
         a0 += sweep;
     }
 }
+/* Quick-action tile: whole tile is the click target (canvas, like nav).
+ * Rest mint, hover deeper mint + accent border, pressed deepest mint,
+ * focus ring; pointer cursor. */
+typedef struct { char label[64]; const char *icon;
+                 int hovered, pressed, focused; } QaPaint;
+static void qa_paint(cui_ctx *ui, cui_rect r, void *user) {
+    QaPaint *q = user;
+    float z = zoom_factor();
+    cui_color bg = q->pressed ? C_PRESSED
+                   : q->hovered ? cui_mix(C_SOFT, C_ACCENT, 0.20f)
+                                : C_SOFT;
+    cui_draw_rect_border(ui, r, CUI_CORNERS(12), bg,
+                         q->focused ? C_ACCENT
+                         : q->hovered ? cui_mix(C_BORDER, C_ACCENT, 0.55f)
+                                      : CUI_RGBA(0x00000000),
+                         q->focused ? 2 : 1);
+    float icon = 24 * z;
+    cui_draw_icon(ui, q->icon,
+                  (cui_rect){r.x + (r.w - icon) / 2, r.y + 16 * z, icon, icon},
+                  icon, C_DEEP);
+    float fs = 14 * z;
+    cui_text_metrics m = cui_measure_text(ui, CUI_FONT_MEDIUM, fs, q->label, -1);
+    cui_push_clip(ui, r);
+    cui_draw_text(ui, CUI_FONT_MEDIUM, fs,
+                  (cui_vec2){r.x + (r.w - m.width) / 2,
+                             r.y + 16 * z + icon + 8 * z},
+                  C_TEXT, q->label, -1);
+    cui_pop_clip(ui);
+}
+static int qa_tile(cui_ctx *ui, const char *id, const char *label,
+                   const char *icon) {
+    QaPaint qp; memset(&qp, 0, sizeof qp);
+    snprintf(qp.label, sizeof qp.label, "%s", label);
+    qp.icon = icon;
+    qp.hovered = ui_hover_state(ui, id, &qp.pressed);
+    qp.focused = cui_focus_visible(ui, cui_make_id(ui, id));
+    const cui_canvas_opts opts = {.focusable = true};
+    cui_canvas_result res = cui_canvas_ex(ui, id, CUI_FILL,
+                                          CUI_PX(zpx_min(92, 72)), qa_paint,
+                                          &qp, sizeof qp, &opts);
+    if (res.hovered) cui_set_cursor(ui, CUI_CURSOR_HAND);
+    return res.clicked;
+}
 static void dashboard(cui_ctx *ui) {
     hl_dashboard_home h;
     if (A.dash_range < 0 || A.dash_range > 3) A.dash_range = 0;
@@ -1893,18 +2013,11 @@ static void dashboard(cui_ctx *ui) {
                     {"افزودن کالا", CUI_ICON_BOX, "dashboard.new-product"},
                 };
                 for (int i = 0; i < 4; i++) {
-                    cui_push_id_int(ui, 700 + i);
-                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL,
-                            .pad_y = 16, .gap = 8, .bg = C_SOFT,
-                            .radius = 12, .align = CUI_ALIGN_CENTER,
-                            .direction = CUI_DIRECTION_RTL) {
-                        cui_icon(ui, QA[i].icon, 24, C_DEEP);
-                        if (cui_button(ui, QA[i].label,
-                                       .variant = CUI_BUTTON_GHOST))
-                            dispatch_action(QA[i].act, HL_ENT_NONE, 0,
-                                            "dashboard");
-                    }
-                    cui_pop_id(ui);
+                    char qa_id[32];
+                    snprintf(qa_id, sizeof qa_id, "qa-tile-%d", i);
+                    if (qa_tile(ui, qa_id, QA[i].label, QA[i].icon))
+                        dispatch_action(QA[i].act, HL_ENT_NONE, 0,
+                                        "dashboard");
                 }
             }
         }
@@ -1975,8 +2088,14 @@ static void dashboard(cui_ctx *ui) {
                        C_MUTED, 0);
             for (int i = 0; i < h.txn_count; i++) {
                 cui_push_id_int(ui, 800 + i);
-                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                        .gap = 10, .pad_y = 6,
+                int txn_pressed = 0;
+                cui_color txn_bg = CUI_RGBA(0x00000000);
+                if (ui_hover_state(ui, "txn-row", &txn_pressed))
+                    txn_bg = txn_pressed ? C_PRESSED : C_HOVER;
+                cui_box(ui, .id = "txn-row", .dir = CUI_ROW,
+                        .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                        .gap = 10, .pad_x = 8, .pad_y = 6, .bg = txn_bg,
+                        .radius = 8,
                         .direction = CUI_DIRECTION_RTL) {
                     char date_fa[64];
                     hl_fmt_date_fa(date_fa, sizeof date_fa, h.txn_dates[i]);
@@ -2012,8 +2131,15 @@ static void dashboard(cui_ctx *ui) {
                 text_r(ui, "هنوز فعالیتی ثبت نشده است.", 13, C_MUTED, 0);
             for (int i = 0; i < h.activity_count; i++) {
                 cui_push_id_int(ui, 900 + i);
-                cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                        .gap = 10, .direction = CUI_DIRECTION_RTL) {
+                int act_pressed = 0;
+                cui_color act_bg = CUI_RGBA(0x00000000);
+                if (ui_hover_state(ui, "activity-row", &act_pressed))
+                    act_bg = act_pressed ? C_PRESSED : C_HOVER;
+                cui_box(ui, .id = "activity-row", .dir = CUI_ROW,
+                        .width = CUI_FILL, .align = CUI_ALIGN_CENTER,
+                        .gap = 10, .pad_x = 8, .pad_y = 4, .bg = act_bg,
+                        .radius = 8,
+                        .direction = CUI_DIRECTION_RTL) {
                     cui_box(ui, .width = CUI_PX(34), .height = CUI_PX(34),
                             .bg = C_SOFT, .radius = 8,
                             .align = CUI_ALIGN_CENTER,
@@ -2276,7 +2402,15 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
         cui_color row_bg = C_SURFACE;
         if (P_.zebra && shown % 2 == 1)
             row_bg = A.dark ? CUI_RGB(0x1f2f36) : CUI_RGB(0xf7faf9);
-        cui_box(ui, .dir = bp == HL_BP_SMALL ? CUI_COLUMN : CUI_ROW,
+        /* Row hover/pressed tint (actions inside keep their own states;
+         * the row itself is not a click target, so no hand cursor). */
+        {
+            int row_pressed = 0;
+            if (ui_hover_state(ui, "row", &row_pressed))
+                row_bg = cui_mix(row_bg, C_ACCENT, row_pressed ? 0.20f : 0.10f);
+        }
+        cui_box(ui, .id = "row",
+                .dir = bp == HL_BP_SMALL ? CUI_COLUMN : CUI_ROW,
                 .width = CUI_FILL,
                 .min_height = zpx_min(P_.density == 1 ? 40 : P_.density == 2 ? 56 : 48, 36),
                 .pad_x = 12, .pad_y = 8, .gap = 8,
@@ -8302,7 +8436,26 @@ int main(int argc, char **argv) {
     A.anchor = -1;
     cui_set_input_hook(cui_app_ui(app), input_hook, NULL);
     int frames = 0;
+    /* Dev/screenshot only: HELIUM_SHOT_MOUSE="x,y[,down]" injects a real
+     * pointer position (and held button) so hover/pressed states render
+     * deterministically in --screenshot runs. Inert without --screenshot. */
+    float shot_mx = -1, shot_my = -1;
+    int shot_down = 0;
+    if (shot) {
+        const char *sm = getenv("HELIUM_SHOT_MOUSE");
+        if (sm) {
+            char tail[16] = "";
+            if (sscanf(sm, "%f,%f,%15s", &shot_mx, &shot_my, tail) >= 2)
+                shot_down = !strcmp(tail, "down");
+            else shot_mx = -1;
+        }
+    }
     while (cui_app_frame(app)) {
+        if (shot_mx >= 0 && frames >= 2) {
+            cui_input_mouse_move(cui_app_ui(app), shot_mx, shot_my);
+            if (shot_down && frames == 3)
+                cui_input_mouse_button(cui_app_ui(app), CUI_MOUSE_LEFT, true);
+        }
         frame(cui_app_ui(app));
         frames++;
         if (shot && frames >= 12) {

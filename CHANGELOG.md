@@ -1,6 +1,20 @@
 # Changelog
-
 ## Unreleased
+- Mouse hover + click (pressed) effects app-wide: interaction tokens
+  (HOVER/ACTIVE/BORDER_STRONG/CONTROL_*) now set centrally in
+  `apply_theme`, derived from the resolved appearance accent (default
+  green hover ~= mint, pressed deeper mint; dark/high-contrast mix
+  further), so every CUI button/icon-button/menu-item/select/checkbox/
+  switch/segmented/card inherits consistent states with pointer cursor
+  and focus ring; sidebar nav canvas gains hover mint + darkened
+  text/icon, pressed deeper mint, selected deep-green pill lightens on
+  hover/darkens on press, Tab focus + Enter/Space + focus ring,
+  collapsed-rail tooltip; dashboard quick-action tiles are whole-tile
+  click targets with hover/pressed/focus; table rows and dashboard
+  transaction/activity rows tint on hover/press; RTL text fields
+  strengthen border on hover. Screenshot-only mouse injection
+  (`HELIUM_SHOT_MOUSE`, inert without `--screenshot`) for deterministic
+  hover/pressed captures.
 - Affiliate (sales partner) system: admin «همکاران فروش» tab registers
   affiliates with commission rate + referral code and shows the
   generated username/password once to send manually (PBKDF2 hash only,

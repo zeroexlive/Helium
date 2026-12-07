@@ -65,6 +65,12 @@
   JPEG/WebP up to 10 MiB stored as DB BLOBs; WebP bytes are stored
   and downloadable but CUI/stb_image cannot decode WebP, so WebP
   thumbnails/viewer show a placeholder instead of a preview.
+- Hover/pressed feedback uses CUI's native state painting plus custom
+  canvas states for sidebar nav and quick-action tiles; CUI solid
+  primary/danger buttons mix toward the background on hover (lighter
+  in light mode, darker in dark mode) and pressed sits between rest
+  and hover, and hoverable cards (buyer invoice blocks) lift with a
+  stronger border but have no distinct pressed fill in CUI.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide
