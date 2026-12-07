@@ -11,11 +11,15 @@ int hl_check_open_period(hl_db *db, const char *date) {
     return closed ? hl_fail(db, HL_ERR_CLOSED_PERIOD, "fiscal period is closed") : HL_OK;
 }
 int hl_journal_begin(hl_db *db, int64_t doc_id, const char *date, const char *note, int64_t *out_id) {
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO journal_entries(document_id,date,note) VALUES(?1,?2,?3)");
+    char utc[32], jalali[32];
+    hl_now_timestamps(utc, sizeof utc, jalali, sizeof jalali);
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO journal_entries(document_id,date,note,created_at,created_at_jalali) VALUES(?1,?2,?3,?4,?5)");
     if (!st) return HL_ERR;
     if (doc_id) sqlite3_bind_int64(st, 1, doc_id); else sqlite3_bind_null(st, 1);
     sqlite3_bind_text(st, 2, date, -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 3, note ? note : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, utc, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 5, jalali, -1, SQLITE_TRANSIENT);
     int rc = hl_step_done(db, st);
     if (rc == HL_OK) *out_id = sqlite3_last_insert_rowid(db->sq);
     return rc;
@@ -72,7 +76,15 @@ int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
     sqlite3_finalize(seq);
     char number[32];
     snprintf(number, sizeof number, "%s-%lld", kind_prefix(kind), (long long)num);
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO documents(kind,number,status,contact_id,warehouse_id,date,due_date,total,discount,discount_bps,tax,original_document_id,idempotency_key,note) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)");
+    /* Creator is stamped here from the authenticated session/host
+     * connection; assignee defaults to the creator unless the
+     * invoice/payment service validated an explicit assignee. */
+    int64_t creator = hl_current_user(db, NULL, 0, NULL, 0);
+    int64_t assigned = db->pending_assigned_user_id
+                           ? db->pending_assigned_user_id : creator;
+    char utc[32], jalali[32];
+    hl_now_timestamps(utc, sizeof utc, jalali, sizeof jalali);
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO documents(kind,number,status,contact_id,warehouse_id,date,due_date,total,discount,discount_bps,tax,original_document_id,idempotency_key,note,created_at,created_at_jalali,created_by_user_id,assigned_user_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18)");
     if (!st) return HL_ERR;
     sqlite3_bind_int(st, 1, kind);
     sqlite3_bind_text(st, 2, number, -1, SQLITE_TRANSIENT);
@@ -88,6 +100,10 @@ int hl_new_document(hl_db *db, int kind, const char *status, int64_t contact_id,
     if (original_id) sqlite3_bind_int64(st, 12, original_id); else sqlite3_bind_null(st, 12);
     if (idem && *idem) sqlite3_bind_text(st, 13, idem, -1, SQLITE_TRANSIENT); else sqlite3_bind_null(st, 13);
     sqlite3_bind_text(st, 14, note ? note : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 15, utc, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 16, jalali, -1, SQLITE_TRANSIENT);
+    if (creator) sqlite3_bind_int64(st, 17, creator); else sqlite3_bind_null(st, 17);
+    if (assigned) sqlite3_bind_int64(st, 18, assigned); else sqlite3_bind_null(st, 18);
     int rc = hl_step_done(db, st);
     if (rc == HL_OK) {
         *out_id = sqlite3_last_insert_rowid(db->sq);
@@ -412,40 +428,72 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
         }
         if (rc) return rc;
         (void)pay_doc;
+        /* Record the inline settlement on the invoice so paid/
+         * remaining and the assignee timeline count it exactly once
+         * as a related receipt/payment event. */
+        sqlite3_stmt *up = hl_prep(db,
+            "UPDATE documents SET immediate_paid_amount=?1,"
+            "immediate_cash_account_id=?2 WHERE id=?3");
+        if (!up) return HL_ERR;
+        sqlite3_bind_int64(up, 1, inv->paid_amount);
+        if (inv->cash_account_id) sqlite3_bind_int64(up, 2, inv->cash_account_id);
+        else sqlite3_bind_null(up, 2);
+        sqlite3_bind_int64(up, 3, doc_id);
+        rc = hl_step_done(db, up);
+        if (rc) return rc;
     }
     return hl_audit(db, "ثبت قطعی", doc_id, inv->note);
 }
-int hl_post_invoice(hl_db *db, const hl_invoice *inv, int64_t *out_id) {
-    int draft = inv && inv->kind == HL_DOC_QUOTATION;
+static int post_invoice_assigned(hl_db *db, const hl_invoice *inv,
+                                 int draft, int64_t *out_id) {
+    int64_t assigned = 0;
+    int rc = hl_validate_assignee(db, inv ? inv->assigned_user_id : 0,
+                                  &assigned);
+    if (rc) return rc;
     if (hl_begin(db)) return HL_ERR;
-    int rc = post_invoice_inner(db, inv, draft, out_id);
+    db->pending_assigned_user_id = assigned;
+    rc = post_invoice_inner(db, inv, draft, out_id);
+    db->pending_assigned_user_id = 0;
     if (rc == HL_OK || rc == HL_OK_DUPLICATE) { if (hl_commit(db)) return HL_ERR; return rc; }
     hl_rollback(db);
     return rc;
 }
+int hl_post_invoice(hl_db *db, const hl_invoice *inv, int64_t *out_id) {
+    int draft = inv && inv->kind == HL_DOC_QUOTATION;
+    return post_invoice_assigned(db, inv, draft, out_id);
+}
 int hl_create_draft(hl_db *db, const hl_invoice *inv, int64_t *out_id) {
-    if (hl_begin(db)) return HL_ERR;
-    int rc = post_invoice_inner(db, inv, 1, out_id);
-    if (rc == HL_OK || rc == HL_OK_DUPLICATE) { if (hl_commit(db)) return HL_ERR; return rc; }
-    hl_rollback(db);
-    return rc;
+    return post_invoice_assigned(db, inv, 1, out_id);
 }
 
 int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_id,
                     hl_money amount, const char *date, int64_t alloc_doc,
                     const char *idem, int64_t *out_id) {
+    return hl_post_payment_assigned(db, is_receipt, contact_id, cash_id,
+                                    amount, date, alloc_doc, 0, idem, out_id);
+}
+int hl_post_payment_assigned(hl_db *db, int is_receipt, int64_t contact_id,
+                             int64_t cash_id, hl_money amount,
+                             const char *date, int64_t alloc_doc,
+                             int64_t assigned_user_id, const char *idem,
+                             int64_t *out_id) {
     if (amount <= 0) return hl_fail(db, HL_ERR_VALIDATION, "amount must be positive");
+    int64_t assigned = 0;
+    int vrc = hl_validate_assignee(db, assigned_user_id, &assigned);
+    if (vrc) return vrc;
     if (hl_begin(db)) return HL_ERR;
     int rc = hl_check_open_period(db, date);
     int64_t doc_id = 0;
     if (!rc && alloc_doc) {
         int64_t total = hl_scalar_i64(db, "SELECT total FROM documents WHERE id=?1 AND status='posted'", alloc_doc, NULL);
-        int64_t allocated = hl_scalar_i64(db, "SELECT COALESCE(SUM(amount),0) FROM payment_allocations WHERE document_id=?1", alloc_doc, NULL);
+        int64_t allocated = hl_scalar_i64(db, "SELECT COALESCE(SUM(amount),0)+(SELECT immediate_paid_amount FROM documents WHERE id=?1) FROM payment_allocations WHERE document_id=?1", alloc_doc, NULL);
         if (allocated + amount > total) rc = hl_fail(db, HL_ERR_OVER_ALLOCATION, "allocation exceeds open amount");
     }
+    db->pending_assigned_user_id = assigned;
     if (!rc) rc = hl_new_document(db, HL_DOC_PAYMENT, "posted", contact_id, 0, date, NULL,
                                   amount, 0, 0, 0, 0, idem, is_receipt ? "دریافت" : "پرداخت",
                                   &doc_id, NULL, 0);
+    db->pending_assigned_user_id = 0;
     if (rc == HL_OK_DUPLICATE) { hl_commit(db); *out_id = doc_id; return HL_OK_DUPLICATE; }
     int64_t jid = 0, pay_id = 0;
     if (!rc) rc = hl_journal_begin(db, doc_id, date, is_receipt ? "دریافت وجه" : "پرداخت وجه", &jid);
@@ -457,7 +505,20 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_
         if (!rc) rc = hl_journal_line(db, jid, "1100", 0, amount, 0, cash_id);
     }
     if (!rc) {
-        sqlite3_stmt *st = hl_prep(db, "INSERT INTO payments(document_id,contact_id,cash_account_id,is_receipt,amount,date) VALUES(?1,?2,?3,?4,?5,?6)");
+        /* Payment event timestamp = its document timestamp. */
+        char utc[32] = "", jalali[32] = "";
+        sqlite3_stmt *ts = hl_prep(db, "SELECT created_at,created_at_jalali FROM documents WHERE id=?1");
+        if (ts) {
+            sqlite3_bind_int64(ts, 1, doc_id);
+            if (sqlite3_step(ts) == SQLITE_ROW) {
+                snprintf(utc, sizeof utc, "%s", (const char *)sqlite3_column_text(ts, 0));
+                snprintf(jalali, sizeof jalali, "%s", (const char *)sqlite3_column_text(ts, 1));
+            }
+            sqlite3_finalize(ts);
+        }
+        if (!utc[0]) hl_now_timestamps(utc, sizeof utc, jalali, sizeof jalali);
+        int64_t creator = hl_current_user(db, NULL, 0, NULL, 0);
+        sqlite3_stmt *st = hl_prep(db, "INSERT INTO payments(document_id,contact_id,cash_account_id,is_receipt,amount,date,created_at,created_at_jalali,created_by_user_id,assigned_user_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)");
         if (!st) rc = HL_ERR;
         else {
             sqlite3_bind_int64(st, 1, doc_id);
@@ -466,6 +527,10 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_
             sqlite3_bind_int(st, 4, is_receipt ? 1 : 0);
             sqlite3_bind_int64(st, 5, amount);
             sqlite3_bind_text(st, 6, date, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 7, utc, -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 8, jalali, -1, SQLITE_TRANSIENT);
+            if (creator) sqlite3_bind_int64(st, 9, creator); else sqlite3_bind_null(st, 9);
+            if (assigned) sqlite3_bind_int64(st, 10, assigned); else sqlite3_bind_null(st, 10);
             rc = hl_step_done(db, st);
             pay_id = sqlite3_last_insert_rowid(db->sq);
         }

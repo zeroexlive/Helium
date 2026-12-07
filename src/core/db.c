@@ -49,14 +49,83 @@ int64_t hl_scalar_i64(hl_db *db, const char *sql, int64_t p1, int *found) {
     return v;
 }
 int hl_audit(hl_db *db, const char *action, int64_t doc_id, const char *detail) {
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO audit_logs(actor,action,document_id,detail) VALUES(?1,?2,?3,?4)");
+    char utc[32], jalali[32];
+    hl_now_timestamps(utc, sizeof utc, jalali, sizeof jalali);
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO audit_logs(at,at_jalali,actor,action,document_id,detail) VALUES(?1,?2,?3,?4,?5,?6)");
     if (!st) return HL_ERR;
+    sqlite3_bind_text(st, 1, utc, -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 2, jalali, -1, SQLITE_TRANSIENT);
     /* Network clients get "username@device (ip)"; local default مدیر. */
-    sqlite3_bind_text(st, 1, db->actor[0] ? db->actor : "مدیر", -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 2, action, -1, SQLITE_TRANSIENT);
-    if (doc_id) sqlite3_bind_int64(st, 3, doc_id); else sqlite3_bind_null(st, 3);
-    sqlite3_bind_text(st, 4, detail ? detail : "", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 3, db->actor[0] ? db->actor : "مدیر", -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 4, action, -1, SQLITE_TRANSIENT);
+    if (doc_id) sqlite3_bind_int64(st, 5, doc_id); else sqlite3_bind_null(st, 5);
+    sqlite3_bind_text(st, 6, detail ? detail : "", -1, SQLITE_TRANSIENT);
     return hl_step_done(db, st);
+}
+
+/* Authenticated caller: the network host sets current_user_id/username
+ * from the authenticated connection (never from client payload);
+ * locally the active saved session identifies the user. A locked or
+ * logged-out session is not an authenticated creator. */
+int64_t hl_current_user(hl_db *db, char *username, size_t ucap,
+                        char *role, size_t rcap) {
+    if (username && ucap) username[0] = 0;
+    if (role && rcap) role[0] = 0;
+    if (!db || !db->sq) return 0;
+    int64_t id = db->current_user_id;
+    char name[128] = "";
+    snprintf(name, sizeof name, "%s", db->current_username);
+    if (!id && !name[0]) {
+        char state[32] = "", idbuf[32] = "";
+        if (hl_get_setting(db, "session.state", state, sizeof state) != HL_OK ||
+            strcmp(state, "active"))
+            return 0;
+        hl_get_setting(db, "session.username", name, sizeof name);
+        if (hl_get_setting(db, "session.user_id", idbuf, sizeof idbuf) == HL_OK)
+            id = strtoll(idbuf, NULL, 10);
+        if (!id && !name[0]) return 0;
+    }
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT id,username,role FROM users WHERE active=1 AND "
+        "(?1>0 AND id=?1 OR ?1=0 AND username=?2) LIMIT 1");
+    if (!st) return 0;
+    sqlite3_bind_int64(st, 1, id);
+    sqlite3_bind_text(st, 2, name, -1, SQLITE_TRANSIENT);
+    int64_t found = 0;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        found = sqlite3_column_int64(st, 0);
+        if (username && ucap)
+            snprintf(username, ucap, "%s",
+                     (const char *)sqlite3_column_text(st, 1));
+        if (role && rcap)
+            snprintf(role, rcap, "%s",
+                     (const char *)sqlite3_column_text(st, 2));
+    }
+    sqlite3_finalize(st);
+    return found;
+}
+int hl_current_user_id(hl_db *db, int64_t *out_id) {
+    if (!out_id) return hl_fail(db, HL_ERR_VALIDATION, "out_id required");
+    *out_id = hl_current_user(db, NULL, 0, NULL, 0);
+    return HL_OK;
+}
+int hl_validate_assignee(hl_db *db, int64_t assigned_user_id,
+                         int64_t *out_assigned) {
+    char role[32] = "";
+    int64_t current = hl_current_user(db, NULL, 0, role, sizeof role);
+    if (current && !strcmp(role, "viewer"))
+        return hl_fail(db, HL_ERR_PERMISSION, "permission denied");
+    int64_t assigned = assigned_user_id ? assigned_user_id : current;
+    if (assigned) {
+        int64_t active = hl_scalar_i64(db,
+            "SELECT COUNT(*) FROM users WHERE id=?1 AND active=1",
+            assigned, NULL);
+        if (!active)
+            return hl_fail(db, HL_ERR_VALIDATION,
+                           "assigned user not found or inactive");
+    }
+    if (out_assigned) *out_assigned = assigned;
+    return HL_OK;
 }
 int64_t hl_account_id(hl_db *db, const char *code) {
     sqlite3_stmt *st = hl_prep(db, "SELECT id FROM accounts WHERE code=?1");
@@ -167,6 +236,155 @@ static void hl_migrate_line_discount(hl_db *db) {
     hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(5)");
 }
 
+/* Migration v6 (user profiles / assignment / Jalali timestamps):
+ * documents+payments gain creator/assignee and stored Jalali
+ * timestamp text beside canonical UTC; audit/journal gain Jalali
+ * text; documents gain immediate-settlement amount/cash so an
+ * invoice's inline settlement is a related receipt/payment event
+ * counted once in paid/remaining. Backfill is honest: creator and
+ * assignee are set only where the earliest audit actor reliably
+ * maps to a user (exact username, or "username@device (ip)");
+ * otherwise they stay NULL (unassigned/unknown). Idempotent; also
+ * run after restoring an older backup. */
+static int hl_table_has_column(hl_db *db, const char *table,
+                               const char *column) {
+    char sql[128];
+    snprintf(sql, sizeof sql, "PRAGMA table_info(%s)", table);
+    sqlite3_stmt *st = hl_prep(db, sql);
+    int have = 0;
+    if (st) {
+        while (sqlite3_step(st) == SQLITE_ROW) {
+            const char *col = (const char *)sqlite3_column_text(st, 1);
+            if (col && !strcmp(col, column)) have = 1;
+        }
+        sqlite3_finalize(st);
+    }
+    return have;
+}
+static void hl_backfill_jalali(hl_db *db, const char *table,
+                               const char *utc_col, const char *jalali_col) {
+    char sql[256];
+    snprintf(sql, sizeof sql,
+             "SELECT id,%s FROM %s WHERE %s='' AND %s<>'' ORDER BY id",
+             utc_col, table, jalali_col, utc_col);
+    sqlite3_stmt *st = hl_prep(db, sql);
+    if (!st) return;
+    /* Collect first; updating while stepping is not safe. */
+    size_t cap = 256, n = 0;
+    int64_t *ids = malloc(cap * sizeof *ids);
+    char (*vals)[32] = malloc(cap * sizeof *vals);
+    if (!ids || !vals) { free(ids); free(vals); sqlite3_finalize(st); return; }
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        const char *utc = (const char *)sqlite3_column_text(st, 1);
+        char jalali[32] = "";
+        if (!utc || hl_utc_to_jalali_timestamp(utc, jalali, sizeof jalali) != HL_OK)
+            continue;
+        if (n == cap) {
+            cap *= 2;
+            int64_t *ni = realloc(ids, cap * sizeof *ids);
+            char (*nv)[32] = realloc(vals, cap * sizeof *vals);
+            if (!ni || !nv) { free(ni ? ni : ids); free(nv ? nv : vals);
+                               sqlite3_finalize(st); return; }
+            ids = ni; vals = nv;
+        }
+        ids[n] = sqlite3_column_int64(st, 0);
+        snprintf(vals[n], sizeof vals[n], "%s", jalali);
+        n++;
+    }
+    sqlite3_finalize(st);
+    snprintf(sql, sizeof sql, "UPDATE %s SET %s=?1 WHERE id=?2",
+             table, jalali_col);
+    for (size_t i = 0; i < n; i++) {
+        sqlite3_stmt *up = hl_prep(db, sql);
+        if (up) {
+            sqlite3_bind_text(up, 1, vals[i], -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int64(up, 2, ids[i]);
+            hl_step_done(db, up);
+        }
+    }
+    free(ids); free(vals);
+}
+static void hl_migrate_profiles(hl_db *db) {
+    static const struct { const char *table, *column, *ddl; } cols[] = {
+        {"documents", "created_at_jalali",
+         "ALTER TABLE documents ADD COLUMN created_at_jalali TEXT NOT NULL DEFAULT ''"},
+        {"documents", "created_by_user_id",
+         "ALTER TABLE documents ADD COLUMN created_by_user_id INTEGER REFERENCES users(id)"},
+        {"documents", "assigned_user_id",
+         "ALTER TABLE documents ADD COLUMN assigned_user_id INTEGER REFERENCES users(id)"},
+        {"documents", "immediate_paid_amount",
+         "ALTER TABLE documents ADD COLUMN immediate_paid_amount INTEGER NOT NULL DEFAULT 0"},
+        {"documents", "immediate_cash_account_id",
+         "ALTER TABLE documents ADD COLUMN immediate_cash_account_id INTEGER REFERENCES cash_accounts(id)"},
+        {"payments", "created_at",
+         "ALTER TABLE payments ADD COLUMN created_at TEXT NOT NULL DEFAULT ''"},
+        {"payments", "created_at_jalali",
+         "ALTER TABLE payments ADD COLUMN created_at_jalali TEXT NOT NULL DEFAULT ''"},
+        {"payments", "created_by_user_id",
+         "ALTER TABLE payments ADD COLUMN created_by_user_id INTEGER REFERENCES users(id)"},
+        {"payments", "assigned_user_id",
+         "ALTER TABLE payments ADD COLUMN assigned_user_id INTEGER REFERENCES users(id)"},
+        {"audit_logs", "at_jalali",
+         "ALTER TABLE audit_logs ADD COLUMN at_jalali TEXT NOT NULL DEFAULT ''"},
+        {"journal_entries", "created_at_jalali",
+         "ALTER TABLE journal_entries ADD COLUMN created_at_jalali TEXT NOT NULL DEFAULT ''"},
+    };
+    for (size_t i = 0; i < sizeof cols / sizeof cols[0]; i++)
+        if (!hl_table_has_column(db, cols[i].table, cols[i].column))
+            hl_exec(db, cols[i].ddl);
+    hl_exec(db, "CREATE INDEX IF NOT EXISTS idx_docs_assigned "
+                "ON documents(assigned_user_id, created_at, id)");
+    hl_exec(db, "CREATE INDEX IF NOT EXISTS idx_docs_creator "
+                "ON documents(created_by_user_id)");
+    hl_exec(db, "CREATE INDEX IF NOT EXISTS idx_payments_assigned "
+                "ON payments(assigned_user_id, created_at, id)");
+    /* Payment creation time = its document's creation time. */
+    hl_exec(db, "UPDATE payments SET created_at=COALESCE("
+                "(SELECT created_at FROM documents WHERE id=payments.document_id),'') "
+                "WHERE created_at=''");
+    /* Creator/assignee from the earliest reliably-mapped audit actor. */
+    hl_exec(db,
+        "UPDATE documents SET "
+        "created_by_user_id=COALESCE(created_by_user_id, ("
+        "  SELECT u.id FROM audit_logs a JOIN users u ON "
+        "  (a.actor=u.username OR substr(a.actor,1,length(u.username)+1)=u.username||'@') "
+        "  WHERE a.document_id=documents.id ORDER BY a.id LIMIT 1)), "
+        "assigned_user_id=COALESCE(assigned_user_id, ("
+        "  SELECT u.id FROM audit_logs a JOIN users u ON "
+        "  (a.actor=u.username OR substr(a.actor,1,length(u.username)+1)=u.username||'@') "
+        "  WHERE a.document_id=documents.id ORDER BY a.id LIMIT 1)) "
+        "WHERE created_by_user_id IS NULL OR assigned_user_id IS NULL");
+    hl_exec(db,
+        "UPDATE payments SET "
+        "created_by_user_id=COALESCE(created_by_user_id, "
+        "  (SELECT created_by_user_id FROM documents WHERE id=payments.document_id)), "
+        "assigned_user_id=COALESCE(assigned_user_id, "
+        "  (SELECT assigned_user_id FROM documents WHERE id=payments.document_id)) "
+        "WHERE created_by_user_id IS NULL OR assigned_user_id IS NULL");
+    /* Immediate settlement from its inline journal (note تسویه نقدی,
+     * cash line carries the amount/account). */
+    hl_exec(db,
+        "UPDATE documents SET "
+        "immediate_paid_amount=COALESCE((SELECT SUM(l.debit+l.credit) "
+        "  FROM journal_entries j JOIN journal_lines l ON l.journal_id=j.id "
+        "  WHERE j.document_id=documents.id AND j.note='تسویه نقدی' "
+        "  AND l.cash_account_id IS NOT NULL),0), "
+        "immediate_cash_account_id=(SELECT l.cash_account_id "
+        "  FROM journal_entries j JOIN journal_lines l ON l.journal_id=j.id "
+        "  WHERE j.document_id=documents.id AND j.note='تسویه نقدی' "
+        "  AND l.cash_account_id IS NOT NULL ORDER BY j.id,l.id LIMIT 1) "
+        "WHERE immediate_paid_amount=0 AND EXISTS("
+        "  SELECT 1 FROM journal_entries j WHERE j.document_id=documents.id "
+        "  AND j.note='تسویه نقدی')");
+    hl_backfill_jalali(db, "documents", "created_at", "created_at_jalali");
+    hl_backfill_jalali(db, "payments", "created_at", "created_at_jalali");
+    hl_backfill_jalali(db, "audit_logs", "at", "at_jalali");
+    hl_backfill_jalali(db, "journal_entries", "created_at",
+                       "created_at_jalali");
+    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(6)");
+}
+
+
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -232,6 +450,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     }
     hl_migrate_discount_bps(db);
     hl_migrate_line_discount(db);
+    hl_migrate_profiles(db);
     return db;
 }
 void hl_close(hl_db *db) {
@@ -533,6 +752,7 @@ int hl_restore(hl_db *db, const char *src_path) {
     hl_exec(db, "PRAGMA foreign_keys=ON");
     hl_migrate_discount_bps(db); /* older backups may predate v4 */
     hl_migrate_line_discount(db); /* ... or v5 (per-item discount) */
+    hl_migrate_profiles(db);     /* ... or v6 (profiles/timestamps) */
     return HL_OK;
 }
 

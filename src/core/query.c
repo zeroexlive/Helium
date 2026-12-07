@@ -1,4 +1,6 @@
 #include "internal.h"
+#include "platform.h"
+#include <time.h>
 
 int hl_contact_balance(hl_db *db, int64_t contact_id, hl_money *out) {
     *out = hl_scalar_i64(db,
@@ -206,10 +208,72 @@ int hl_jalali_to_iso(const char *jalali, char *out, size_t cap) {
     return HL_OK;
 }
 
+
+/* --- Jalali timestamps -------------------------------------------------
+ * Every document/payment/audit event stores BOTH the canonical UTC
+ * timestamp (ordering) and the Jalali timestamp text
+ * "YYYY/MM/DD HH:MM:SS" (zero-padded, Latin digits) converted in the
+ * host/local timezone at creation (or migration backfill). Display
+ * converts the stored digits to Persian digits. */
+static int64_t days_from_civil(int y, int m, int d) {
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2u) / 5u +
+                   (unsigned)d - 1u;
+    unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return (int64_t)era * 146097 + (int64_t)doe - 719468;
+}
+int hl_utc_to_jalali_timestamp(const char *utc, char *out, size_t cap) {
+    if (!utc || !out || cap < 20) return HL_ERR_VALIDATION;
+    int gy, gm, gd, hh, mm, ss;
+    char tail;
+    if (sscanf(utc, "%4d-%2d-%2d %2d:%2d:%2d%c",
+               &gy, &gm, &gd, &hh, &mm, &ss, &tail) != 6 ||
+        gy < 1900 || gy > 2200 || gm < 1 || gm > 12 || gd < 1 || gd > 31 ||
+        hh < 0 || hh > 23 || mm < 0 || mm > 59 || ss < 0 || ss > 60)
+        return HL_ERR_VALIDATION;
+    int64_t epoch = days_from_civil(gy, gm, gd) * 86400 +
+                    hh * 3600 + mm * 60 + ss;
+    time_t t = (time_t)epoch;
+    struct tm lt;
+    hl_plat_localtime(&t, &lt);
+    int jy, jm, jd;
+    greg_to_jalali(lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday,
+                   &jy, &jm, &jd);
+    snprintf(out, cap, "%04d/%02d/%02d %02d:%02d:%02d",
+             jy, jm, jd, lt.tm_hour, lt.tm_min, lt.tm_sec);
+    return HL_OK;
+}
+void hl_fmt_jalali_timestamp_fa(char *buf, size_t cap, const char *jalali) {
+    if (!cap) return;
+    if (!jalali || !*jalali) { snprintf(buf, cap, "—"); return; }
+    static const char *FA[] = {"۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"};
+    /* LRI..PDI isolate keeps date before time inside RTL text. */
+    size_t o = 0;
+    if (cap > 7) { memcpy(buf, "\xe2\x81\xa6", 3); o = 3; }
+    for (const char *p = jalali; *p && o + 6 < cap; p++) {
+        if (*p >= '0' && *p <= '9') { memcpy(buf + o, FA[*p - '0'], 2); o += 2; }
+        else buf[o++] = *p;
+    }
+    if (o >= 3 && o + 3 < cap) { memcpy(buf + o, "\xe2\x81\xa9", 3); o += 3; }
+    buf[o] = 0;
+}
+void hl_now_timestamps(char *utc, size_t ucap, char *jalali, size_t jcap) {
+    time_t t = time(NULL);
+    struct tm gt;
+    hl_plat_gmtime(&t, &gt);
+    snprintf(utc, ucap, "%04d-%02d-%02d %02d:%02d:%02d",
+             gt.tm_year + 1900, gt.tm_mon + 1, gt.tm_mday,
+             gt.tm_hour, gt.tm_min, gt.tm_sec);
+    if (hl_utc_to_jalali_timestamp(utc, jalali, jcap) != HL_OK && jcap)
+        jalali[0] = 0;
+}
+
 typedef struct { const char *route; const char *sql; const char *fmt; } RouteQuery;
 static const char *DOC_COLS =
     "SELECT d.number,d.date,COALESCE(c.name,'—'),d.total,"
-    "d.total-COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0),"
+    "d.total-d.immediate_paid_amount-COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0),"
     "CASE d.status WHEN 'posted' THEN 'قطعی' WHEN 'draft' THEN 'پیش‌نویس' ELSE 'باطل' END "
     "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id ";
 static const RouteQuery QUERIES[] = {
@@ -308,8 +372,8 @@ static const RouteQuery QUERIES[] = {
      "(SELECT value FROM settings WHERE key='last_backup_date'),'','سالم' "
      "WHERE EXISTS(SELECT 1 FROM settings WHERE key='last_backup_path')",
      "sjss"},
-    {"audit", "SELECT at,actor,COALESCE((SELECT number FROM documents WHERE id=audit_logs.document_id),'—'),action,detail FROM audit_logs ORDER BY id DESC LIMIT 200", "sssss"},
-    {"users", "SELECT username,CASE role WHEN 'owner' THEN 'مالک' WHEN 'accountant' THEN 'حسابدار' WHEN 'viewer' THEN 'مشاهده‌گر' ELSE role END,CASE WHEN active THEN 'فعال' ELSE 'غیرفعال' END FROM users", "sss"},
+    {"audit", "SELECT at_jalali,actor,COALESCE((SELECT number FROM documents WHERE id=audit_logs.document_id),'—'),action,detail FROM audit_logs ORDER BY id DESC LIMIT 200", "tssss"},
+    {"users", "SELECT COALESCE(NULLIF(display_name,''),username),username,CASE role WHEN 'owner' THEN 'مالک' WHEN 'accountant' THEN 'حسابدار' WHEN 'viewer' THEN 'مشاهده‌گر' ELSE role END,CASE WHEN active THEN 'فعال' ELSE 'غیرفعال' END,CASE WHEN LENGTH(password_hash)>0 THEN 'محافظت‌شده' ELSE 'بدون رمز' END FROM users ORDER BY id", "sssss"},
     {"invoice-view",
      "SELECT p.name,l.qty_milli,l.unit_price,l.line_total FROM document_lines l JOIN products p ON p.id=l.product_id "
      "WHERE l.document_id=(SELECT id FROM documents WHERE kind=1 ORDER BY id DESC LIMIT 1)", "sqmm"},

@@ -28,7 +28,7 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | Theme toggle persists | implemented | header toggle writes `ui.theme_mode` |
 | Lock (explicit label/tooltip) | implemented, tested | header lock + user menu; `hl_session_lock` persists locked state across restart, forces login until successful login |
 | Notifications low-stock/due/cheques | implemented, tested (core) | `hl_notifications`; click navigates |
-| User menu (appearance/settings/users/lock/logout) | partial | no profile edit / switch business (single file) |
+| User menu (profile/appearance/settings/users/lock/logout) | partial | پروفایل من opens own user profile; no profile edit / switch business (single file) |
 | Native title bar | partial | OS/CUI window controls; no unsaved-work close confirm |
 | Lists: search/status filter/sort/pagination | implemented | normalized filter, status select applied, header-click sort, dynamic rows (no 512 cap) |
 | Lists: date/type filters, resizable columns, context menu | partial | not implemented |
@@ -76,7 +76,8 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | fiscal | partial | rename/close period; create/edit periods, opening wizard, reopen missing |
 | backup | partial | real SQLite backup + last-backup row from settings; schedule/retention/verify/restore UI missing (core restore exists) |
 | audit | partial | append-only list + export; search/filter missing |
-| users | partial | list + create user with owner/accountant/viewer role + password; network accounts require password; role matrix/reset/disable UI missing |
+| users | partial | list (display name/username/role/status/protection) + create user with owner/accountant/viewer role + password; rows open user profile; network accounts require password; role matrix/reset/disable UI missing |
+| user-profile | partial | header counts/totals/open amount; chronological invoice-grouped timeline (allocated receipts/payments, immediate settlement, returns, standalone payments) with Jalali `YYYY/MM/DD HH:MM:SS` timestamps, creator/assignee, filters + order toggle, click opens document; owner all + unassigned bucket, others own only (core/RPC enforced, tested); timeline capped at 512 events in GUI, no pagination/export |
 | print | partial | selected document, A4/A5/thermal PDF, draft marker; printer pipeline, zoom, margins missing |
 | setup | partial | authenticated shell/nav hidden; first use only: business/currency/fiscal/warehouse/cash/bank/owner + optional owner password; completing setup saves owner session (tested); storage path/browse/restore missing |
 | login | partial | authenticated shell/nav hidden; password verify when set (PBKDF2); login saves persisted session, business/username prefilled from it, logout clears it (tested across reopen); business selector, rate limiting, show/hide missing |

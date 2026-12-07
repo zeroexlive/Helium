@@ -148,6 +148,18 @@ int main(void) {
         CHECK(hl_create_draft(db, &dinv, &id) == HL_ERR_LICENSE);
     }
     CHECK(hl_dashboard_data(db, &dash) == HL_OK);
+    /* Profiles are reads: viewable read-only; assignment is a write. */
+    CHECK(hl_session_start(db, "admin") == HL_OK);
+    int64_t me = 0;
+    CHECK(hl_current_user_id(db, &me) == HL_OK && me > 0);
+    hl_user_profile prof;
+    CHECK(hl_user_profile_get(db, me, &prof) == HL_OK);
+    hl_profile_event ev[8]; int nev = 0;
+    CHECK(hl_user_profile_timeline(db, me, HL_PROFILE_ALL, 0, ev, 8,
+                                   &nev) == HL_OK);
+    CHECK(hl_post_payment_assigned(db, 1, 1, 1, 1000, "2026-01-01", 0,
+                                   me, "lic-prof-pay", &id) ==
+          HL_ERR_LICENSE);
     CHECK(hl_backup(db, "helium-license-backup.db") == HL_OK);
     CHECK(hl_restore(db, "helium-license-backup.db") == HL_ERR_LICENSE);
 

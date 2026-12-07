@@ -108,6 +108,14 @@ static inline void hl_plat_localtime(const time_t *t, struct tm *out) {
 #endif
 }
 
+static inline void hl_plat_gmtime(const time_t *t, struct tm *out) {
+#if defined(_WIN32)
+    gmtime_s(out, t);
+#else
+    gmtime_r(t, out);
+#endif
+}
+
 static inline int hl_plat_chmod_private(const char *path) {
 #if defined(_WIN32)
     (void)path; /* NTFS ACLs inherit from the user profile directory. */

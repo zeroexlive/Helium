@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <time.h>
 #include <sqlite3.h>
 int hl_license_activate_for_test(hl_db *db, int64_t seconds);
 
@@ -965,6 +966,268 @@ static int item_discount_percent(void) {
     printf("item discount percent ok\n");
     return 0;
 }
+
+/* User profiles: creator stamped from session, assignee chosen,
+ * invoice-grouped chronological timeline, Jalali timestamps. */
+static int user_profiles(void) {
+    hl_db *db = NULL;
+    /* Known Jalali timestamp conversion incl. timezone boundary. */
+    char ts[32];
+#ifndef _WIN32
+    setenv("TZ", "Asia/Tehran", 1);
+    tzset();
+    CHECK(hl_utc_to_jalali_timestamp("2024-03-19 20:29:59", ts,
+                                     sizeof ts) == HL_OK);
+    CHECK(strcmp(ts, "1402/12/29 23:59:59") == 0);
+    CHECK(hl_utc_to_jalali_timestamp("2024-03-19 20:30:00", ts,
+                                     sizeof ts) == HL_OK);
+    CHECK(strcmp(ts, "1403/01/01 00:00:00") == 0);
+    char ts_fa[64];
+    hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa, ts);
+    CHECK(strstr(ts_fa, "۱۴۰۳/۰۱/۰۱") != NULL);
+#endif
+    const char *path = "helium-profiles-test.db";
+    remove_db_files(path);
+    remove("helium-profiles-test.db.license");
+    remove("helium-profiles-test.db.license.key");
+    char err[256] = "";
+    db = hl_open(path, err, sizeof err);
+    CHECK(db != NULL);
+    hl_setup st = {.business_name = "کسب‌وکار پروفایل", .currency = "تومان",
+        .fiscal_name = "۱۴۰۵", .fiscal_start = "2026-03-21",
+        .fiscal_end = "2027-03-20", .warehouse_name = "انبار",
+        .cash_account_name = "صندوق", .bank_account_name = "",
+        .owner_username = "مالک"};
+    CHECK(hl_setup_business(db, &st) == HL_OK);
+    if (hl_license_available())
+        CHECK(hl_license_activate_for_test(db, 86400) == HL_OK);
+    int64_t owner_id = 0, acc_id, viewer_id;
+    CHECK(hl_current_user_id(db, &owner_id) == HL_OK && owner_id > 0);
+    CHECK(hl_create_user(db, "acc", "accountant", &acc_id) == HL_OK);
+    CHECK(hl_create_user(db, "view", "viewer", &viewer_id) == HL_OK);
+    int64_t contact, product, doc;
+    CHECK(hl_create_contact(db, "1", "مشتری", "customer", "", 0,
+                            &contact) == HL_OK);
+    CHECK(hl_create_product(db, "P", "کالا", "عدد", 0, 100, 100000, 0,
+                            &product) == HL_OK);
+    hl_named whs[4], cashes[4]; int nw = 0, nc = 0;
+    CHECK(hl_list_warehouses(db, whs, 4, &nw) == HL_OK && nw == 1);
+    CHECK(hl_list_cash_accounts(db, cashes, 4, &nc) == HL_OK && nc == 1);
+    int64_t wh = whs[0].id, cash = cashes[0].id;
+    CHECK(hl_opening_stock(db, product, wh, 100000, 100, "2026-01-01",
+                           &doc) == HL_OK);
+    /* 1. Owner creates sale A assigned to accountant, immediate 200k. */
+    hl_line l5 = {product, 5000, 100000, 0};
+    hl_invoice sale_a = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-02", .paid_amount = 200000,
+        .cash_account_id = cash, .assigned_user_id = acc_id,
+        .idempotency_key = "prof-a", .lines = &l5, .line_count = 1};
+    int64_t a_id;
+    CHECK(hl_post_invoice(db, &sale_a, &a_id) == HL_OK);
+    hl_document_info info;
+    CHECK(hl_document_info_get(db, a_id, &info) == HL_OK);
+    CHECK(info.created_by_user_id == owner_id &&
+          info.assigned_user_id == acc_id);
+    CHECK(info.immediate_paid == 200000 && info.paid == 200000 &&
+          info.remaining == 300000);
+    /* Stored Jalali timestamp shape YYYY/MM/DD HH:MM:SS. */
+    CHECK(strlen(info.created_at_jalali) == 19 &&
+          info.created_at_jalali[4] == '/' &&
+          info.created_at_jalali[7] == '/' &&
+          info.created_at_jalali[10] == ' ' &&
+          info.created_at_jalali[13] == ':' &&
+          info.created_at_jalali[16] == ':');
+    /* Unknown assignee rejected. */
+    hl_invoice bad = sale_a;
+    bad.assigned_user_id = 99999; bad.idempotency_key = "prof-bad";
+    CHECK(hl_post_invoice(db, &bad, &doc) == HL_ERR_VALIDATION);
+    /* 2. Accountant receipts 100k allocated to A, assigned to owner. */
+    CHECK(hl_session_start(db, "acc") == HL_OK);
+    int64_t pay1;
+    CHECK(hl_post_payment_assigned(db, 1, contact, cash, 100000,
+                                   "2026-01-03", a_id, owner_id,
+                                   "prof-pay1", &pay1) == HL_OK);
+    /* 3. Accountant creates sale B assigned to self. */
+    hl_line l3 = {product, 3000, 100000, 0};
+    hl_invoice sale_b = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-04",
+        .assigned_user_id = acc_id, .idempotency_key = "prof-b",
+        .lines = &l3, .line_count = 1};
+    int64_t b_id;
+    CHECK(hl_post_invoice(db, &sale_b, &b_id) == HL_OK);
+    /* 4. Owner receipts 50k allocated to B (assigned acc) and a
+     * standalone 70k receipt assigned acc. */
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+    int64_t pay2, pay3;
+    CHECK(hl_post_payment_assigned(db, 1, contact, cash, 50000,
+                                   "2026-01-05", b_id, acc_id,
+                                   "prof-pay2", &pay2) == HL_OK);
+    CHECK(hl_post_payment_assigned(db, 1, contact, cash, 70000,
+                                   "2026-01-06", 0, acc_id,
+                                   "prof-pay3", &pay3) == HL_OK);
+    /* 5. Accountant returns 1 from B, assigned to owner. */
+    CHECK(hl_session_start(db, "acc") == HL_OK);
+    hl_line l1 = {product, 1000, 100000, 0};
+    hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-07",
+        .original_document_id = b_id, .assigned_user_id = owner_id,
+        .idempotency_key = "prof-ret", .lines = &l1, .line_count = 1};
+    int64_t ret_id;
+    CHECK(hl_post_invoice(db, &ret, &ret_id) == HL_OK);
+
+    /* Accountant timeline: exact grouping/order. */
+    hl_profile_event ev[16]; int n = 0;
+    CHECK(hl_user_profile_timeline(db, acc_id, HL_PROFILE_ALL, 0, ev, 16,
+                                   &n) == HL_OK);
+    CHECK(n == 7);
+    CHECK(ev[0].type == HL_PROFILE_EVENT_INVOICE &&
+          ev[0].document_id == a_id && ev[0].remaining == 200000);
+    CHECK(ev[1].type == HL_PROFILE_EVENT_IMMEDIATE &&
+          ev[1].document_id == a_id && ev[1].amount == 200000);
+    CHECK(ev[2].type == HL_PROFILE_EVENT_PAYMENT &&
+          ev[2].document_id == pay1 && ev[2].amount == 100000 &&
+          ev[2].related_document_id == a_id);
+    CHECK(ev[3].type == HL_PROFILE_EVENT_INVOICE &&
+          ev[3].document_id == b_id);
+    CHECK(ev[4].type == HL_PROFILE_EVENT_PAYMENT &&
+          ev[4].document_id == pay2 && ev[4].amount == 50000);
+    CHECK(ev[5].type == HL_PROFILE_EVENT_RETURN &&
+          ev[5].document_id == ret_id);
+    CHECK(ev[6].type == HL_PROFILE_EVENT_PAYMENT &&
+          ev[6].document_id == pay3 && ev[6].related_document_id == 0);
+    for (int i = 0; i < n; i++)
+        CHECK(strlen(ev[i].created_at_jalali) == 19);
+    /* Filters. */
+    CHECK(hl_user_profile_timeline(db, acc_id, HL_PROFILE_RECEIPTS, 0,
+                                   ev, 16, &n) == HL_OK && n == 4);
+    CHECK(hl_user_profile_timeline(db, acc_id, HL_PROFILE_INVOICES, 0,
+                                   ev, 16, &n) == HL_OK && n == 3);
+    /* Summary: no double-count of immediate settlement. */
+    hl_user_profile prof;
+    CHECK(hl_user_profile_get(db, acc_id, &prof) == HL_OK);
+    CHECK(prof.invoice_count == 2 && prof.invoice_total == 800000);
+    CHECK(prof.receipt_count == 3 && prof.receipt_total == 320000);
+    CHECK(prof.open_amount == 450000 && prof.standalone_count == 1);
+    /* Permissions: accountant own only. */
+    CHECK(hl_user_profile_get(db, owner_id, &prof) == HL_ERR_PERMISSION);
+    CHECK(hl_user_profile_get(db, 0, &prof) == HL_ERR_PERMISSION);
+    CHECK(hl_user_profile_timeline(db, owner_id, HL_PROFILE_ALL, 0, ev,
+                                   16, &n) == HL_ERR_PERMISSION);
+    /* Viewer: own profile only, cannot create/assign. */
+    CHECK(hl_session_start(db, "view") == HL_OK);
+    CHECK(hl_user_profile_get(db, viewer_id, &prof) == HL_OK);
+    CHECK(hl_user_profile_get(db, acc_id, &prof) == HL_ERR_PERMISSION);
+    hl_invoice vsale = sale_b;
+    vsale.idempotency_key = "prof-viewer";
+    CHECK(hl_post_invoice(db, &vsale, &doc) == HL_ERR_PERMISSION);
+    CHECK(hl_post_payment_assigned(db, 1, contact, cash, 1000,
+                                   "2026-01-08", 0, viewer_id,
+                                   "prof-vpay", &doc) == HL_ERR_PERMISSION);
+    /* Owner sees everyone, incl. related-but-not-assigned events. */
+    CHECK(hl_session_start(db, "مالک") == HL_OK);
+    CHECK(hl_user_profile_timeline(db, owner_id, HL_PROFILE_ALL, 0, ev,
+                                   16, &n) == HL_OK);
+    int saw_pay1 = 0, saw_ret = 0, saw_immediate = 0;
+    for (int i = 0; i < n; i++) {
+        if (ev[i].document_id == pay1) saw_pay1 = 1;
+        if (ev[i].document_id == ret_id) saw_ret = 1;
+        if (ev[i].type == HL_PROFILE_EVENT_IMMEDIATE) saw_immediate = 1;
+    }
+    CHECK(saw_pay1 && saw_ret && !saw_immediate);
+    hl_close(db);
+    remove_db_files(path);
+    remove("helium-profiles-test.db.license");
+    remove("helium-profiles-test.db.license.key");
+
+    /* Migration v6: legacy DB (v6 columns dropped) backfills from
+     * audit actor only where it reliably maps to a user. */
+    const char *mpath = "helium-profiles-mig.db";
+    remove_db_files(mpath);
+    remove("helium-profiles-mig.db.license");
+    remove("helium-profiles-mig.db.license.key");
+    db = hl_open(mpath, err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_setup_business(db, &st) == HL_OK);
+    if (hl_license_available())
+        CHECK(hl_license_activate_for_test(db, 86400) == HL_OK);
+    int64_t macc;
+    CHECK(hl_create_user(db, "acc", "accountant", &macc) == HL_OK);
+    CHECK(hl_create_contact(db, "1", "مشتری", "customer", "", 0,
+                            &contact) == HL_OK);
+    CHECK(hl_create_product(db, "P", "کالا", "عدد", 0, 100, 100000, 0,
+                            &product) == HL_OK);
+    CHECK(hl_list_warehouses(db, whs, 4, &nw) == HL_OK && nw == 1);
+    CHECK(hl_list_cash_accounts(db, cashes, 4, &nc) == HL_OK && nc == 1);
+    wh = whs[0].id; cash = cashes[0].id;
+    CHECK(hl_opening_stock(db, product, wh, 100000, 100, "2026-01-01",
+                           &doc) == HL_OK);
+    hl_invoice msale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-02", .paid_amount = 150000,
+        .cash_account_id = cash, .idempotency_key = "mig-sale",
+        .lines = &l5, .line_count = 1};
+    int64_t msale_id, mpay_id;
+    CHECK(hl_post_invoice(db, &msale, &msale_id) == HL_OK);
+    CHECK(hl_post_payment(db, 1, contact, cash, 100000, "2026-01-03",
+                          msale_id, "mig-pay", &mpay_id) == HL_OK);
+    hl_close(db);
+    sqlite3 *raw = NULL;
+    CHECK(sqlite3_open(mpath, &raw) == SQLITE_OK);
+    char sql[2048];
+    snprintf(sql, sizeof sql,
+        "DROP INDEX idx_docs_assigned; DROP INDEX idx_docs_creator;"
+        "DROP INDEX idx_payments_assigned;"
+        "ALTER TABLE documents DROP COLUMN created_at_jalali;"
+        "ALTER TABLE documents DROP COLUMN created_by_user_id;"
+        "ALTER TABLE documents DROP COLUMN assigned_user_id;"
+        "ALTER TABLE documents DROP COLUMN immediate_paid_amount;"
+        "ALTER TABLE documents DROP COLUMN immediate_cash_account_id;"
+        "ALTER TABLE payments DROP COLUMN created_at;"
+        "ALTER TABLE payments DROP COLUMN created_at_jalali;"
+        "ALTER TABLE payments DROP COLUMN created_by_user_id;"
+        "ALTER TABLE payments DROP COLUMN assigned_user_id;"
+        "ALTER TABLE audit_logs DROP COLUMN at_jalali;"
+        "ALTER TABLE journal_entries DROP COLUMN created_at_jalali;"
+        "DELETE FROM schema_migrations WHERE version=6;"
+        /* Sale was created over the network by acc; payment actor is
+         * the legacy default that maps to nobody. */
+        "UPDATE audit_logs SET actor='acc@laptop (127.0.0.1)'"
+        " WHERE document_id=%lld;"
+        "UPDATE audit_logs SET actor='مدیر' WHERE document_id=%lld;"
+        "UPDATE documents SET created_at='2024-03-19 20:30:00'"
+        " WHERE id=%lld;",
+        (long long)msale_id, (long long)mpay_id, (long long)msale_id);
+    char *sqlerr = NULL;
+    CHECK(sqlite3_exec(raw, sql, NULL, NULL, &sqlerr) == SQLITE_OK);
+    sqlite3_close(raw);
+    db = hl_open(mpath, err, sizeof err);
+    CHECK(db != NULL);
+    CHECK(hl_document_info_get(db, msale_id, &info) == HL_OK);
+    CHECK(info.created_by_user_id == macc &&
+          info.assigned_user_id == macc);
+    CHECK(info.immediate_paid == 150000 && info.paid == 250000 &&
+          info.remaining == 250000);
+#ifndef _WIN32
+    CHECK(strcmp(info.created_at_jalali, "1403/01/01 00:00:00") == 0);
+    unsetenv("TZ");
+    tzset();
+#endif
+    CHECK(hl_document_info_get(db, mpay_id, &info) == HL_OK);
+    CHECK(info.created_by_user_id == 0 && info.assigned_user_id == 0);
+    /* Owner unassigned bucket holds the legacy payment. */
+    CHECK(hl_user_profile_timeline(db, 0, HL_PROFILE_ALL, 0, ev, 16,
+                                   &n) == HL_OK);
+    int saw_mpay = 0;
+    for (int i = 0; i < n; i++)
+        if (ev[i].document_id == mpay_id) saw_mpay = 1;
+    CHECK(saw_mpay);
+    hl_close(db);
+    remove_db_files(mpath);
+    remove("helium-profiles-mig.db.license");
+    remove("helium-profiles-mig.db.license.key");
+    printf("user profiles ok\n");
+    return 0;
+}
+
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -977,6 +1240,7 @@ int main(void) {
     if (spec_services()) return 1;
     if (discount_percent_and_reports()) return 1;
     if (item_discount_percent()) return 1;
+    if (user_profiles()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

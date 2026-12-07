@@ -68,6 +68,7 @@ typedef struct { const char *id; int handler; } HlActionDef;
 static const HlActionDef HL_ACTIONS[] = {
     {"shell.search", HL_ACT_SHELL}, {"shell.theme", HL_ACT_SHELL},
     {"shell.backup", HL_ACT_SHELL}, {"shell.avatar", HL_ACT_SHELL},
+    {"shell.profile", HL_ACT_SHELL},
     {"shell.lock", HL_ACT_SHELL}, {"shell.logout", HL_ACT_SHELL},
     {"shell.notifications", HL_ACT_SHELL},
     {"shell.sidebar-toggle", HL_ACT_SHELL},

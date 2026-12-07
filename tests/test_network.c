@@ -331,6 +331,56 @@ CHECK(table.rows >= 16);
     CHECK(hl_document_info_get(host, disc_doc, &doc) == HL_OK);
     CHECK(doc.total == 900 && doc.item_discount == 100);
 
+
+    /* Profiles over RPC (protocol v3): host stamps creator from the
+     * authenticated connection; assignee is chosen by the client. */
+    hl_named assignable[32]; int na = 0;
+    CHECK(hl_list_assignable_users(clients[0], assignable, 32, &na) == HL_OK);
+    int64_t acc1_id = 0, acc2_id = 0;
+    for (int i = 0; i < na; i++) {
+        if (!strncmp(assignable[i].sub, "acc1 ", 5)) acc1_id = assignable[i].id;
+        if (!strncmp(assignable[i].sub, "acc2 ", 5)) acc2_id = assignable[i].id;
+    }
+    CHECK(acc1_id > 0 && acc2_id > 0);
+    int64_t me = 0;
+    CHECK(hl_current_user_id(clients[0], &me) == HL_OK && me == acc1_id);
+    hl_invoice prof_inv = disc_inv;
+    prof_inv.idempotency_key = "net-profile-1";
+    prof_inv.assigned_user_id = acc2_id;
+    int64_t prof_doc = 0;
+    CHECK(hl_post_invoice(clients[0], &prof_inv, &prof_doc) == HL_OK);
+    CHECK(hl_document_info_get(clients[0], prof_doc, &doc) == HL_OK);
+    CHECK(doc.created_by_user_id == acc1_id &&
+          doc.assigned_user_id == acc2_id);
+    CHECK(strlen(doc.created_at_jalali) == 19 &&
+          doc.created_at_jalali[4] == '/');
+    int64_t prof_pay = 0;
+    hl_named cashes[8]; int ncash = 0;
+    CHECK(hl_list_cash_accounts(clients[0], cashes, 8, &ncash) == HL_OK &&
+          ncash > 0);
+    CHECK(hl_post_payment_assigned(clients[0], 1, net_contact,
+                                   cashes[0].id, 400, "2026-12-03",
+                                   prof_doc, acc1_id, "net-profile-pay",
+                                   &prof_pay) == HL_OK);
+    hl_user_profile prof;
+    CHECK(hl_user_profile_get(clients[0], acc1_id, &prof) == HL_OK);
+    CHECK(hl_user_profile_get(clients[0], acc2_id, &prof) ==
+          HL_ERR_PERMISSION);
+    hl_user_profile profs[8]; int np = 0;
+    CHECK(hl_list_user_profiles(clients[0], profs, 8, &np) == HL_OK &&
+          np == 1 && profs[0].id == acc1_id);
+    hl_profile_event ev[64]; int nev = 0;
+    CHECK(hl_user_profile_timeline(clients[0], acc1_id, HL_PROFILE_ALL, 0,
+                                   ev, 64, &nev) == HL_OK);
+    int saw_prof_pay = 0;
+    for (int i = 0; i < nev; i++)
+        if (ev[i].document_id == prof_pay &&
+            ev[i].related_document_id == prof_doc)
+            saw_prof_pay = 1;
+    CHECK(saw_prof_pay);
+    CHECK(hl_user_profile_timeline(clients[0], acc2_id, HL_PROFILE_ALL, 0,
+                                   ev, 64, &nev) == HL_ERR_PERMISSION);
+
     /* Client-local appearance setting stays on the client. */
     CHECK(hl_set_setting(clients[0], "ui.zoom", "125") == HL_OK);
     char zoom[32] = "";

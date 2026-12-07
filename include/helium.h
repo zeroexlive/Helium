@@ -24,7 +24,8 @@ enum {
     HL_ERR_NOT_FOUND = -6,
     HL_ERR_CLOSED_PERIOD = -7,
     HL_ERR_OVER_ALLOCATION = -8,
-    HL_ERR_LICENSE = -9 /* no valid entitlement: read-only */
+    HL_ERR_LICENSE = -9, /* no valid entitlement: read-only */
+    HL_ERR_PERMISSION = -10 /* role may not view/perform this */
 };
 
 enum hl_doc_kind {
@@ -124,6 +125,7 @@ typedef struct {
     hl_money paid_amount;  /* immediate cash settlement, may be 0 */
     int64_t cash_account_id;
     int64_t original_document_id; /* returns only */
+    int64_t assigned_user_id;     /* 0 = current authenticated user */
     const char *idempotency_key;  /* may be NULL */
     const char *note;
     const hl_line *lines;
@@ -139,6 +141,15 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
                     int64_t cash_account_id, hl_money amount, const char *date,
                     int64_t alloc_document_id, const char *idempotency_key,
                     int64_t *out_doc_id);
+/* Same, with an explicit assignee (0 = current authenticated user).
+ * The creator is always stamped by core/host from the authenticated
+ * session/connection and is never accepted from the caller. */
+int hl_post_payment_assigned(hl_db *db, int is_receipt, int64_t contact_id,
+                             int64_t cash_account_id, hl_money amount,
+                             const char *date, int64_t alloc_document_id,
+                             int64_t assigned_user_id,
+                             const char *idempotency_key,
+                             int64_t *out_doc_id);
 int hl_post_expense(hl_db *db, int is_income, const char *category,
                     int64_t cash_account_id, hl_money amount, const char *date,
                     int64_t contact_id, int64_t *out_doc_id);
@@ -265,7 +276,12 @@ typedef struct {
     char date[32]; char due_date[32]; char contact[160]; char warehouse[128];
     int64_t contact_id, warehouse_id, original_document_id;
     hl_money total, discount, item_discount, tax, paid, remaining;
+    hl_money immediate_paid;
     int discount_bps;
+    int64_t created_by_user_id, assigned_user_id;
+    char created_by[160], assigned_to[160];
+    char created_at[32];        /* canonical UTC YYYY-MM-DD HH:MM:SS */
+    char created_at_jalali[32]; /* stored Jalali YYYY/MM/DD HH:MM:SS */
     char note[256];
 } hl_document_info;
 int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *out);
@@ -307,6 +323,64 @@ int hl_user_role(hl_db *db, const char *username, char *out, size_t cap);
 int hl_user_protection(hl_db *db, const char *username);
 /* Active local users: name=username, sub=display/role, archived=protected. */
 int hl_list_local_users(hl_db *db, hl_named *out, int cap, int *count);
+/* Active users for assignment pickers: name=display name (or username),
+ * sub="username · role", archived=protected. */
+int hl_list_assignable_users(hl_db *db, hl_named *out, int cap, int *count);
+/* Authenticated current user id (local session or network connection;
+ * 0 when none/unknown). */
+int hl_current_user_id(hl_db *db, int64_t *out_id);
+
+/* --- User profiles: assigned invoices + related receipts/payments ---
+ * Owner may view every profile (including id 0 = unassigned legacy
+ * documents); accountant/viewer may view only their own. Enforced in
+ * core and again by the network host deriving the caller from the
+ * authenticated connection. License read-only may view. */
+typedef struct {
+    int64_t id; /* 0 = unassigned */
+    char username[128];
+    char display_name[160];
+    char role[32]; /* owner/accountant/viewer, "" for unassigned */
+    int active, protected_account;
+    int invoice_count, receipt_count, payment_count, return_count;
+    int standalone_count;
+    hl_money invoice_total, receipt_total, payment_total, open_amount;
+} hl_user_profile;
+int hl_user_profile_get(hl_db *db, int64_t user_id, hl_user_profile *out);
+/* Profiles visible to the caller: owner gets all users plus the
+ * unassigned bucket when it has documents; others get only their own. */
+int hl_list_user_profiles(hl_db *db, hl_user_profile *out, int cap,
+                          int *count);
+enum hl_profile_filter {
+    HL_PROFILE_ALL = 0, HL_PROFILE_INVOICES = 1, HL_PROFILE_RECEIPTS = 2
+};
+enum hl_profile_event_type {
+    HL_PROFILE_EVENT_INVOICE = 1, HL_PROFILE_EVENT_PAYMENT = 2,
+    HL_PROFILE_EVENT_IMMEDIATE = 3, HL_PROFILE_EVENT_RETURN = 4
+};
+typedef struct {
+    int type; /* enum hl_profile_event_type */
+    int64_t document_id;        /* event document (invoice/payment/return) */
+    int64_t related_document_id;/* invoice group id, 0 = standalone */
+    int kind;                   /* HL_DOC_* of the event document */
+    int is_receipt;             /* payments/immediate settlements */
+    char number[64];
+    char contact[160];
+    char cash_account[128];
+    char status[32];
+    int64_t created_by_user_id, assigned_user_id;
+    char created_by[160], assigned_to[160];
+    hl_money total, amount, remaining;
+    char created_at[32];        /* canonical UTC, ordering key */
+    char created_at_jalali[32]; /* stored Jalali YYYY/MM/DD HH:MM:SS */
+} hl_profile_event;
+/* Timeline grouped by invoice in chronological order (descending != 0
+ * reverses groups and related events): invoice first, then its
+ * allocated receipts/payments, immediate settlement and returns in
+ * time order; standalone assigned receipts/payments last (first when
+ * descending). *count receives events written (<= cap). */
+int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
+                             int descending, hl_profile_event *out, int cap,
+                             int *count);
 
 enum hl_startup_state {
     HL_START_WELCOME = 0,  /* no workspace: first-run onboarding */
@@ -568,6 +642,13 @@ int hl_license_notification_mark_read(hl_db *db, const char *id);
 int hl_license_notifications_mark_all_read(hl_db *db);
 
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
+/* Canonical UTC timestamp "YYYY-MM-DD HH:MM:SS" -> Jalali timestamp
+ * text "YYYY/MM/DD HH:MM:SS" (zero-padded, Latin digits) in the
+ * host/local timezone. This exact text is stored in the database
+ * beside the UTC timestamp. HL_ERR_VALIDATION on malformed input. */
+int hl_utc_to_jalali_timestamp(const char *utc, char *out, size_t cap);
+/* Stored Jalali timestamp -> same text with Persian digits for display. */
+void hl_fmt_jalali_timestamp_fa(char *buf, size_t cap, const char *jalali);
 /* Jalali date text (Persian/Arabic/Latin digits, / - . separators)
  * -> canonical Gregorian ISO YYYY-MM-DD. HL_ERR_VALIDATION if invalid. */
 int hl_jalali_to_iso(const char *jalali, char *out, size_t cap);

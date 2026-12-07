@@ -32,6 +32,7 @@ typedef struct {
     char inv_contact[128], inv_number[32], inv_date[32], inv_warehouse[64];
     char inv_original[32], inv_reason[64], inv_method[64], inv_cash[64];
     char inv_due[32], inv_paid[32], inv_note[256];
+    char inv_assignee[160];
     HlEditorLine lines[8];
     int line_count;
     char discount_pct[32], tax_pct[32];
@@ -67,8 +68,10 @@ typedef struct {
     int nav_open; /* small breakpoint: navigation drawer open */
     int64_t sel_contact_id, sel_document_id, sel_product_id;
     int64_t pick_contact_id, pick_warehouse_id, pick_cash_id;
+    int64_t pick_assignee_id, sel_user_id;
+    int profile_filter, profile_desc;
     int64_t pick_contact2_id, pick_warehouse2_id, pick_cash2_id, pick_product_id;
-    int picker_kind; /* 0 none 1 contact 2 product 3 warehouse 4 cash */
+    int picker_kind; /* 0 none 1 contact 2 product 3 warehouse 4 cash 5 assignee */
     int picker_target; /* form field index or invoice line or -1 invoice */
     char picker_search[128];
     int sort_col, sort_desc, status_idx;
@@ -152,6 +155,7 @@ char hl_shot_line_discount[32] = "";
 static void set_status_ok(const char *msg);
 static int have_file_dialog(void);
 static void set_status_err(void);
+static void open_document_detail(int64_t doc_id);
 static void dispatch_action(const char *action_id, int entity_kind,
                             int64_t entity_id, const char *origin_route);
 static cui_texture ob_mark_texture(cui_ctx *ui); /* provided logo, below */
@@ -246,6 +250,23 @@ static const char *role_fa(const char *role) {
     if (!strcmp(role, "accountant")) return "حسابدار";
     if (!strcmp(role, "viewer")) return "مشاهده‌گر";
     return "مالک";
+}
+/* Default assignee for new invoices/payments: the current user.
+ * Core stamps the creator from the session/host connection and
+ * validates the assignee; the picker only chooses among active users. */
+static void default_assignee(char *name, size_t cap) {
+    A.pick_assignee_id = 0;
+    if (name && cap) name[0] = 0;
+    if (!A.db) return;
+    int64_t id = 0;
+    if (hl_current_user_id(A.db, &id) != HL_OK || !id) return;
+    A.pick_assignee_id = id;
+    hl_named users[64]; int n = 0;
+    hl_list_assignable_users(A.db, users, 64, &n);
+    for (int i = 0; i < n; i++)
+        if (users[i].id == id && name && cap)
+            snprintf(name, cap, "%s", users[i].name);
+    if (name && cap && !name[0]) current_username(name, cap);
 }
 static void prefs_defaults(void) {
     memset(&A.prefs, 0, sizeof A.prefs);
@@ -1207,6 +1228,8 @@ static void header_icons(cui_ctx *ui) {
                     }
                 }
                 cui_menu_separator(ui);
+                if (cui_menu_item(ui, "پروفایل من", .icon = CUI_ICON_CIRCLE_USER))
+                    dispatch_action("shell.profile", HL_ENT_USER, 0, "shell");
                 if (cui_menu_item(ui, "ظاهر برنامه", .icon = CUI_ICON_PALETTE))
                     go("appearance");
                 if (cui_menu_item(ui, "تنظیمات", .icon = CUI_ICON_SETTINGS))
@@ -1739,6 +1762,12 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
             if (!strcmp(route->id, "cash") &&
                 cui_button(ui, "انتقال وجه", .variant = CUI_BUTTON_OUTLINE))
                 dispatch_action("cash.transfer", HL_ENT_NONE, 0, "cash");
+            if (!strcmp(route->id, "users")) {
+                char role[32] = ""; current_role(role, sizeof role);
+                if (!strcmp(role, "owner") &&
+                    cui_button(ui, "بدون مسئول", .variant = CUI_BUTTON_OUTLINE))
+                    dispatch_action("users.detail", HL_ENT_USER, 0, "users");
+            }
             if (!strcmp(route->id, "stock-ledger") && A.sel_product_id &&
                 cui_button(ui, "همه کالاها", .variant = CUI_BUTTON_OUTLINE))
                 A.sel_product_id = 0;
@@ -1858,6 +1887,14 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 else if (!strcmp(route->id,"inventory")||!strcmp(route->id,"report-stock")||!strcmp(route->id,"report-returns"))
                     { hl_find_product_by_name(A.db,c0,&eid); ekind=HL_ENT_PRODUCT; }
                 else if (!strcmp(route->id,"audit")) { hl_find_document_by_number(A.db,t.cells[r*t.cols+2],&eid,NULL); ekind=HL_ENT_DOCUMENT; }
+                else if (!strcmp(route->id,"users")) {
+                    ekind = HL_ENT_USER;
+                    hl_user_profile profs[64]; int np = 0;
+                    hl_list_user_profiles(A.db, profs, 64, &np);
+                    for (int i = 0; i < np; i++)
+                        if (cols > 1 && !strcmp(profs[i].username, t.cells[r*t.cols+1]))
+                            eid = profs[i].id;
+                }
                 else if (!strcmp(route->id,"expenses")) { /* no doc number column: detail via date+note is ambiguous, disabled below */ }
                 else { hl_find_document_by_number(A.db,c0,&eid,NULL); ekind=HL_ENT_DOCUMENT; }
                 char act[80];
@@ -1867,7 +1904,8 @@ static void table_view(cui_ctx *ui, const HlRoute *route, int with_toolbar) {
                 if (!no_detail) {
                     snprintf(act,sizeof act,"%s.detail",route->id);
                     cui_push_disabled(ui, eid==0 && strcmp(route->id,"backup") && strcmp(route->id,"users"));
-                    if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    if (cui_button(ui, !strcmp(route->id, "users") ? "پروفایل" : "جزئیات",
+                                   .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
                         dispatch_action(act, ekind, eid, route->id);
                     cui_pop_disabled(ui);
                 }
@@ -1951,8 +1989,8 @@ static const FormDef FORMS[] = {
   {"","مشتری","","","","","","بدون مانده","",""}},
  {"product-edit",10,{"نام کالا","کد کالا","بارکد","نوع","واحد","دسته","قیمت خرید","قیمت فروش","حداقل موجودی","مالیات درصد"},
   {"","","","کالا","","","","","",""}},
- {"payment-edit",8,{"نوع سند","شخص","مبلغ","حساب","تاریخ","فاکتور مرتبط","شماره پیگیری","روش"},
-  {"دریافت","","","","","","",""}},
+ {"payment-edit",9,{"نوع سند","شخص","مبلغ","حساب","تاریخ","فاکتور مرتبط","شماره پیگیری","روش","مسئول سند"},
+  {"دریافت","","","","","","","",""}},
  {"cash-transfer",4,{"مبدأ","مقصد","مبلغ","تاریخ"},{"","","",""}},
  {"expense-edit",6,{"نوع","دسته","مبلغ","حساب","تاریخ","طرف حساب"},
   {"هزینه","","","","",""}},
@@ -2017,6 +2055,8 @@ static void form_init(const char *route) {
     }
     if (!strcmp(route, "fiscal"))
         hl_get_setting(A.db, "fiscal_year", A.form[0], sizeof A.form[0]);
+    if (!strcmp(route, "payment-edit"))
+        default_assignee(A.form[8], sizeof A.form[8]);
 }
 static void today_iso(char *buf, size_t cap) {
     time_t t = time(NULL);
@@ -2092,6 +2132,8 @@ static void set_status_err(void) {
          "رمزنگاری رمز عبور در این ساخت فعال نیست."},
         {"username and a 4+ character password required",
          "نام کاربری و رمز عبور حداقل ۴ نویسه‌ای لازم است."},
+        {"assigned user not found or inactive",
+         "کاربر مسئول یافت نشد یا فعال نیست."},
         {"permission denied",
          "نقش شما اجازه این عملیات را ندارد؛ این محدودیت روی میزبان اعمال می‌شود."},
         {"invalid credentials",
@@ -2252,11 +2294,14 @@ static void form_save(const char *route) {
     } else if (!strcmp(route, "payment-edit")) {
         hl_parse_money(A.form[2], &amount);
         make_idem_key(A.pay_idem, sizeof A.pay_idem, "gui-pay");
-        rc = hl_post_payment(A.db, strstr(A.form[0], "دریافت") != NULL,
-                             A.pick_contact_id,
-                             A.pick_cash_id,
-                             amount, strlen(A.form[4]) == 10 ? A.form[4] : today,
-                             0, A.pay_idem, &doc);
+        int64_t alloc_doc = 0;
+        if (A.form[5][0])
+            hl_find_document_by_number(A.db, A.form[5], &alloc_doc, NULL);
+        rc = hl_post_payment_assigned(
+            A.db, strstr(A.form[0], "دریافت") != NULL,
+            A.pick_contact_id, A.pick_cash_id, amount,
+            strlen(A.form[4]) == 10 ? A.form[4] : today,
+            alloc_doc, A.pick_assignee_id, A.pay_idem, &doc);
         if (!rc || rc == HL_OK_DUPLICATE) {
             A.pay_idem[0] = 0;
             set_status_ok("سند دریافت/پرداخت ثبت شد.");
@@ -2489,6 +2534,7 @@ static void picker_apply(int64_t id, const char *name) {
         snprintf(A.form[target], sizeof A.form[target], "%s", name);
         const char *route = ROUTES[A.route].id;
         if (kind == 1) A.pick_contact_id = id;
+        else if (kind == 5) A.pick_assignee_id = id;
         else if (kind == 2) A.pick_product_id = id;
         else if (kind == 3) {
             if (!strcmp(route, "stock-transfer") && target == 2)
@@ -2509,6 +2555,9 @@ static void picker_apply(int64_t id, const char *name) {
         } else if (kind == 4) {
             A.pick_cash_id = id;
             snprintf(A.inv_cash, sizeof A.inv_cash, "%s", name);
+        } else if (kind == 5) {
+            A.pick_assignee_id = id;
+            snprintf(A.inv_assignee, sizeof A.inv_assignee, "%s", name);
         }
     }
     A.picker_kind = 0;
@@ -2519,7 +2568,9 @@ static void picker_view(cui_ctx *ui) {
     bool open = true;
     const char *title = A.picker_kind == 1 ? "انتخاب شخص" :
                         A.picker_kind == 2 ? "انتخاب کالا" :
-                        A.picker_kind == 3 ? "انتخاب انبار" : "انتخاب حساب نقدی";
+                        A.picker_kind == 3 ? "انتخاب انبار" :
+                        A.picker_kind == 5 ? "انتخاب مسئول سند" :
+                                             "انتخاب حساب نقدی";
     cui_dialog(ui, title, &open, .width = dialog_w(ui, 520)) {
         rtl_input(ui, "picker-search", A.picker_search, sizeof A.picker_search,
                   "جست‌وجو…", CUI_FILL, 40, 1, 0, 1);
@@ -2552,6 +2603,7 @@ static void picker_view(cui_ctx *ui) {
                 hl_named items[64]; int n = 0;
                 if (A.picker_kind == 1) hl_list_contacts(A.db, items, 64, &n);
                 else if (A.picker_kind == 3) hl_list_warehouses(A.db, items, 64, &n);
+                else if (A.picker_kind == 5) hl_list_assignable_users(A.db, items, 64, &n);
                 else hl_list_cash_accounts(A.db, items, 64, &n);
                 for (int i = 0; i < n; i++) {
                     char norm[320], joined[340];
@@ -2560,9 +2612,14 @@ static void picker_view(cui_ctx *ui) {
                     if (q[0] && !strstr(norm, q)) continue;
                     char bal[64], label[380];
                     hl_format_money(bal, sizeof bal, items[i].balance);
-                    snprintf(label, sizeof label, "%s — %s · مانده %s%s",
-                             items[i].name, items[i].sub, bal,
-                             items[i].archived ? " · بایگانی" : "");
+                    if (A.picker_kind == 5)
+                        snprintf(label, sizeof label, "%s — %s%s",
+                                 items[i].name, items[i].sub,
+                                 items[i].archived ? " · محافظت‌شده" : "");
+                    else
+                        snprintf(label, sizeof label, "%s — %s · مانده %s%s",
+                                 items[i].name, items[i].sub, bal,
+                                 items[i].archived ? " · بایگانی" : "");
                     char scope[64];
                     snprintf(scope, sizeof scope, "pick-%d-%lld", A.picker_kind,
                              (long long)items[i].id);
@@ -2584,7 +2641,8 @@ static void picker_view(cui_ctx *ui) {
     if (!open) A.picker_kind = 0;
 }
 static int picker_kind_for_field(const char *route, int field) {
-    if (!strcmp(route, "payment-edit")) return field == 1 ? 1 : field == 3 ? 4 : 0;
+    if (!strcmp(route, "payment-edit"))
+        return field == 1 ? 1 : field == 3 ? 4 : field == 8 ? 5 : 0;
     if (!strcmp(route, "cash-transfer")) return field <= 1 ? 4 : 0;
     if (!strcmp(route, "expense-edit")) return field == 3 ? 4 : field == 5 ? 1 : 0;
     if (!strcmp(route, "cheque-edit")) return field == 1 ? 1 : 0;
@@ -2713,6 +2771,7 @@ static void invoice_init(const char *route) {
         if (hl_document_info_get(A.db, A.sel_document_id, &info) == HL_OK)
             snprintf(A.inv_original, sizeof A.inv_original, "%.31s", info.number);
     }
+    default_assignee(A.inv_assignee, sizeof A.inv_assignee);
     A.inv_reason[0] = 0;
     snprintf(A.inv_method, sizeof A.inv_method, "نسیه");
     A.inv_due[0] = 0;
@@ -2843,6 +2902,7 @@ static void invoice_post(const HlRoute *route, int draft) {
         .paid_amount = draft ? 0 : paid,
         .cash_account_id = A.pick_cash_id,
         .original_document_id = original,
+        .assigned_user_id = A.pick_assignee_id,
         .idempotency_key = A.inv_idem, .note = A.inv_note,
         .lines = lines, .line_count = A.line_count};
     make_idem_key(A.inv_idem, sizeof A.inv_idem, "gui-inv");
@@ -2890,6 +2950,14 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             field_box(ui, "انبار", "inv-warehouse", A.inv_warehouse, sizeof A.inv_warehouse);
             if (cui_button(ui, "انتخاب انبار…", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
                 A.picker_kind = 3; A.picker_target = -1; A.picker_search[0] = 0;
+            }
+        }
+        cui_column(ui, .gap = 5, .direction = CUI_DIRECTION_RTL) {
+            field_box(ui, "مسئول سند", "inv-assignee", A.inv_assignee,
+                      sizeof A.inv_assignee);
+            if (cui_button(ui, "انتخاب مسئول…", .variant = CUI_BUTTON_GHOST,
+                           .size = CUI_SIZE_SM)) {
+                A.picker_kind = 5; A.picker_target = -1; A.picker_search[0] = 0;
             }
         }
         if (is_return) {
@@ -3300,6 +3368,167 @@ static void contact_view(cui_ctx *ui) {
     }
     card_end(ui);
 }
+
+/* --- user profile: assigned invoices + related receipts/payments --- */
+static const char *doc_kind_fa(int kind) {
+    switch (kind) {
+    case HL_DOC_SALE: return "فاکتور فروش";
+    case HL_DOC_PURCHASE: return "فاکتور خرید";
+    case HL_DOC_RETURN_SALE: return "مرجوعی فروش";
+    case HL_DOC_RETURN_PURCHASE: return "مرجوعی خرید";
+    case HL_DOC_QUOTATION: return "پیش‌فاکتور";
+    case HL_DOC_PAYMENT: return "دریافت/پرداخت";
+    default: return "سند";
+    }
+}
+static const char *doc_status_fa(const char *status) {
+    if (!strcmp(status, "posted")) return "قطعی";
+    if (!strcmp(status, "draft")) return "پیش‌نویس";
+    return "باطل";
+}
+static void profile_stat(cui_ctx *ui, const char *label, hl_money value,
+                         int money) {
+    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
+            .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf5f7f8),
+            .border = 1, .border_color = C_BORDER, .radius = 10,
+            .direction = CUI_DIRECTION_RTL) {
+        text_r(ui, label, 12, C_MUTED, 0);
+        char buf[96], line[128];
+        hl_format_money(buf, sizeof buf, value);
+        snprintf(line, sizeof line, "%s%s", buf, money ? " تومان" : "");
+        text_r(ui, line, 16, C_TEXT, 1);
+    }
+}
+static void user_profile_view(cui_ctx *ui) {
+    hl_user_profile prof;
+    card_begin(ui, "user-profile-head");
+    if (hl_user_profile_get(A.db, A.sel_user_id, &prof) != HL_OK) {
+        text_r(ui, "پروفایل این کاربر برای شما قابل مشاهده نیست.", 14,
+               C_MUTED, 0);
+        if (cui_button(ui, "بازگشت به کاربران",
+                       .variant = CUI_BUTTON_OUTLINE))
+            go("users");
+        card_end(ui);
+        return;
+    }
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 12,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        cui_icon(ui, CUI_ICON_CIRCLE_USER, 40, C_ACCENT);
+        cui_column(ui, .gap = 2, .direction = CUI_DIRECTION_RTL) {
+            text_r(ui, prof.display_name, 18, C_TEXT, 1);
+            char line[320];
+            if (prof.id)
+                snprintf(line, sizeof line, "%s · %s · %s · %s",
+                         prof.username, role_fa(prof.role),
+                         prof.active ? "فعال" : "غیرفعال",
+                         prof.protected_account ? "محافظت‌شده" : "بدون رمز");
+            else
+                snprintf(line, sizeof line,
+                         "اسناد قدیمی بدون مسئول مشخص (فقط مالک)");
+            text_r(ui, line, 13, C_MUTED, 0);
+        }
+        cui_spacer(ui);
+        if (cui_button(ui, "بازگشت به کاربران",
+                       .variant = CUI_BUTTON_OUTLINE))
+            go("users");
+    }
+    cui_box(ui, .dir = CUI_GRID, .columns = 3,
+            .min_column_width = zpx(bp_small(ui) ? 600 : 200),
+            .width = CUI_FILL, .gap = 12, .direction = CUI_DIRECTION_RTL) {
+        profile_stat(ui, "فاکتورهای مسئول", prof.invoice_count, 0);
+        profile_stat(ui, "دریافت‌ها", prof.receipt_count, 0);
+        profile_stat(ui, "پرداخت‌ها", prof.payment_count, 0);
+        profile_stat(ui, "مجموع فاکتورها", prof.invoice_total, 1);
+        profile_stat(ui, "مجموع دریافت", prof.receipt_total, 1);
+        profile_stat(ui, "مانده باز", prof.open_amount, 1);
+    }
+    cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 10,
+            .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
+        static const char *filters[] = {"همه", "فاکتورها", "دریافت/پرداخت"};
+        choice_control(ui, "profile-filter", filters, 3, &A.profile_filter);
+        cui_spacer(ui);
+        if (cui_button(ui, A.profile_desc ? "ترتیب: جدیدترین اول"
+                                          : "ترتیب: قدیمی‌ترین اول",
+                       .variant = CUI_BUTTON_OUTLINE, .size = CUI_SIZE_SM))
+            A.profile_desc = !A.profile_desc;
+    }
+    card_end(ui);
+
+    static hl_profile_event events[512];
+    int n = 0;
+    if (hl_user_profile_timeline(A.db, A.sel_user_id, A.profile_filter,
+                                 A.profile_desc, events, 512, &n) != HL_OK) {
+        card_begin(ui, "user-profile-timeline");
+        text_r(ui, "خط زمانی قابل خواندن نیست.", 13, C_MUTED, 0);
+        card_end(ui);
+        return;
+    }
+    card_begin(ui, "user-profile-timeline");
+    text_r(ui, "خط زمانی اسناد مسئول — گروه‌بندی‌شده بر اساس فاکتور، به ترتیب زمان ثبت",
+           15, C_TEXT, 1);
+    if (!n)
+        text_r(ui, "سندی به این کاربر اختصاص داده نشده است.", 13, C_MUTED, 0);
+    int standalone_heading = 0;
+    for (int i = 0; i < n; i++) {
+        const hl_profile_event *e = &events[i];
+        int standalone = e->related_document_id == 0;
+        if (standalone && !standalone_heading) {
+            standalone_heading = 1;
+            cui_gap(ui, 6);
+            text_r(ui, "دریافت/پرداخت‌های مستقل (بدون فاکتور مرتبط)",
+                   14, C_ACCENT, 1);
+        }
+        if (e->type == HL_PROFILE_EVENT_INVOICE && i > 0)
+            cui_separator(ui);
+        char ts_fa[64], amount[64], total[64], rem[64];
+        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                   e->created_at_jalali);
+        hl_format_money(amount, sizeof amount, e->amount);
+        hl_format_money(total, sizeof total, e->total);
+        hl_format_money(rem, sizeof rem, e->remaining);
+        char title[420], sub[640];
+        if (e->type == HL_PROFILE_EVENT_INVOICE) {
+            snprintf(title, sizeof title, "%s %s · %s · %s تومان · مانده %s · %s",
+                     doc_kind_fa(e->kind), e->number, e->contact, total, rem,
+                     doc_status_fa(e->status));
+        } else if (e->type == HL_PROFILE_EVENT_RETURN) {
+            snprintf(title, sizeof title, "↩ %s %s · %s · %s تومان · %s",
+                     doc_kind_fa(e->kind), e->number, e->contact, amount,
+                     doc_status_fa(e->status));
+        } else {
+            snprintf(title, sizeof title, "%s %s%s · %s تومان · %s · %s",
+                     e->is_receipt ? "دریافت" : "پرداخت",
+                     e->type == HL_PROFILE_EVENT_IMMEDIATE
+                         ? "تسویه نقدی فاکتور " : "",
+                     e->number, amount, e->contact, e->cash_account);
+        }
+        snprintf(sub, sizeof sub, "%s · ثبت‌کننده: %s · مسئول: %s",
+                 ts_fa, e->created_by, e->assigned_to);
+        char scope[80];
+        snprintf(scope, sizeof scope, "profile-ev-%d-%lld-%d", i,
+                 (long long)e->document_id, e->type);
+        cui_push_id(ui, scope);
+        cui_box(ui, .dir = bp_small(ui) ? CUI_COLUMN : CUI_ROW,
+                .width = CUI_FILL, .pad_x = 12, .pad_y = 8, .gap = 8,
+                .align = bp_small(ui) ? CUI_ALIGN_STRETCH : CUI_ALIGN_CENTER,
+                .bg = e->type == HL_PROFILE_EVENT_INVOICE ? C_SOFT : C_SURFACE,
+                .border = 1, .border_color = C_BORDER, .radius = 8,
+                .direction = CUI_DIRECTION_RTL) {
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
+                    .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, title, 13, C_TEXT,
+                       e->type == HL_PROFILE_EVENT_INVOICE);
+                text_r(ui, sub, 12, C_MUTED, 0);
+            }
+            if (cui_button(ui, "جزئیات", .variant = CUI_BUTTON_GHOST,
+                           .size = CUI_SIZE_SM))
+                open_document_detail(e->document_id);
+        }
+        cui_pop_id(ui);
+    }
+    card_end(ui);
+}
+
 static void journal_detail_view(cui_ctx *ui) {
     card_begin(ui, "journal-detail");
     text_r(ui, "سند حسابداری — مشاهده فقط‌خواندنی؛ اسناد تولیدشده مستقیم ویرایش نمی‌شوند.",
@@ -3340,6 +3569,15 @@ static void detail_view(cui_ctx *ui) {
              !strcmp(info.status, "draft") ? "پیش‌نویس" : "باطل",
              total, paid, rem);
     text_r(ui, line, 13, C_MUTED, 0);
+    {
+        char ts_fa[64];
+        hl_fmt_jalali_timestamp_fa(ts_fa, sizeof ts_fa,
+                                  info.created_at_jalali);
+        snprintf(line, sizeof line,
+                 "ثبت‌کننده: %.120s · مسئول: %.120s · زمان ثبت (شمسی): %.40s",
+                 info.created_by, info.assigned_to, ts_fa);
+        text_r(ui, line, 13, C_MUTED, 0);
+    }
     if (info.item_discount > 0 || info.discount > 0 || info.tax > 0) {
         char pct[48], disc[64], idisc[64], taxv[64];
         hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
@@ -3828,6 +4066,14 @@ static void dispatch_action(const char *action_id, int entity_kind,
             A.show_notifications = !A.show_notifications;
         else if (!strcmp(action_id, "shell.avatar"))
             A.profile_menu_req = 1;
+        else if (!strcmp(action_id, "shell.profile")) {
+            int64_t id = 0;
+            if (hl_current_user_id(A.db, &id) == HL_OK && id) {
+                A.sel_user_id = id;
+                A.profile_filter = 0; A.profile_desc = 0;
+                go("user-profile");
+            } else set_status_ok("کاربر جاری مشخص نیست.");
+        }
         else if (!strcmp(action_id, "shell.sidebar-toggle")) {
             A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
             A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
@@ -3898,8 +4144,17 @@ static void dispatch_action(const char *action_id, int entity_kind,
             go("contacts");
         } else if (!strcmp(origin, "backup"))
             set_status_ok("آخرین پشتیبان در جدول بالا از تنظیمات خوانده شده است.");
-        else if (!strcmp(origin, "users"))
-            set_status_ok("کاربر انتخاب شد؛ ساخت کاربر جدید از دکمه بالای صفحه است.");
+        else if (!strcmp(origin, "users")) {
+            /* entity_id 0 is the unassigned bucket only when the row
+             * resolved to it; unresolved rows are other users a
+             * non-owner may not open (core enforces this too). */
+            hl_user_profile prof;
+            if (hl_user_profile_get(A.db, entity_id, &prof) == HL_OK) {
+                A.sel_user_id = entity_id;
+                A.profile_filter = 0; A.profile_desc = 0;
+                go("user-profile");
+            } else set_status_ok("فقط مالک می‌تواند پروفایل کاربران دیگر را ببیند؛ پروفایل خودتان از منوی بالا در دسترس است.");
+        }
         else if (entity_id) open_document_detail(entity_id);
         else set_status_ok("رکوردی برای نمایش جزئیات انتخاب نشده است.");
         return;
@@ -6585,6 +6840,7 @@ static void frame(cui_ctx *ui) {
                     if (!strcmp(route->id, "networking")) networking_view(ui);
                     else if (!strcmp(route->id, "license")) license_view(ui);
                     else if (!strcmp(route->id, "appearance")) appearance_view(ui);
+                    else if (!strcmp(route->id, "user-profile")) user_profile_view(ui);
                     else if (!strcmp(route->id, "contact")) contact_view(ui);
                     else if (!strcmp(route->kind, "dashboard")) dashboard(ui);
                     else if (!strcmp(route->kind, "invoice")) invoice_view(ui, route);
@@ -6698,11 +6954,14 @@ int main(int argc, char **argv) {
             hl_jalali_to_iso(A.report_to, A.report_to_iso,
                              sizeof A.report_to_iso);
         }
+        else if (!strcmp(argv[i], "--user-id") && i + 1 < argc)
+            A.sel_user_id = atoll(argv[++i]);
         else if (!strcmp(argv[i], "--picker") && i + 1 < argc) {
             const char *pk = argv[++i];
             A.picker_kind = !strcmp(pk, "contact") ? 1 :
                             !strcmp(pk, "product") ? 2 :
-                            !strcmp(pk, "warehouse") ? 3 : 4;
+                            !strcmp(pk, "warehouse") ? 3 :
+                            !strcmp(pk, "assignee") ? 5 : 4;
             A.picker_target = -1;
         }
         else if (!strcmp(argv[i], "--export-pdf") && i + 2 < argc) {

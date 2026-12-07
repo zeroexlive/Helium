@@ -22,7 +22,7 @@ action. Nothing is marked complete from rendering/screenshot alone.
 | `shell.zoom-in` | Ctrl+Plus | implemented | dispatch_action | origin_route | test_zoom |
 | `shell.zoom-out` | Ctrl+Minus | implemented | dispatch_action | origin_route | test_zoom |
 | `shell.zoom-reset` | Ctrl+0 | implemented | dispatch_action | origin_route | test_zoom |
-| `shell.profile` | پروفایل | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
+| `shell.profile` | پروفایل من | implemented | dispatch_action -> user-profile (own profile; users rows open any profile for owner) | origin_route | test_core user_profiles |
 | `shell.switch-business` | تغییر کسب‌وکار | partial | main.c (see FEATURE_MATRIX) | origin_route |  |
 | `shell.lock` | قفل | implemented | dispatch_action | origin_route |  |
 | `shell.logout` | خروج از حساب | implemented | dispatch_action | origin_route |  |

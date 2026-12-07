@@ -14,6 +14,11 @@
 struct hl_remote;
 struct hl_db { sqlite3 *sq; char err[256]; struct hl_remote *remote;
                char actor[256]; /* audit actor, set for network clients */
+               int64_t current_user_id; /* authenticated user (host-set
+                                           for network clients; 0 = derive
+                                           from the local session) */
+               char current_username[128];
+               int64_t pending_assigned_user_id; /* next document only */
                char path[1024]; /* local workspace path ("" remote) */
                /* license status cache keyed by entitlement file stat */
                int lic_cached; int64_t lic_mtime; int64_t lic_size;
@@ -47,6 +52,7 @@ int hl_local_first_id(hl_db *db, const char *table, int64_t *out_id);
 int hl_local_post_invoice(hl_db *db, const hl_invoice *inv, int64_t *out_doc_id);
 int hl_local_create_draft(hl_db *db, const hl_invoice *inv, int64_t *out_doc_id);
 int hl_local_post_payment(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_account_id, hl_money amount, const char *date, int64_t alloc_document_id, const char *idempotency_key, int64_t *out_doc_id);
+int hl_local_post_payment_assigned(hl_db *db, int is_receipt, int64_t contact_id, int64_t cash_account_id, hl_money amount, const char *date, int64_t alloc_document_id, int64_t assigned_user_id, const char *idempotency_key, int64_t *out_doc_id);
 int hl_local_post_expense(hl_db *db, int is_income, const char *category, int64_t cash_account_id, hl_money amount, const char *date, int64_t contact_id, int64_t *out_doc_id);
 int hl_local_cash_transfer(hl_db *db, int64_t from_cash, int64_t to_cash, hl_money amount, const char *date, int64_t *out_doc_id);
 int hl_local_stock_adjust(hl_db *db, int64_t product_id, int64_t warehouse_id, hl_qty delta_milli, hl_money unit_cost, const char *date, const char *reason, int64_t *out_doc_id);
@@ -109,6 +115,11 @@ int hl_local_user_has_password(hl_db *db, const char *username);
 int hl_local_user_role(hl_db *db, const char *username, char *out, size_t cap);
 int hl_local_user_protection(hl_db *db, const char *username);
 int hl_local_list_local_users(hl_db *db, hl_named *out, int cap, int *count);
+int hl_local_list_assignable_users(hl_db *db, hl_named *out, int cap, int *count);
+int hl_local_current_user_id(hl_db *db, int64_t *out_id);
+int hl_local_user_profile_get(hl_db *db, int64_t user_id, hl_user_profile *out);
+int hl_local_list_user_profiles(hl_db *db, hl_user_profile *out, int cap, int *count);
+int hl_local_user_profile_timeline(hl_db *db, int64_t user_id, int filter, int descending, hl_profile_event *out, int cap, int *count);
 int hl_local_startup_state(hl_db *db, hl_workspace_info *out);
 int hl_local_credential_commit(hl_db *db, const char *username, const hl_credential *cred);
 int hl_local_authenticate(hl_db *db, const char *username, const char *password, int remember, int *wait_seconds);
@@ -137,6 +148,7 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_post_invoice hl_local_post_invoice
 #define hl_create_draft hl_local_create_draft
 #define hl_post_payment hl_local_post_payment
+#define hl_post_payment_assigned hl_local_post_payment_assigned
 #define hl_post_expense hl_local_post_expense
 #define hl_cash_transfer hl_local_cash_transfer
 #define hl_stock_adjust hl_local_stock_adjust
@@ -199,6 +211,11 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_user_role hl_local_user_role
 #define hl_user_protection hl_local_user_protection
 #define hl_list_local_users hl_local_list_local_users
+#define hl_list_assignable_users hl_local_list_assignable_users
+#define hl_current_user_id hl_local_current_user_id
+#define hl_user_profile_get hl_local_user_profile_get
+#define hl_list_user_profiles hl_local_list_user_profiles
+#define hl_user_profile_timeline hl_local_user_profile_timeline
 #define hl_startup_state hl_local_startup_state
 #define hl_credential_commit hl_local_credential_commit
 #define hl_authenticate hl_local_authenticate
@@ -249,6 +266,17 @@ int hl_stock_in(hl_db *db, int64_t product_id, int64_t warehouse_id,
 int hl_is_service(hl_db *db, int64_t product_id);
 /* Gregorian ISO date -> Jalali with Persian digits (query.c). */
 void hl_fmt_date_fa(char *buf, size_t cap, const char *iso);
+/* Current canonical UTC + stored Jalali timestamp pair (query.c). */
+void hl_now_timestamps(char *utc, size_t ucap, char *jalali, size_t jcap);
+/* Authenticated caller (network host-set, else active local session).
+ * Returns user id or 0; username/role filled when known. */
+int64_t hl_current_user(hl_db *db, char *username, size_t ucap,
+                        char *role, size_t rcap);
+/* Validate an assignee for a new invoice/payment: 0 defaults to the
+ * current user; a named assignee must be an active user; a known
+ * viewer caller may not create/assign. */
+int hl_validate_assignee(hl_db *db, int64_t assigned_user_id,
+                         int64_t *out_assigned);
 /* Network login check (auth.c): throttling + protected-account +
  * password verify, without touching the local session record.
  * Generic HL_ERR_VALIDATION for unknown/inactive/unprotected/wrong. */

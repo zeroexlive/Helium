@@ -196,9 +196,16 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         "d.total,d.discount,"
         "COALESCE((SELECT SUM(discount_amount) FROM document_lines "
         "WHERE document_id=d.id),0),d.discount_bps,d.tax,"
-        "COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0),"
+        "COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0)"
+        "+d.immediate_paid_amount,d.immediate_paid_amount,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "d.created_at,d.created_at_jalali,"
         "d.note FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
-        "LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE d.id=?1");
+        "LEFT JOIN warehouses w ON w.id=d.warehouse_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users au ON au.id=d.assigned_user_id WHERE d.id=?1");
     if (!st) return HL_ERR;
     sqlite3_bind_int64(st, 1, document_id);
     int rc = HL_ERR_NOT_FOUND;
@@ -220,7 +227,14 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         o->discount_bps = sqlite3_column_int(st, 14);
         o->tax = sqlite3_column_int64(st, 15);
         o->paid = sqlite3_column_int64(st, 16);
-        copy_text(o->note, sizeof o->note, st, 17);
+        o->immediate_paid = sqlite3_column_int64(st, 17);
+        o->created_by_user_id = sqlite3_column_int64(st, 18);
+        o->assigned_user_id = sqlite3_column_int64(st, 19);
+        copy_text(o->created_by, sizeof o->created_by, st, 20);
+        copy_text(o->assigned_to, sizeof o->assigned_to, st, 21);
+        copy_text(o->created_at, sizeof o->created_at, st, 22);
+        copy_text(o->created_at_jalali, sizeof o->created_at_jalali, st, 23);
+        copy_text(o->note, sizeof o->note, st, 24);
         o->remaining = o->total - o->paid;
         rc = HL_OK;
     }
@@ -274,7 +288,8 @@ int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id)
     hl_invoice inv = {.kind = kind, .contact_id = info.contact_id,
         .warehouse_id = info.warehouse_id, .date = info.date,
         .due_date = info.due_date[0] ? info.due_date : NULL,
-        .discount_bps = info.discount_bps, .note = info.note,
+        .discount_bps = info.discount_bps,
+        .assigned_user_id = info.assigned_user_id, .note = info.note,
         .lines = lines, .line_count = n};
     rc = hl_create_draft(db, &inv, out_draft_id);
     if (rc == HL_OK) hl_audit(db, "تکثیر سند", *out_draft_id, info.number);
@@ -695,4 +710,339 @@ int hl_stock_ledger_table(hl_db *db, int64_t product_id, hl_table *out) {
         "CASE WHEN m.qty_delta_milli<>0 THEN ABS(m.value_delta)*1000/ABS(m.qty_delta_milli) ELSE 0 END "
         "FROM stock_movements m LEFT JOIN documents d ON d.id=m.document_id "
         "WHERE (?1=0 OR m.product_id=?1) ORDER BY m.id", product_id, "jsqqqm", out);
+}
+
+/* --- User profiles --------------------------------------------------- */
+int hl_list_assignable_users(hl_db *db, hl_named *out, int cap, int *count) {
+    return list_named(db,
+        "SELECT id,COALESCE(NULLIF(display_name,''),username),"
+        "username||' · '||CASE role WHEN 'owner' THEN 'مالک' "
+        "WHEN 'accountant' THEN 'حسابدار' ELSE 'مشاهده‌گر' END,0,"
+        "CASE WHEN LENGTH(password_hash)>0 THEN 1 ELSE 0 END "
+        "FROM users WHERE active=1 ORDER BY id", out, cap, count);
+}
+static int profile_authorize(hl_db *db, int64_t user_id) {
+    if (user_id > 0 &&
+        !hl_scalar_i64(db, "SELECT COUNT(*) FROM users WHERE id=?1",
+                       user_id, NULL))
+        return hl_fail(db, HL_ERR_NOT_FOUND, "user not found");
+    char role[32] = "";
+    int64_t current = hl_current_user(db, NULL, 0, role, sizeof role);
+    if (current && (!strcmp(role, "owner") || current == user_id))
+        return HL_OK;
+    return hl_fail(db, HL_ERR_PERMISSION, "permission denied");
+}
+static int64_t profile_scalar(hl_db *db, const char *sql, int64_t user_id) {
+    sqlite3_stmt *st = hl_prep(db, sql);
+    int64_t v = 0;
+    if (!st) return 0;
+    sqlite3_bind_int64(st, 1, user_id);
+    if (sqlite3_step(st) == SQLITE_ROW) v = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    return v;
+}
+/* Assigned-to-target predicate for alias columns: ?1 = user id,
+ * 0 means the unassigned (NULL) bucket. */
+#define ASSIGNED_IS(col) "((?1>0 AND " col "=?1) OR (?1=0 AND " col " IS NULL))"
+static int fill_profile(hl_db *db, int64_t user_id, hl_user_profile *out) {
+    memset(out, 0, sizeof *out);
+    out->id = user_id;
+    if (user_id > 0) {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT username,COALESCE(NULLIF(display_name,''),username),"
+            "role,active,LENGTH(password_hash)>0 FROM users WHERE id=?1");
+        if (!st) return HL_ERR;
+        sqlite3_bind_int64(st, 1, user_id);
+        int found = sqlite3_step(st) == SQLITE_ROW;
+        if (found) {
+            copy_text(out->username, sizeof out->username, st, 0);
+            copy_text(out->display_name, sizeof out->display_name, st, 1);
+            copy_text(out->role, sizeof out->role, st, 2);
+            out->active = sqlite3_column_int(st, 3);
+            out->protected_account = sqlite3_column_int(st, 4);
+        }
+        sqlite3_finalize(st);
+        if (!found) return hl_fail(db, HL_ERR_NOT_FOUND, "user not found");
+    } else {
+        snprintf(out->username, sizeof out->username, "unassigned");
+        snprintf(out->display_name, sizeof out->display_name,
+                 "بدون مسئول / نامشخص");
+        out->active = 1;
+    }
+    out->invoice_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM documents WHERE kind IN (1,2,5) "
+        "AND status<>'void' AND " ASSIGNED_IS("assigned_user_id"), user_id);
+    out->invoice_total = profile_scalar(db,
+        "SELECT COALESCE(SUM(total),0) FROM documents WHERE kind IN (1,2) "
+        "AND status='posted' AND " ASSIGNED_IS("assigned_user_id"), user_id);
+    out->return_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM documents WHERE kind IN (3,4) "
+        "AND status<>'void' AND " ASSIGNED_IS("assigned_user_id"), user_id);
+    out->receipt_count = (int)profile_scalar(db,
+        "SELECT (SELECT COUNT(*) FROM payments WHERE is_receipt=1 AND "
+        ASSIGNED_IS("assigned_user_id") ") + "
+        "(SELECT COUNT(*) FROM documents WHERE immediate_paid_amount>0 "
+        "AND kind IN (1,4) AND status='posted' AND "
+        ASSIGNED_IS("assigned_user_id") ")", user_id);
+    out->payment_count = (int)profile_scalar(db,
+        "SELECT (SELECT COUNT(*) FROM payments WHERE is_receipt=0 AND "
+        ASSIGNED_IS("assigned_user_id") ") + "
+        "(SELECT COUNT(*) FROM documents WHERE immediate_paid_amount>0 "
+        "AND kind IN (2,3) AND status='posted' AND "
+        ASSIGNED_IS("assigned_user_id") ")", user_id);
+    out->receipt_total = profile_scalar(db,
+        "SELECT (SELECT COALESCE(SUM(amount),0) FROM payments "
+        "WHERE is_receipt=1 AND " ASSIGNED_IS("assigned_user_id") ") + "
+        "(SELECT COALESCE(SUM(immediate_paid_amount),0) FROM documents "
+        "WHERE kind IN (1,4) AND status='posted' AND "
+        ASSIGNED_IS("assigned_user_id") ")", user_id);
+    out->payment_total = profile_scalar(db,
+        "SELECT (SELECT COALESCE(SUM(amount),0) FROM payments "
+        "WHERE is_receipt=0 AND " ASSIGNED_IS("assigned_user_id") ") + "
+        "(SELECT COALESCE(SUM(immediate_paid_amount),0) FROM documents "
+        "WHERE kind IN (2,3) AND status='posted' AND "
+        ASSIGNED_IS("assigned_user_id") ")", user_id);
+    out->standalone_count = (int)profile_scalar(db,
+        "SELECT COUNT(*) FROM payments p WHERE " ASSIGNED_IS("p.assigned_user_id")
+        " AND NOT EXISTS(SELECT 1 FROM payment_allocations a "
+        "WHERE a.payment_id=p.id)", user_id);
+    out->open_amount = profile_scalar(db,
+        "SELECT COALESCE(SUM(MAX(total-immediate_paid_amount-COALESCE("
+        "(SELECT SUM(amount) FROM payment_allocations "
+        "WHERE document_id=documents.id),0),0)),0) FROM documents "
+        "WHERE kind IN (1,2) AND status='posted' AND "
+        ASSIGNED_IS("assigned_user_id"), user_id);
+    return HL_OK;
+}
+int hl_user_profile_get(hl_db *db, int64_t user_id, hl_user_profile *out) {
+    if (!out) return hl_fail(db, HL_ERR_VALIDATION, "profile out required");
+    int rc = profile_authorize(db, user_id);
+    if (rc) return rc;
+    return fill_profile(db, user_id, out);
+}
+int hl_list_user_profiles(hl_db *db, hl_user_profile *out, int cap,
+                          int *count) {
+    if (count) *count = 0;
+    char role[32] = "";
+    int64_t current = hl_current_user(db, NULL, 0, role, sizeof role);
+    if (!current)
+        return hl_fail(db, HL_ERR_PERMISSION, "permission denied");
+    int n = 0;
+    if (strcmp(role, "owner")) {
+        if (cap > 0 && fill_profile(db, current, &out[0]) == HL_OK) n = 1;
+        if (count) *count = n;
+        return HL_OK;
+    }
+    sqlite3_stmt *st = hl_prep(db, "SELECT id FROM users ORDER BY id");
+    if (!st) return HL_ERR;
+    int64_t ids[256]; int nids = 0;
+    while (sqlite3_step(st) == SQLITE_ROW && nids < 256)
+        ids[nids++] = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    for (int i = 0; i < nids && n < cap; i++)
+        if (fill_profile(db, ids[i], &out[n]) == HL_OK) n++;
+    int64_t unassigned = profile_scalar(db,
+        "SELECT (SELECT COUNT(*) FROM documents WHERE assigned_user_id IS NULL)"
+        "+(SELECT COUNT(*) FROM payments WHERE assigned_user_id IS NULL)", 0);
+    if (unassigned > 0 && n < cap &&
+        fill_profile(db, 0, &out[n]) == HL_OK) n++;
+    if (count) *count = n;
+    return HL_OK;
+}
+
+typedef struct {
+    hl_profile_event ev;
+    char group_created[32];
+    int64_t group_id;
+    int seq;        /* 0 invoice, 1 related, 2 standalone */
+    int descending;
+} ProfileRow;
+static int profile_row_cmp(const void *pa, const void *pb) {
+    const ProfileRow *a = pa, *b = pb;
+    int desc = a->descending ? -1 : 1;
+    int a_stand = a->seq == 2, b_stand = b->seq == 2;
+    if (a_stand != b_stand) return desc * (a_stand ? 1 : -1);
+    int c = strcmp(a->group_created, b->group_created);
+    if (c) return desc * c;
+    if (a->group_id != b->group_id)
+        return desc * (a->group_id < b->group_id ? -1 : 1);
+    if (a->seq != b->seq) return a->seq < b->seq ? -1 : 1;
+    c = strcmp(a->ev.created_at, b->ev.created_at);
+    if (c) return desc * c;
+    if (a->ev.document_id != b->ev.document_id)
+        return desc * (a->ev.document_id < b->ev.document_id ? -1 : 1);
+    return a->ev.type - b->ev.type;
+}
+typedef struct { ProfileRow *rows; size_t n, cap; int descending; } RowBag;
+static int bag_push(RowBag *bag, const ProfileRow *row) {
+    if (bag->n == bag->cap) {
+        size_t ncap = bag->cap ? bag->cap * 2 : 64;
+        ProfileRow *grown = realloc(bag->rows, ncap * sizeof *grown);
+        if (!grown) return HL_ERR;
+        bag->rows = grown; bag->cap = ncap;
+    }
+    bag->rows[bag->n] = *row;
+    bag->rows[bag->n].descending = bag->descending;
+    bag->n++;
+    return HL_OK;
+}
+/* Shared event columns:
+ * 0 doc_id 1 related_id 2 kind 3 is_receipt 4 number 5 contact
+ * 6 cash 7 status 8 creator_id 9 assigned_id 10 creator 11 assigned
+ * 12 total 13 amount 14 remaining 15 created_at 16 jalali
+ * 17 group_created 18 group_id */
+static int collect_events(hl_db *db, const char *sql, int64_t user_id,
+                          int type, int seq, RowBag *bag) {
+    sqlite3_stmt *st = hl_prep(db, sql);
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, user_id);
+    int rc = HL_OK;
+    while (sqlite3_step(st) == SQLITE_ROW) {
+        ProfileRow row;
+        memset(&row, 0, sizeof row);
+        row.seq = seq;
+        row.ev.type = type;
+        row.ev.document_id = sqlite3_column_int64(st, 0);
+        row.ev.related_document_id = sqlite3_column_int64(st, 1);
+        row.ev.kind = sqlite3_column_int(st, 2);
+        row.ev.is_receipt = sqlite3_column_int(st, 3);
+        copy_text(row.ev.number, sizeof row.ev.number, st, 4);
+        copy_text(row.ev.contact, sizeof row.ev.contact, st, 5);
+        copy_text(row.ev.cash_account, sizeof row.ev.cash_account, st, 6);
+        copy_text(row.ev.status, sizeof row.ev.status, st, 7);
+        row.ev.created_by_user_id = sqlite3_column_int64(st, 8);
+        row.ev.assigned_user_id = sqlite3_column_int64(st, 9);
+        copy_text(row.ev.created_by, sizeof row.ev.created_by, st, 10);
+        copy_text(row.ev.assigned_to, sizeof row.ev.assigned_to, st, 11);
+        row.ev.total = sqlite3_column_int64(st, 12);
+        row.ev.amount = sqlite3_column_int64(st, 13);
+        row.ev.remaining = sqlite3_column_int64(st, 14);
+        copy_text(row.ev.created_at, sizeof row.ev.created_at, st, 15);
+        copy_text(row.ev.created_at_jalali,
+                  sizeof row.ev.created_at_jalali, st, 16);
+        copy_text(row.group_created, sizeof row.group_created, st, 17);
+        row.group_id = sqlite3_column_int64(st, 18);
+        rc = bag_push(bag, &row);
+        if (rc) break;
+    }
+    sqlite3_finalize(st);
+    return rc;
+}
+#define USER_NAMES(alias) \
+    "COALESCE(NULLIF(" alias "u.display_name,'')," alias "u.username,'نامشخص')," \
+    "COALESCE(NULLIF(" alias "a.display_name,'')," alias "a.username,'بدون مسئول'),"
+int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
+                             int descending, hl_profile_event *out, int cap,
+                             int *count) {
+    if (count) *count = 0;
+    if (filter < HL_PROFILE_ALL || filter > HL_PROFILE_RECEIPTS)
+        return hl_fail(db, HL_ERR_VALIDATION, "invalid profile filter");
+    int rc = profile_authorize(db, user_id);
+    if (rc) return rc;
+    RowBag bag = {0};
+    bag.descending = descending ? 1 : 0;
+    /* Invoice groups: assigned to the profile, or carrying a related
+     * payment/return assigned to the profile. */
+    rc = collect_events(db,
+        "SELECT d.id,d.id,d.kind,0,d.number,COALESCE(c.name,'—'),'',d.status,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        USER_NAMES("c")
+        "d.total,d.total,"
+        "d.total-d.immediate_paid_amount-COALESCE((SELECT SUM(amount) "
+        "FROM payment_allocations WHERE document_id=d.id),0),"
+        "d.created_at,d.created_at_jalali,d.created_at,d.id "
+        "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users ca ON ca.id=d.assigned_user_id "
+        "WHERE d.kind IN (1,2,5) AND ("
+        ASSIGNED_IS("d.assigned_user_id")
+        " OR EXISTS(SELECT 1 FROM payment_allocations a "
+        "   JOIN payments p ON p.id=a.payment_id WHERE a.document_id=d.id AND "
+        ASSIGNED_IS("p.assigned_user_id") ")"
+        " OR EXISTS(SELECT 1 FROM documents r WHERE r.original_document_id=d.id "
+        "   AND r.kind IN (3,4) AND " ASSIGNED_IS("r.assigned_user_id") "))",
+        user_id, HL_PROFILE_EVENT_INVOICE, 0, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT pd.id,d.id,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
+        "COALESCE(ca2.name,'—'),pd.status,"
+        "COALESCE(p.created_by_user_id,0),COALESCE(p.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "p.amount,a.amount,0,p.created_at,p.created_at_jalali,"
+        "d.created_at,d.id "
+        "FROM payment_allocations a "
+        "JOIN payments p ON p.id=a.payment_id "
+        "JOIN documents pd ON pd.id=p.document_id "
+        "JOIN documents d ON d.id=a.document_id "
+        "LEFT JOIN contacts c ON c.id=p.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
+        "LEFT JOIN users cu ON cu.id=p.created_by_user_id "
+        "LEFT JOIN users au ON au.id=p.assigned_user_id "
+        "WHERE (" ASSIGNED_IS("d.assigned_user_id") " OR "
+        ASSIGNED_IS("p.assigned_user_id") ")",
+        user_id, HL_PROFILE_EVENT_PAYMENT, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT d.id,d.id,d.kind,"
+        "CASE WHEN d.kind IN (1,4) THEN 1 ELSE 0 END,"
+        "d.number,COALESCE(c.name,'—'),COALESCE(ca2.name,'—'),d.status,"
+        "COALESCE(d.created_by_user_id,0),COALESCE(d.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "d.total,d.immediate_paid_amount,0,"
+        "d.created_at,d.created_at_jalali,d.created_at,d.id "
+        "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=d.immediate_cash_account_id "
+        "LEFT JOIN users cu ON cu.id=d.created_by_user_id "
+        "LEFT JOIN users au ON au.id=d.assigned_user_id "
+        "WHERE d.immediate_paid_amount>0 AND d.status='posted' AND "
+        ASSIGNED_IS("d.assigned_user_id"),
+        user_id, HL_PROFILE_EVENT_IMMEDIATE, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT r.id,d.id,r.kind,0,r.number,COALESCE(c.name,'—'),'',r.status,"
+        "COALESCE(r.created_by_user_id,0),COALESCE(r.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "r.total,r.total,0,r.created_at,r.created_at_jalali,"
+        "d.created_at,d.id "
+        "FROM documents r JOIN documents d ON d.id=r.original_document_id "
+        "LEFT JOIN contacts c ON c.id=r.contact_id "
+        "LEFT JOIN users cu ON cu.id=r.created_by_user_id "
+        "LEFT JOIN users au ON au.id=r.assigned_user_id "
+        "WHERE r.kind IN (3,4) AND (" ASSIGNED_IS("d.assigned_user_id")
+        " OR " ASSIGNED_IS("r.assigned_user_id") ")",
+        user_id, HL_PROFILE_EVENT_RETURN, 1, &bag);
+    if (!rc) rc = collect_events(db,
+        "SELECT pd.id,0,6,p.is_receipt,pd.number,COALESCE(c.name,'—'),"
+        "COALESCE(ca2.name,'—'),pd.status,"
+        "COALESCE(p.created_by_user_id,0),COALESCE(p.assigned_user_id,0),"
+        "COALESCE(NULLIF(cu.display_name,''),cu.username,'نامشخص'),"
+        "COALESCE(NULLIF(au.display_name,''),au.username,'بدون مسئول'),"
+        "p.amount,p.amount,0,p.created_at,p.created_at_jalali,"
+        "p.created_at,pd.id "
+        "FROM payments p JOIN documents pd ON pd.id=p.document_id "
+        "LEFT JOIN contacts c ON c.id=p.contact_id "
+        "LEFT JOIN cash_accounts ca2 ON ca2.id=p.cash_account_id "
+        "LEFT JOIN users cu ON cu.id=p.created_by_user_id "
+        "LEFT JOIN users au ON au.id=p.assigned_user_id "
+        "WHERE " ASSIGNED_IS("p.assigned_user_id")
+        " AND NOT EXISTS(SELECT 1 FROM payment_allocations a "
+        "WHERE a.payment_id=p.id)",
+        user_id, HL_PROFILE_EVENT_PAYMENT, 2, &bag);
+    if (rc) { free(bag.rows); return rc; }
+    if (bag.n > 1) qsort(bag.rows, bag.n, sizeof *bag.rows, profile_row_cmp);
+    int n = 0;
+    for (size_t i = 0; i < bag.n && n < cap; i++) {
+        int type = bag.rows[i].ev.type;
+        if (filter == HL_PROFILE_INVOICES &&
+            type != HL_PROFILE_EVENT_INVOICE &&
+            type != HL_PROFILE_EVENT_RETURN) continue;
+        if (filter == HL_PROFILE_RECEIPTS &&
+            type != HL_PROFILE_EVENT_PAYMENT &&
+            type != HL_PROFILE_EVENT_IMMEDIATE) continue;
+        if (out) out[n] = bag.rows[i].ev;
+        n++;
+    }
+    free(bag.rows);
+    if (count) *count = n;
+    return HL_OK;
 }

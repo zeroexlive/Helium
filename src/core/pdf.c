@@ -75,7 +75,7 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
         "COALESCE(NULLIF(c.mobile,''),COALESCE(c.phone,'')),"
         "COALESCE(w.name,''),"
         "COALESCE((SELECT SUM(amount) FROM payment_allocations "
-        "          WHERE document_id=d.id),0) "
+        "          WHERE document_id=d.id),0)+d.immediate_paid_amount "
         "FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE d.id=?1");
     if (!st) return HL_ERR;

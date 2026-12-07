@@ -1,6 +1,28 @@
 # Changelog
 
 ## Unreleased
+- User profiles with assigned invoice/payment timelines: migration v6
+  adds `created_by_user_id`/`assigned_user_id` to documents and
+  payments (creator stamped by core from the local session, or by the
+  host from the authenticated network connection — never client
+  supplied; assignee chosen in the invoice/payment editors, default
+  current user, must be an active user). Every document/payment event
+  stores canonical UTC `created_at` for ordering plus Jalali timestamp
+  text `created_at_jalali` as zero-padded `YYYY/MM/DD HH:MM:SS` in
+  host/local time (displayed with Persian digits); audit and journal
+  rows carry the same Jalali timestamp. Immediate invoice settlement
+  is stored on the invoice and counts once in paid/remaining and as a
+  related receipt/payment event. Users list rows and the top-left
+  profile popup (پروفایل من) open a profile with counts/totals/open
+  amount and a chronological timeline grouped by invoice (related
+  allocated receipts/payments, immediate settlement, returns, then
+  standalone payments), with all/invoices/receipts filters and
+  oldest/newest toggle. Owner views every profile incl. the legacy
+  unassigned bucket; accountant/viewer only their own (core + host
+  RPC enforced); license read-only can view, not create/assign.
+  Legacy documents backfill creator/assignee only where the audit
+  actor reliably maps to a user, otherwise stay unassigned. Network
+  protocol bumped to v3: older hosts/clients must upgrade together.
 - Per-item discount percent: each invoice line (sale/purchase/return/
   quotation/draft) has a تخفیف ٪ input beside quantity/unit price
   (`hl_line.discount_bps`, migration v5 adds

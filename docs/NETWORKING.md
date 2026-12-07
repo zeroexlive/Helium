@@ -102,8 +102,9 @@ Backup and restore are host-local only.
   replaced.
 - Clients pin the SHA-256 certificate fingerprint after explicit user
   confirmation. A mismatch hard-fails before the password is sent.
-- Typed, versioned, length-prefixed RPC protocol (v2; carries
-  per-item line discounts — v1 hosts/clients are rejected and must
+- Typed, versioned, length-prefixed RPC protocol (v3; carries
+  per-item line discounts, document assignee, and user
+  profile/timeline reads — older hosts/clients are rejected and must
   upgrade together) with frame limits and
   timeouts. Clients cannot send arbitrary SQL, file paths, or raw C
   structs.
@@ -114,7 +115,10 @@ Backup and restore are host-local only.
   immediately; a password change disconnects the existing network
   session.
 - Audit records for network work include
-  `username@device (IP)`.
+  `username@device (IP)`. Document creator is stamped by the host
+  from the authenticated connection; clients only choose the
+  assignee (an active user). Profile/timeline RPCs enforce
+  owner-sees-all, others-own-only on the host.
 - Each connection uses its own SQLite connection to the host database
   with WAL and busy timeout. Mutating RPCs are serialized on the host
   to avoid stock/journal races. Invoice and payment submissions use

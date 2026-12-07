@@ -48,8 +48,17 @@
   discount on each line first, then the optional whole-invoice
   discount on the net subtotal, then tax. `line_total` is net of
   the per-item discount; returns must match the original line
-  percent. Network protocol v2 carries per-item discounts; v1
-  hosts/clients must upgrade together.
+  percent. Network protocol v3 carries per-item discounts, document
+  assignment, and user profiles; older hosts/clients must upgrade
+  together.
+- User profiles: creator/assignee attribution starts with migration
+  v6; legacy documents are backfilled only where the audit actor
+  reliably maps to a user and otherwise remain in the owner's
+  unassigned bucket. Jalali timestamps are stored as
+  `YYYY/MM/DD HH:MM:SS` text in host/local time beside canonical UTC;
+  changing the host timezone does not rewrite stored Jalali text.
+  The GUI timeline shows at most 512 events (no pagination/export),
+  and only active users can be newly assigned.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide

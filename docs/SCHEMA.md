@@ -20,6 +20,17 @@ debit/credit CHECKs, contact and cash-account dimensions),
 `payments`, `payment_allocations`, `cheques`, `audit_logs`,
 `schema_migrations`.
 
+Migration v6 (user profiles): `documents` and `payments` carry
+`created_by_user_id`/`assigned_user_id` (nullable FKs to `users`;
+NULL = legacy unassigned), canonical UTC `created_at`, and Jalali
+timestamp text `created_at_jalali` (`YYYY/MM/DD HH:MM:SS`,
+host/local time). `documents` also stores immediate settlement
+(`immediate_paid_amount`, `immediate_cash_account_id`) so paid/
+remaining and the profile timeline count it exactly once.
+`audit_logs.at_jalali` and `journal_entries.created_at_jalali` mirror
+their UTC timestamps. Backfill maps legacy audit actors to users only
+on an exact username or `username@device (IP)` match.
+
 Indexes cover documents by kind/date, lines by document, movements by
 product/warehouse/date, journal lines by journal/account/contact, and
 normalized-name search. Foreign keys are enabled on every connection;

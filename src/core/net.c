@@ -9,8 +9,9 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v2 (v1 clients/hosts are rejected at hello/frame
- * version check rather than misparsing per-item line discounts): 4-byte big-endian frame length, version byte,
+ * Wire protocol v3 (older clients/hosts are rejected at hello/frame
+ * version check rather than misparsing assignment/profile fields):
+ * 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
  * strings/bytes). No SQL, no file paths, no raw structs from
  * clients. Frame limits and socket timeouts bound every message.
@@ -38,6 +39,7 @@
 #undef hl_post_invoice
 #undef hl_create_draft
 #undef hl_post_payment
+#undef hl_post_payment_assigned
 #undef hl_post_expense
 #undef hl_cash_transfer
 #undef hl_stock_adjust
@@ -100,6 +102,11 @@
 #undef hl_user_role
 #undef hl_user_protection
 #undef hl_list_local_users
+#undef hl_user_profile_timeline
+#undef hl_list_user_profiles
+#undef hl_user_profile_get
+#undef hl_current_user_id
+#undef hl_list_assignable_users
 #undef hl_startup_state
 #undef hl_credential_commit
 #undef hl_authenticate
@@ -111,7 +118,7 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 2
+#define HL_NET_PROTOCOL 3
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
 #define HL_NET_REQ_MAX (1024u * 1024u)         /* client -> host */
 #define HL_NET_STR_MAX (64u * 1024u)
@@ -144,7 +151,7 @@ static char *xstrndup(const char *s, size_t n) {
 /* ---------- field codec ---------- */
 typedef struct { unsigned char *p; size_t len, cap; int oom; } Buf;
 static void buf_put(Buf *b, const void *data, size_t n) {
-    if (b->oom) return;
+    if (b->oom || !n) return;
     if (b->len + n > b->cap) {
         size_t cap = b->cap ? b->cap : 256;
         while (cap < b->len + n) cap *= 2;
@@ -1923,6 +1930,9 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"search", PERM_READ}, {"notifications", PERM_READ},
     {"user_role", PERM_READ}, {"user_has_password", PERM_READ},
     {"user_protection", PERM_READ}, {"list_users", PERM_READ},
+    {"list_assignable_users", PERM_READ}, {"current_user", PERM_READ},
+    {"user_profile", PERM_READ}, {"list_user_profiles", PERM_READ},
+    {"user_timeline", PERM_READ},
     {"startup_state", PERM_READ}, {"license_notifications", PERM_READ},
     {"export_invoice_pdf", PERM_READ}, {"export_report_pdf", PERM_READ},
     {"create_contact", PERM_WRITE}, {"create_product", PERM_WRITE},
@@ -1961,6 +1971,44 @@ static void enc_named(Buf *b, const hl_named *items, int n) {
         buf_i64(b, items[i].balance);
         buf_i64(b, items[i].archived);
     }
+}
+
+static void enc_profile(Buf *b, const hl_user_profile *p) {
+    buf_i64(b, p->id);
+    buf_str(b, p->username);
+    buf_str(b, p->display_name);
+    buf_str(b, p->role);
+    buf_i64(b, p->active);
+    buf_i64(b, p->protected_account);
+    buf_i64(b, p->invoice_count);
+    buf_i64(b, p->receipt_count);
+    buf_i64(b, p->payment_count);
+    buf_i64(b, p->return_count);
+    buf_i64(b, p->standalone_count);
+    buf_i64(b, p->invoice_total);
+    buf_i64(b, p->receipt_total);
+    buf_i64(b, p->payment_total);
+    buf_i64(b, p->open_amount);
+}
+static void enc_profile_event(Buf *b, const hl_profile_event *e) {
+    buf_i64(b, e->type);
+    buf_i64(b, e->document_id);
+    buf_i64(b, e->related_document_id);
+    buf_i64(b, e->kind);
+    buf_i64(b, e->is_receipt);
+    buf_str(b, e->number);
+    buf_str(b, e->contact);
+    buf_str(b, e->cash_account);
+    buf_str(b, e->status);
+    buf_i64(b, e->created_by_user_id);
+    buf_i64(b, e->assigned_user_id);
+    buf_str(b, e->created_by);
+    buf_str(b, e->assigned_to);
+    buf_i64(b, e->total);
+    buf_i64(b, e->amount);
+    buf_i64(b, e->remaining);
+    buf_str(b, e->created_at);
+    buf_str(b, e->created_at_jalali);
 }
 static int setting_key_admin(const char *key) {
     static const char *admin_keys[] = {
@@ -2029,6 +2077,21 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
         return hl_fail(db, HL_ERR_LICENSE,
                        "license expired or not activated: read-only mode; "
                        "buy Helium and activate a license on the host");
+    }
+    /* Creator/profile identity comes from the authenticated
+     * connection, never from client-supplied fields. */
+    snprintf(db->current_username, sizeof db->current_username, "%s",
+             username);
+    db->current_user_id = 0;
+    {
+        sqlite3_stmt *st = hl_prep(db,
+            "SELECT id FROM users WHERE username=?1 AND active=1");
+        if (st) {
+            sqlite3_bind_text(st, 1, username, -1, SQLITE_TRANSIENT);
+            if (sqlite3_step(st) == SQLITE_ROW)
+                db->current_user_id = sqlite3_column_int64(st, 0);
+            sqlite3_finalize(st);
+        }
     }
     *is_mutation = perm != PERM_READ;
     if (*is_mutation) mutex_lock(&server->write_lock);
@@ -2153,6 +2216,7 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
         inv.paid_amount = RI();
         inv.cash_account_id = RI();
         inv.original_document_id = RI();
+        inv.assigned_user_id = RI();
         char *idem = RS(), *note = RS();
         int nlines = (int)RI();
         hl_line lines[64];
@@ -2181,11 +2245,13 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
         hl_money amount = RI();
         char *date = RS();
         int64_t alloc = RI();
+        int64_t assigned = RI();
         char *idem = RS();
         int64_t id = 0;
         rc = rd.err ? HL_ERR_VALIDATION
-                    : hl_local_post_payment(db, is_receipt, contact, cash,
-                                            amount, date, alloc, idem, &id);
+                    : hl_local_post_payment_assigned(
+                          db, is_receipt, contact, cash, amount, date,
+                          alloc, assigned, idem, &id);
         if (rc == HL_OK || rc == HL_OK_DUPLICATE) buf_i64(resp, id);
         free(date); free(idem);
     } else if (!strcmp(method, "post_expense")) {
@@ -2362,7 +2428,8 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
     } else if (!strcmp(method, "list_contacts") ||
                !strcmp(method, "list_warehouses") ||
                !strcmp(method, "list_cash") ||
-               !strcmp(method, "list_users")) {
+               !strcmp(method, "list_users") ||
+               !strcmp(method, "list_assignable_users")) {
         int cap = (int)RI();
         if (cap < 0 || cap > 4096) cap = 4096;
         hl_named *items = malloc(sizeof *items * (size_t)(cap ? cap : 1));
@@ -2374,6 +2441,8 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             rc = hl_local_list_warehouses(db, items, cap, &n);
         else if (!strcmp(method, "list_cash"))
             rc = hl_local_list_cash_accounts(db, items, cap, &n);
+        else if (!strcmp(method, "list_assignable_users"))
+            rc = hl_local_list_assignable_users(db, items, cap, &n);
         else
             rc = hl_local_list_local_users(db, items, cap, &n);
         if (rc == HL_OK) enc_named(resp, items, n);
@@ -2476,6 +2545,13 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             buf_i64(resp, info.remaining);
             buf_i64(resp, info.discount_bps);
             buf_str(resp, info.note);
+            buf_i64(resp, info.immediate_paid);
+            buf_i64(resp, info.created_by_user_id);
+            buf_i64(resp, info.assigned_user_id);
+            buf_str(resp, info.created_by);
+            buf_str(resp, info.assigned_to);
+            buf_str(resp, info.created_at);
+            buf_str(resp, info.created_at_jalali);
         }
     } else if (!strcmp(method, "document_line_discount")) {
         int64_t doc_id = RI(), product_id = RI();
@@ -2492,6 +2568,45 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
                    ? hl_local_duplicate_document(db, id, &out)
                    : hl_local_delete_draft(db, id);
         if (rc == HL_OK) buf_i64(resp, out);
+    } else if (!strcmp(method, "current_user")) {
+        int64_t id = 0;
+        rc = hl_local_current_user_id(db, &id);
+        if (rc == HL_OK) buf_i64(resp, id);
+    } else if (!strcmp(method, "user_profile")) {
+        int64_t id = RI();
+        hl_user_profile prof;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_user_profile_get(db, id, &prof);
+        if (rc == HL_OK) enc_profile(resp, &prof);
+    } else if (!strcmp(method, "list_user_profiles")) {
+        int cap = (int)RI();
+        if (cap < 0 || cap > 512) cap = 512;
+        hl_user_profile *items =
+            malloc(sizeof *items * (size_t)(cap ? cap : 1));
+        int n = 0;
+        rc = items ? hl_local_list_user_profiles(db, items, cap, &n) : HL_ERR;
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            for (int i = 0; i < n; i++) enc_profile(resp, &items[i]);
+        }
+        free(items);
+    } else if (!strcmp(method, "user_timeline")) {
+        int64_t id = RI();
+        int filter = (int)RI();
+        int descending = (int)RI();
+        int cap = (int)RI();
+        if (cap < 0 || cap > 2048) cap = 2048;
+        hl_profile_event *items =
+            malloc(sizeof *items * (size_t)(cap ? cap : 1));
+        int n = 0;
+        rc = rd.err || !items ? HL_ERR_VALIDATION
+                              : hl_local_user_profile_timeline(
+                                    db, id, filter, descending, items, cap, &n);
+        if (rc == HL_OK) {
+            buf_i64(resp, n);
+            for (int i = 0; i < n; i++) enc_profile_event(resp, &items[i]);
+        }
+        free(items);
     } else if (!strcmp(method, "search")) {
         char *query = RS();
         int cap = (int)RI();
@@ -2967,6 +3082,7 @@ static int remote_invoice(hl_db *db, const hl_invoice *inv, int draft,
     buf_i64(&req, inv->paid_amount);
     buf_i64(&req, inv->cash_account_id);
     buf_i64(&req, inv->original_document_id);
+    buf_i64(&req, inv->assigned_user_id);
     buf_str(&req, idem);
     buf_str(&req, inv->note);
     buf_i64(&req, inv->line_count);
@@ -2992,12 +3108,21 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
                     int64_t cash_account_id, hl_money amount,
                     const char *date, int64_t alloc_document_id,
                     const char *idempotency_key, int64_t *out_id) {
+    return hl_post_payment_assigned(db, is_receipt, contact_id,
+                                    cash_account_id, amount, date,
+                                    alloc_document_id, 0, idempotency_key,
+                                    out_id);
+}
+int hl_post_payment_assigned(hl_db *db, int is_receipt, int64_t contact_id,
+                             int64_t cash_account_id, hl_money amount,
+                             const char *date, int64_t alloc_document_id,
+                             int64_t assigned_user_id,
+                             const char *idempotency_key, int64_t *out_id) {
     if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
-        return hl_local_post_payment(db, is_receipt, contact_id,
-                                     cash_account_id, amount, date,
-                                     alloc_document_id, idempotency_key,
-                                     out_id);
+        return hl_local_post_payment_assigned(
+            db, is_receipt, contact_id, cash_account_id, amount, date,
+            alloc_document_id, assigned_user_id, idempotency_key, out_id);
     char generated[96] = "";
     const char *idem = idempotency_key;
     if (!idem || !*idem) {
@@ -3018,6 +3143,7 @@ int hl_post_payment(hl_db *db, int is_receipt, int64_t contact_id,
     buf_i64(&req, amount);
     buf_str(&req, date);
     buf_i64(&req, alloc_document_id);
+    buf_i64(&req, assigned_user_id);
     buf_str(&req, idem);
     REQ_END("post_payment", 0, out_id);
 }
@@ -3384,6 +3510,116 @@ int hl_list_local_users(hl_db *db, hl_named *out, int cap, int *count) {
     if (!REMOTE(db)) return hl_local_list_local_users(db, out, cap, count);
     return remote_named(db, "list_users", out, cap, count);
 }
+int hl_list_assignable_users(hl_db *db, hl_named *out, int cap, int *count) {
+    if (!REMOTE(db)) return hl_local_list_assignable_users(db, out, cap, count);
+    return remote_named(db, "list_assignable_users", out, cap, count);
+}
+int hl_current_user_id(hl_db *db, int64_t *out_id) {
+    if (!REMOTE(db)) return hl_local_current_user_id(db, out_id);
+    REQ_BEGIN;
+    REQ_END("current_user", 1, out_id);
+}
+static void dec_profile(Reader *resp, hl_user_profile *p) {
+    memset(p, 0, sizeof *p);
+    p->id = rd_i64(resp);
+    rd_str_into(resp, p->username, sizeof p->username);
+    rd_str_into(resp, p->display_name, sizeof p->display_name);
+    rd_str_into(resp, p->role, sizeof p->role);
+    p->active = (int)rd_i64(resp);
+    p->protected_account = (int)rd_i64(resp);
+    p->invoice_count = (int)rd_i64(resp);
+    p->receipt_count = (int)rd_i64(resp);
+    p->payment_count = (int)rd_i64(resp);
+    p->return_count = (int)rd_i64(resp);
+    p->standalone_count = (int)rd_i64(resp);
+    p->invoice_total = rd_i64(resp);
+    p->receipt_total = rd_i64(resp);
+    p->payment_total = rd_i64(resp);
+    p->open_amount = rd_i64(resp);
+}
+int hl_user_profile_get(hl_db *db, int64_t user_id, hl_user_profile *out) {
+    if (!REMOTE(db)) return hl_local_user_profile_get(db, user_id, out);
+    REQ_BEGIN;
+    buf_i64(&req, user_id);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "user_profile", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out) {
+        dec_profile(&resp, out);
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_list_user_profiles(hl_db *db, hl_user_profile *out, int cap,
+                          int *count) {
+    if (!REMOTE(db)) return hl_local_list_user_profiles(db, out, cap, count);
+    REQ_BEGIN;
+    buf_i64(&req, cap);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "list_user_profiles", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        int n = (int)rd_i64(&resp);
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < n; i++) {
+            hl_user_profile prof;
+            dec_profile(&resp, &prof);
+            if (i < fill && out) out[i] = prof;
+        }
+        if (count) *count = fill;
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_user_profile_timeline(hl_db *db, int64_t user_id, int filter,
+                             int descending, hl_profile_event *out, int cap,
+                             int *count) {
+    if (!REMOTE(db))
+        return hl_local_user_profile_timeline(db, user_id, filter,
+                                              descending, out, cap, count);
+    REQ_BEGIN;
+    buf_i64(&req, user_id);
+    buf_i64(&req, filter);
+    buf_i64(&req, descending);
+    buf_i64(&req, cap);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "user_timeline", &req, 1, &resp, &storage);
+    buf_free(&req);
+    if (rc == HL_OK) {
+        int n = (int)rd_i64(&resp);
+        int fill = n < cap ? n : cap;
+        for (int i = 0; i < n; i++) {
+            hl_profile_event ev;
+            memset(&ev, 0, sizeof ev);
+            ev.type = (int)rd_i64(&resp);
+            ev.document_id = rd_i64(&resp);
+            ev.related_document_id = rd_i64(&resp);
+            ev.kind = (int)rd_i64(&resp);
+            ev.is_receipt = (int)rd_i64(&resp);
+            rd_str_into(&resp, ev.number, sizeof ev.number);
+            rd_str_into(&resp, ev.contact, sizeof ev.contact);
+            rd_str_into(&resp, ev.cash_account, sizeof ev.cash_account);
+            rd_str_into(&resp, ev.status, sizeof ev.status);
+            ev.created_by_user_id = rd_i64(&resp);
+            ev.assigned_user_id = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_by, sizeof ev.created_by);
+            rd_str_into(&resp, ev.assigned_to, sizeof ev.assigned_to);
+            ev.total = rd_i64(&resp);
+            ev.amount = rd_i64(&resp);
+            ev.remaining = rd_i64(&resp);
+            rd_str_into(&resp, ev.created_at, sizeof ev.created_at);
+            rd_str_into(&resp, ev.created_at_jalali,
+                        sizeof ev.created_at_jalali);
+            if (i < fill && out) out[i] = ev;
+        }
+        if (count) *count = fill;
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
 int hl_set_contact_archived(hl_db *db, int64_t contact_id, int archived) {
     if (!REMOTE(db) && hl_license_guard(db)) return HL_ERR_LICENSE;
     if (!REMOTE(db))
@@ -3560,6 +3796,14 @@ int hl_document_info_get(hl_db *db, int64_t document_id,
         out->remaining = rd_i64(&resp);
         out->discount_bps = (int)rd_i64(&resp);
         rd_str_into(&resp, out->note, sizeof out->note);
+        out->immediate_paid = rd_i64(&resp);
+        out->created_by_user_id = rd_i64(&resp);
+        out->assigned_user_id = rd_i64(&resp);
+        rd_str_into(&resp, out->created_by, sizeof out->created_by);
+        rd_str_into(&resp, out->assigned_to, sizeof out->assigned_to);
+        rd_str_into(&resp, out->created_at, sizeof out->created_at);
+        rd_str_into(&resp, out->created_at_jalali,
+                    sizeof out->created_at_jalali);
         if (resp.err) rc = HL_ERR;
     }
     buf_free(&storage);
