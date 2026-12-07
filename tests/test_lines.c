@@ -16,6 +16,12 @@ int main(void) {
     assert(strcmp(lines[0].qty, "2") == 0);
     /* Merge keeps the existing unit price. */
     assert(strcmp(lines[0].price, "320000") == 0);
+    /* New lines default to 0% item discount; merge preserves it. */
+    assert(strcmp(lines[0].discount, "0") == 0);
+    snprintf(lines[0].discount, sizeof lines[0].discount, "12.5");
+    assert(hl_editor_line_add(lines, &count, 8, 42, 0, 1, "1") == 0);
+    assert(strcmp(lines[0].discount, "12.5") == 0);
+    assert(strcmp(lines[0].qty, "3") == 0);
 
     /* A different product appends; re-adding it merges by added quantity. */
     assert(hl_editor_line_add(lines, &count, 8, 7, 1, 3, "250000") == 1);
@@ -43,10 +49,15 @@ int main(void) {
     assert(count == 1);
     assert(strcmp(lines[0].qty, "5") == 0);
     assert(strcmp(lines[0].price, "320000") == 0);
+    /* Merging into an existing line keeps its item discount. */
+    assert(strcmp(lines[0].discount, "0") == 0);
 
     /* Changing to a new product just replaces it. */
     hl_editor_line_add(lines, &count, 8, 9, 2, 1, "100");
+    snprintf(lines[1].discount, sizeof lines[1].discount, "10");
     assert(hl_editor_line_set_product(lines, &count, 1, 11, 3, "200") == 1);
+    /* Changing to a new product resets the item discount. */
+    assert(strcmp(lines[1].discount, "0") == 0);
     assert(count == 2 && lines[1].product_id == 11);
     assert(strcmp(lines[1].price, "200") == 0);
 

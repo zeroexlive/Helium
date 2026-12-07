@@ -137,6 +137,16 @@ int main(void) {
     CHECK(st.state == HL_LIC_EXPIRED && !st.can_write);
     CHECK(hl_create_contact(db, NULL, "دیگر", "customer", "", 0, &id)
           == HL_ERR_LICENSE);
+    /* Per-item discount invoice is still a write: denied read-only. */
+    {
+        hl_line dline = {1, 1000, 1000, 1000};
+        hl_invoice dinv = {.kind = HL_DOC_SALE, .contact_id = 1,
+            .warehouse_id = 1, .date = "2026-01-01",
+            .idempotency_key = "lic-item-disc", .lines = &dline,
+            .line_count = 1};
+        CHECK(hl_post_invoice(db, &dinv, &id) == HL_ERR_LICENSE);
+        CHECK(hl_create_draft(db, &dinv, &id) == HL_ERR_LICENSE);
+    }
     CHECK(hl_dashboard_data(db, &dash) == HL_OK);
     CHECK(hl_backup(db, "helium-license-backup.db") == HL_OK);
     CHECK(hl_restore(db, "helium-license-backup.db") == HL_ERR_LICENSE);
@@ -174,6 +184,14 @@ int main(void) {
         CHECK(!st.can_write);
         CHECK(hl_create_contact(client, NULL, "شبکه", "customer", "", 0,
                                 &id) == HL_ERR_LICENSE);
+        {
+            hl_line dline = {1, 1000, 1000, 1000};
+            hl_invoice dinv = {.kind = HL_DOC_SALE, .contact_id = 1,
+                .warehouse_id = 1, .date = "2026-01-01",
+                .idempotency_key = "lic-net-item-disc", .lines = &dline,
+                .line_count = 1};
+            CHECK(hl_post_invoice(client, &dinv, &id) == HL_ERR_LICENSE);
+        }
         CHECK(hl_dashboard_data(client, &dash) == HL_OK);
         /* Renewal on host restores client writing (same connection:
          * host checks entitlement file per mutation). */

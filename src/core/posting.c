@@ -159,17 +159,22 @@ int hl_stock_move(hl_db *db, int64_t doc_id, int64_t product_id, int64_t wh,
     return hl_step_done(db, st);
 }
 
-static int insert_line(hl_db *db, int64_t doc_id, const hl_line *ln, hl_money line_total,
+/* line_total stored NET of the per-item discount; gross is
+ * line_total + discount_amount. */
+static int insert_line(hl_db *db, int64_t doc_id, const hl_line *ln,
+                       hl_money line_total, hl_money discount_amount,
                        hl_money cost_total, int64_t original_line_id) {
-    sqlite3_stmt *st = hl_prep(db, "INSERT INTO document_lines(document_id,product_id,qty_milli,unit_price,line_total,cost_total,original_line_id) VALUES(?1,?2,?3,?4,?5,?6,?7)");
+    sqlite3_stmt *st = hl_prep(db, "INSERT INTO document_lines(document_id,product_id,qty_milli,unit_price,discount_bps,discount_amount,line_total,cost_total,original_line_id) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)");
     if (!st) return HL_ERR;
     sqlite3_bind_int64(st, 1, doc_id);
     sqlite3_bind_int64(st, 2, ln->product_id);
     sqlite3_bind_int64(st, 3, ln->qty_milli);
     sqlite3_bind_int64(st, 4, ln->unit_price);
-    sqlite3_bind_int64(st, 5, line_total);
-    sqlite3_bind_int64(st, 6, cost_total);
-    if (original_line_id) sqlite3_bind_int64(st, 7, original_line_id); else sqlite3_bind_null(st, 7);
+    sqlite3_bind_int(st, 5, ln->discount_bps);
+    sqlite3_bind_int64(st, 6, discount_amount);
+    sqlite3_bind_int64(st, 7, line_total);
+    sqlite3_bind_int64(st, 8, cost_total);
+    if (original_line_id) sqlite3_bind_int64(st, 9, original_line_id); else sqlite3_bind_null(st, 9);
     return hl_step_done(db, st);
 }
 
@@ -178,7 +183,7 @@ static int return_original(hl_db *db, const hl_invoice *inv, const hl_line *ln,
                            int64_t *orig_line_id, hl_money *orig_unit_cost_total,
                            hl_qty *orig_qty) {
     sqlite3_stmt *st = hl_prep(db,
-        "SELECT id,qty_milli,cost_total FROM document_lines WHERE document_id=?1 AND product_id=?2 ORDER BY id LIMIT 1");
+        "SELECT id,qty_milli,cost_total,discount_bps FROM document_lines WHERE document_id=?1 AND product_id=?2 ORDER BY id LIMIT 1");
     if (!st) return HL_ERR;
     sqlite3_bind_int64(st, 1, inv->original_document_id);
     sqlite3_bind_int64(st, 2, ln->product_id);
@@ -188,6 +193,12 @@ static int return_original(hl_db *db, const hl_invoice *inv, const hl_line *ln,
         *orig_line_id = sqlite3_column_int64(st, 0);
         *orig_qty = sqlite3_column_int64(st, 1);
         *orig_unit_cost_total = sqlite3_column_int64(st, 2);
+        /* A return must carry the original line's item discount. */
+        if (ln->discount_bps != sqlite3_column_int(st, 3)) {
+            sqlite3_finalize(st);
+            return hl_fail(db, HL_ERR_VALIDATION,
+                           "return line discount must match original");
+        }
     }
     sqlite3_finalize(st);
     if (!found) return hl_fail(db, HL_ERR_OVER_RETURN, "product not on original document");
@@ -220,18 +231,47 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     int is_return = inv->kind == HL_DOC_RETURN_SALE || inv->kind == HL_DOC_RETURN_PURCHASE;
     if (is_return && !inv->original_document_id)
         return hl_fail(db, HL_ERR_VALIDATION, "return needs original document");
+    if (inv->line_count > 64)
+        return hl_fail(db, HL_ERR_VALIDATION, "too many lines");
     int rc = hl_check_open_period(db, inv->date);
     if (rc) return rc;
-    hl_money subtotal = 0;
+    /* Calculation order: gross line -> per-item discount (half-up
+     * per line) -> subtotal -> whole-invoice discount -> tax. */
+    hl_money gross_lines[64], item_discounts[64], net_lines[64];
+    hl_money subtotal = 0; /* after per-item discounts */
     for (int i = 0; i < inv->line_count; i++) {
-        if (inv->lines[i].qty_milli <= 0 || inv->lines[i].unit_price < 0)
+        const hl_line *ln = &inv->lines[i];
+        if (ln->qty_milli <= 0 || ln->unit_price < 0)
             return hl_fail(db, HL_ERR_VALIDATION, "line qty must be positive");
-        hl_money lt;
-        if (hl_mul_qty_price(inv->lines[i].qty_milli, inv->lines[i].unit_price, &lt) ||
-            hl_add_money(subtotal, lt, &subtotal))
+        if (ln->discount_bps < 0 || ln->discount_bps > 10000)
+            return hl_fail(db, HL_ERR_VALIDATION,
+                           "item discount percent out of range");
+        if (hl_mul_qty_price(ln->qty_milli, ln->unit_price, &gross_lines[i]) ||
+            hl_discount_amount(gross_lines[i], ln->discount_bps,
+                               &item_discounts[i]) != HL_OK)
+            return hl_fail(db, HL_ERR_OVERFLOW, "invoice total overflow");
+        net_lines[i] = gross_lines[i] - item_discounts[i];
+        if (hl_add_money(subtotal, net_lines[i], &subtotal))
             return hl_fail(db, HL_ERR_OVERFLOW, "invoice total overflow");
     }
-    /* Discount is a percent of subtotal (half-up); tax after discount. */
+    if (is_return) {
+        /* Validate item discount against the original even for drafts
+         * (posted returns re-check in return_original). */
+        for (int i = 0; i < inv->line_count; i++) {
+            int orig_bps = 0;
+            rc = hl_document_line_discount_bps(db, inv->original_document_id,
+                                               inv->lines[i].product_id,
+                                               &orig_bps);
+            if (rc == HL_OK && orig_bps != inv->lines[i].discount_bps)
+                return hl_fail(db, HL_ERR_VALIDATION,
+                               "return line discount must match original");
+            if (rc != HL_OK && rc != HL_ERR_NOT_FOUND) return rc;
+            rc = HL_OK;
+        }
+    }
+    /* Whole-invoice discount is a percent of the subtotal after
+     * per-item discounts (half-up); tax after both discounts.
+     * documents.discount stores this whole-invoice amount only. */
     hl_money discount_amt = 0;
     if (hl_discount_amount(subtotal, inv->discount_bps, &discount_amt) != HL_OK)
         return hl_fail(db, HL_ERR_VALIDATION, "discount percent out of range");
@@ -253,8 +293,8 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     *out_id = doc_id;
     if (draft) {
         for (int i = 0; i < inv->line_count; i++) {
-            hl_money lt; hl_mul_qty_price(inv->lines[i].qty_milli, inv->lines[i].unit_price, &lt);
-            rc = insert_line(db, doc_id, &inv->lines[i], lt, 0, 0);
+            rc = insert_line(db, doc_id, &inv->lines[i], net_lines[i],
+                             item_discounts[i], 0, 0);
             if (rc) return rc;
         }
         return hl_audit(db, "پیش‌نویس", doc_id, inv->note);
@@ -264,15 +304,13 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     hl_money total_cost = 0;
     hl_money line_costs[64];
     int64_t orig_lines[64];
-    if (inv->line_count > 64) return hl_fail(db, HL_ERR_VALIDATION, "too many lines");
-    /* Per-line discount shares (floor of line percent; residual to
+    /* Per-line whole-invoice discount shares (floor of line percent; residual to
      * last line) sum exactly to discount_amt, integer-only. */
     hl_money discount_shares[64];
     {
         hl_money allocated = 0;
         for (int i = 0; i < inv->line_count; i++) {
-            hl_money lt; hl_mul_qty_price(inv->lines[i].qty_milli,
-                                          inv->lines[i].unit_price, &lt);
+            hl_money lt = net_lines[i];
             discount_shares[i] = lt / 10000 * inv->discount_bps +
                 (lt % 10000) * inv->discount_bps / 10000;
             allocated += discount_shares[i];
@@ -282,7 +320,7 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
     }
     for (int i = 0; i < inv->line_count; i++) {
         const hl_line *ln = &inv->lines[i];
-        hl_money lt; hl_mul_qty_price(ln->qty_milli, ln->unit_price, &lt);
+        hl_money lt = net_lines[i];
         line_costs[i] = 0; orig_lines[i] = 0;
         if (!hl_is_service(db, ln->product_id)) {
             if (inv->kind == HL_DOC_SALE) {
@@ -290,7 +328,8 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
                 if (rc) return rc;
                 rc = hl_stock_move(db, doc_id, ln->product_id, inv->warehouse_id, -ln->qty_milli, -line_costs[i], inv->date, "sale");
             } else if (inv->kind == HL_DOC_PURCHASE) {
-                /* Inventory value = net of document discount share. */
+                /* Inventory value = net of item discount and the
+                 * allocated whole-invoice discount share. */
                 line_costs[i] = lt - discount_shares[i];
                 rc = hl_stock_in(db, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i]);
                 if (!rc) rc = hl_stock_move(db, doc_id, ln->product_id, inv->warehouse_id, ln->qty_milli, line_costs[i], inv->date, "purchase");
@@ -317,7 +356,8 @@ static int post_invoice_inner(hl_db *db, const hl_invoice *inv, int draft, int64
         }
         if (hl_add_money(total_cost, line_costs[i], &total_cost))
             return hl_fail(db, HL_ERR_OVERFLOW, "cost overflow");
-        rc = insert_line(db, doc_id, ln, lt, line_costs[i], orig_lines[i]);
+        rc = insert_line(db, doc_id, ln, lt, item_discounts[i],
+                         line_costs[i], orig_lines[i]);
         if (rc) return rc;
     }
 

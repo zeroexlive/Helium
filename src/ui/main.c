@@ -148,6 +148,7 @@ typedef struct {
 } App;
 static App A;
 char hl_shot_discount_pct[32] = "", hl_shot_line_price[32] = "";
+char hl_shot_line_discount[32] = "";
 static void set_status_ok(const char *msg);
 static int have_file_dialog(void);
 static void set_status_err(void);
@@ -2041,6 +2042,10 @@ static void set_status_err(void) {
         {"paid amount exceeds total", "مبلغ پرداختی از مبلغ سند بیشتر است."},
         {"discount percent out of range",
          "درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."},
+        {"item discount percent out of range",
+         "درصد تخفیف هر قلم باید بین ۰ تا ۱۰۰ باشد."},
+        {"return line discount must match original",
+         "درصد تخفیف قلم مرجوعی باید با فاکتور مبدأ یکسان باشد."},
         {"discount percent/payment/tax out of range",
          "درصد تخفیف باید بین ۰ تا ۱۰۰ باشد."},
         {"invalid report date", "تاریخ گزارش نامعتبر است."},
@@ -2417,6 +2422,36 @@ static void form_save(const char *route) {
 }
 
 /* --- searchable pickers (contact/product/warehouse/cash) --- */
+/* Return editor: prefill a newly added/changed line's item discount
+ * from the original document line (core validates it must match). */
+static void return_prefill_line_discount(int line_index, int64_t product_id) {
+    if (strcmp(ROUTES[A.route].id, "return-edit")) return;
+    if (line_index < 0 || line_index >= A.line_count) return;
+    int64_t original = 0;
+    if (A.inv_original[0])
+        hl_find_document_by_number(A.db, A.inv_original, &original, NULL);
+    if (!original) original = A.sel_document_id;
+    if (!original) {
+        char buf[32] = "";
+        if (hl_get_setting(A.db, "latest_sale_id", buf, sizeof buf) == HL_OK)
+            original = atoll(buf);
+    }
+    int bps = 0;
+    if (!original ||
+        hl_document_line_discount_bps(A.db, original, product_id, &bps) != HL_OK)
+        return;
+    if (bps % 100 == 0)
+        snprintf(A.lines[line_index].discount,
+                 sizeof A.lines[line_index].discount, "%d", bps / 100);
+    else if (bps % 10 == 0)
+        snprintf(A.lines[line_index].discount,
+                 sizeof A.lines[line_index].discount, "%d.%d",
+                 bps / 100, (bps % 100) / 10);
+    else
+        snprintf(A.lines[line_index].discount,
+                 sizeof A.lines[line_index].discount, "%d.%02d",
+                 bps / 100, bps % 100);
+}
 static void picker_apply(int64_t id, const char *name) {
     int kind = A.picker_kind, target = A.picker_target;
     if (target >= 100 || target == -2) { /* invoice line product / add line */
@@ -2432,15 +2467,23 @@ static void picker_apply(int64_t id, const char *name) {
             }
         if (target == -2) {
             /* Adding a product already in the lines only raises its
-             * quantity; no duplicate row is created. */
-            if (hl_editor_line_add(A.lines, &A.line_count, 8, id, k, 1,
-                                   price) < 0)
+             * quantity (keeping its item discount); no duplicate row. */
+            int existing = hl_editor_line_find(A.lines, A.line_count, id);
+            int added = hl_editor_line_add(A.lines, &A.line_count, 8, id, k, 1,
+                                           price);
+            if (added < 0)
                 set_status_ok("حداکثر ۸ ردیف قابل ثبت است.");
+            else if (existing < 0)
+                return_prefill_line_discount(added, id);
         } else {
             int i = target - 100;
-            if (i >= 0 && i < A.line_count)
-                hl_editor_line_set_product(A.lines, &A.line_count, i, id, k,
-                                           price);
+            if (i >= 0 && i < A.line_count) {
+                int other = hl_editor_line_find(A.lines, A.line_count, id);
+                int result = hl_editor_line_set_product(
+                    A.lines, &A.line_count, i, id, k, price);
+                if (other < 0)
+                    return_prefill_line_discount(result, id);
+            }
         }
     } else if (target >= 0 && target < 12) { /* generic form field */
         snprintf(A.form[target], sizeof A.form[target], "%s", name);
@@ -2682,27 +2725,54 @@ static void invoice_init(const char *route) {
         memset(&A.lines[0], 0, sizeof A.lines[0]);
         snprintf(A.lines[0].qty, sizeof A.lines[0].qty, "1");
         snprintf(A.lines[0].price, sizeof A.lines[0].price, "0");
+        snprintf(A.lines[0].discount, sizeof A.lines[0].discount, "0");
     }
     /* Dev/screenshot presets (--discount-pct/--line-price). */
-    extern char hl_shot_discount_pct[32], hl_shot_line_price[32];
+    extern char hl_shot_discount_pct[32], hl_shot_line_price[32],
+        hl_shot_line_discount[32];
     if (hl_shot_discount_pct[0])
         snprintf(A.discount_pct, sizeof A.discount_pct, "%s",
                  hl_shot_discount_pct);
     if (hl_shot_line_price[0])
         snprintf(A.lines[0].price, sizeof A.lines[0].price, "%s",
                  hl_shot_line_price);
+    if (hl_shot_line_discount[0])
+        snprintf(A.lines[0].discount, sizeof A.lines[0].discount, "%s",
+                 hl_shot_line_discount);
 }
-static hl_money invoice_subtotal(hl_product_info *prods, int nprods) {
-    (void)prods; (void)nprods;
-    hl_money sub = 0;
+static int parse_line_discount_pct(int i, int *out_bps) {
+    if (!A.lines[i].discount[0]) { *out_bps = 0; return 1; }
+    return hl_parse_percent_bps(A.lines[i].discount, out_bps) == HL_OK;
+}
+/* Live editor totals, same order as core: gross -> item discounts ->
+ * subtotal. Returns 0 if any line discount percent is invalid. */
+static int invoice_totals(hl_money *gross, hl_money *item_discount,
+                          hl_money *subtotal) {
+    *gross = 0; *item_discount = 0; *subtotal = 0;
+    int ok = 1;
     for (int i = 0; i < A.line_count; i++) {
-        hl_money q = 0, p = 0, lt = 0;
+        hl_money q = 0, p = 0, lt = 0, disc = 0;
+        int bps = 0;
+        if (!parse_line_discount_pct(i, &bps)) { ok = 0; bps = 0; }
         hl_parse_money(A.lines[i].qty, &q);
         hl_parse_money(A.lines[i].price, &p);
         hl_mul_qty_price(q * 1000, p, &lt);
-        sub += lt;
+        hl_discount_amount(lt, bps, &disc);
+        *gross += lt;
+        *item_discount += disc;
+        *subtotal += lt - disc;
     }
-    return sub;
+    return ok;
+}
+static hl_money editor_line_net(int i) {
+    hl_money q = 0, p = 0, lt = 0, disc = 0;
+    int bps = 0;
+    parse_line_discount_pct(i, &bps);
+    hl_parse_money(A.lines[i].qty, &q);
+    hl_parse_money(A.lines[i].price, &p);
+    hl_mul_qty_price(q * 1000, p, &lt);
+    hl_discount_amount(lt, bps, &disc);
+    return lt - disc;
 }
 static void invoice_post(const HlRoute *route, int draft) {
     char role[32] = "";
@@ -2717,6 +2787,11 @@ static void invoice_post(const HlRoute *route, int draft) {
     hl_line lines[8];
     for (int i = 0; i < A.line_count; i++) {
         hl_money q = 0, p = 0;
+        int line_bps = 0;
+        if (!parse_line_discount_pct(i, &line_bps)) {
+            set_status_ok("درصد تخفیف هر قلم باید بین ۰ تا ۱۰۰ باشد.");
+            return;
+        }
         hl_parse_money(A.lines[i].qty, &q);
         hl_parse_money(A.lines[i].price, &p);
         int idx = A.lines[i].product_index % nprods;
@@ -2724,6 +2799,7 @@ static void invoice_post(const HlRoute *route, int draft) {
                                                     : prods[idx].id;
         lines[i].qty_milli = q * 1000;
         lines[i].unit_price = p;
+        lines[i].discount_bps = line_bps;
     }
     int kind = !strcmp(route->id, "purchase-edit") ? HL_DOC_PURCHASE :
                !strcmp(route->id, "return-edit") ? HL_DOC_RETURN_SALE :
@@ -2841,8 +2917,9 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
     cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 12, .pad_y = 10, .gap = 8,
             .bg = A.dark ? CUI_RGB(0x22343b) : CUI_RGB(0xf0f4f4),
             .direction = CUI_DIRECTION_RTL) {
-        const char *heads[5] = {"کالا", "موجودی / قابل برگشت", "تعداد", "قیمت واحد (تومان)", "جمع"};
-        for (int c = 0; c < 5; c++)
+        const char *heads[6] = {"کالا", "موجودی / قابل برگشت", "تعداد",
+                                "قیمت واحد (تومان)", "تخفیف ٪", "جمع خالص"};
+        for (int c = 0; c < 6; c++)
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) { cell_text(ui, heads[c], 1); }
     }
     for (int i = 0; i < A.line_count; i++) {
@@ -2879,6 +2956,12 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                         char id[32]; snprintf(id, sizeof id, "price-%d", i);
                         rtl_input(ui, id, A.lines[i].price, sizeof A.lines[i].price, "", CUI_FILL, 40, 0, 0, 0);
                     }
+                    cui_column(ui, .gap = 4, .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, "تخفیف ٪", 11, C_MUTED, 0);
+                        char id[32]; snprintf(id, sizeof id, "line-discount-%d", i);
+                        rtl_input(ui, id, A.lines[i].discount,
+                                  sizeof A.lines[i].discount, "۰", CUI_FILL, 40, 0, 0, 0);
+                    }
                 }
                 cui_row(ui, .width = CUI_FILL, .wrap = true, .gap = 8,
                         .direction = CUI_DIRECTION_RTL) {
@@ -2887,12 +2970,8 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                     snprintf(line, sizeof line, "موجودی: %s", buf);
                     text_r(ui, line, 12, C_MUTED, 0);
                     cui_spacer(ui);
-                    hl_money q = 0, p = 0, lt = 0;
-                    hl_parse_money(A.lines[i].qty, &q);
-                    hl_parse_money(A.lines[i].price, &p);
-                    hl_mul_qty_price(q * 1000, p, &lt);
-                    hl_format_money(buf, sizeof buf, lt);
-                    snprintf(line, sizeof line, "جمع: %s تومان", buf);
+                    hl_format_money(buf, sizeof buf, editor_line_net(i));
+                    snprintf(line, sizeof line, "جمع خالص: %s تومان", buf);
                     text_r(ui, line, 13, C_TEXT, 1);
                 }
             }
@@ -2926,12 +3005,14 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
                 char id[32]; snprintf(id, sizeof id, "price-%d", i);
                 rtl_input(ui, id, A.lines[i].price, sizeof A.lines[i].price, "", CUI_FILL, 40, 0, 0, 0);
             }
+            cui_box(ui, .width = CUI_FILL) {
+                char id[32]; snprintf(id, sizeof id, "line-discount-%d", i);
+                rtl_input(ui, id, A.lines[i].discount,
+                          sizeof A.lines[i].discount, "۰", CUI_FILL, 40, 0, 0, 0);
+            }
             cui_box(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
-                hl_money q = 0, p = 0, lt = 0;
-                hl_parse_money(A.lines[i].qty, &q);
-                hl_parse_money(A.lines[i].price, &p);
-                hl_mul_qty_price(q * 1000, p, &lt);
-                char buf[128]; hl_format_money(buf, sizeof buf, lt);
+                char buf[128];
+                hl_format_money(buf, sizeof buf, editor_line_net(i));
                 cell_text(ui, buf, 0);
             }
         }
@@ -2939,7 +3020,8 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
         cui_pop_id(ui);
     }
     card_end(ui);
-    hl_money sub = invoice_subtotal(prods, nprods);
+    hl_money gross = 0, item_discount = 0, sub = 0;
+    int line_discount_ok = invoice_totals(&gross, &item_discount, &sub);
     int discount_bps = 0, tax_bps = 0;
     int discount_ok = parse_discount_pct(&discount_bps);
     if (A.tax_pct[0]) hl_parse_percent_bps(A.tax_pct, &tax_bps);
@@ -2989,12 +3071,28 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             text_r(ui, "خلاصه مبلغ", 15, C_TEXT, 1);
             char buf[128];
             cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
-                text_r(ui, "جمع اقلام", 13, C_TEXT, 0); cui_spacer(ui);
-                hl_format_money(buf, sizeof buf, sub); text_r(ui, buf, 13, C_TEXT, 1);
+                text_r(ui, "جمع اقلام (بدون تخفیف قلم)", 13, C_TEXT, 0);
+                cui_spacer(ui);
+                hl_format_money(buf, sizeof buf, gross);
+                text_r(ui, buf, 13, C_TEXT, 1);
+            }
+            cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "مجموع تخفیف اقلام", 13, C_TEXT, 0); cui_spacer(ui);
+                hl_format_money(buf, sizeof buf, item_discount);
+                text_r(ui, buf, 13, C_TEXT, 1);
+            }
+            if (!line_discount_ok)
+                text_r(ui, "درصد تخفیف هر قلم باید بین ۰ تا ۱۰۰ باشد.",
+                       12, C_MUTED, 0);
+            cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
+                text_r(ui, "جمع پس از تخفیف اقلام", 13, C_TEXT, 0);
+                cui_spacer(ui);
+                hl_format_money(buf, sizeof buf, sub);
+                text_r(ui, buf, 13, C_TEXT, 1);
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-                text_r(ui, "تخفیف درصدی ٪", 13, C_TEXT, 0); cui_spacer(ui);
+                text_r(ui, "تخفیف کل فاکتور ٪", 13, C_TEXT, 0); cui_spacer(ui);
                 rtl_input(ui, "inv-discount-pct", A.discount_pct,
                           sizeof A.discount_pct, "۰", CUI_PX(90), 40, 0, 0, 0);
             }
@@ -3003,14 +3101,15 @@ static void invoice_view(cui_ctx *ui, const HlRoute *route) {
             cui_row(ui, .width = CUI_FILL, .direction = CUI_DIRECTION_RTL) {
                 char pct[48], label[96];
                 hl_format_percent_bps(pct, sizeof pct, discount_bps);
-                snprintf(label, sizeof label, "مبلغ تخفیف (%s)", pct);
+                snprintf(label, sizeof label, "مبلغ تخفیف کل (%s)", pct);
                 text_r(ui, label, 13, C_TEXT, 0); cui_spacer(ui);
                 hl_format_money(buf, sizeof buf, discount);
                 text_r(ui, buf, 13, C_TEXT, 1);
             }
             cui_separator(ui);
             cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .direction = CUI_DIRECTION_RTL) {
-                text_r(ui, "مالیات درصد", 13, C_TEXT, 0); cui_spacer(ui);
+                text_r(ui, "مالیات ٪ (پس از تخفیف‌ها)", 13, C_TEXT, 0);
+                cui_spacer(ui);
                 rtl_input(ui, "inv-tax", A.tax_pct, sizeof A.tax_pct, "", CUI_PX(90), 40, 0, 0, 0);
             }
             cui_separator(ui);
@@ -3241,14 +3340,15 @@ static void detail_view(cui_ctx *ui) {
              !strcmp(info.status, "draft") ? "پیش‌نویس" : "باطل",
              total, paid, rem);
     text_r(ui, line, 13, C_MUTED, 0);
-    if (info.discount > 0 || info.tax > 0) {
-        char pct[48], disc[64], taxv[64];
+    if (info.item_discount > 0 || info.discount > 0 || info.tax > 0) {
+        char pct[48], disc[64], idisc[64], taxv[64];
         hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
         hl_format_money(disc, sizeof disc, info.discount);
+        hl_format_money(idisc, sizeof idisc, info.item_discount);
         hl_format_money(taxv, sizeof taxv, info.tax);
         snprintf(line, sizeof line,
-                 "تخفیف %s · مبلغ تخفیف %s تومان · مالیات %s تومان",
-                 pct, disc, taxv);
+                 "تخفیف اقلام %s تومان · تخفیف کل %s (%s تومان) · مالیات %s تومان",
+                 idisc, pct, disc, taxv);
         text_r(ui, line, 13, C_MUTED, 0);
     }
     if (info.note[0]) text_r(ui, info.note, 13, C_MUTED, 0);
@@ -3282,8 +3382,9 @@ static void detail_view(cui_ctx *ui) {
     text_r(ui, "اقلام سند", 15, C_TEXT, 1);
     hl_table t;
     if (hl_document_lines_table(A.db, doc_id, &t) == HL_OK) {
-        static const char *heads[4] = {"کالا","تعداد","قیمت واحد","جمع"};
-        render_grid(ui, &t, heads, 4, "doc-lines");
+        static const char *heads[6] = {"کالا","تعداد","قیمت واحد",
+                                       "تخفیف ٪","مبلغ تخفیف","جمع خالص"};
+        render_grid(ui, &t, heads, 6, "doc-lines");
         hl_table_free(&t);
     }
     card_end(ui);
@@ -3566,21 +3667,23 @@ static void print_view(cui_ctx *ui) {
     } else snprintf(line, sizeof line, "سندی برای چاپ انتخاب نشده است.");
     text_r(ui, line, 13, C_MUTED, 0);
     if (doc_id && hl_document_info_get(A.db, doc_id, &info) == HL_OK &&
-        (info.discount > 0 || info.tax > 0)) {
-        char pct[48], disc[64], taxv[64];
+        (info.item_discount > 0 || info.discount > 0 || info.tax > 0)) {
+        char pct[48], disc[64], idisc[64], taxv[64];
         hl_format_percent_bps(pct, sizeof pct, info.discount_bps);
         hl_format_money(disc, sizeof disc, info.discount);
+        hl_format_money(idisc, sizeof idisc, info.item_discount);
         hl_format_money(taxv, sizeof taxv, info.tax);
         snprintf(line, sizeof line,
-                 "تخفیف %s · مبلغ تخفیف %s تومان · مالیات %s تومان",
-                 pct, disc, taxv);
+                 "تخفیف اقلام %s تومان · تخفیف کل %s (%s تومان) · مالیات %s تومان",
+                 idisc, pct, disc, taxv);
         text_r(ui, line, 13, C_MUTED, 0);
     }
     cui_separator(ui);
     hl_table lt;
     if (doc_id && hl_document_lines_table(A.db, doc_id, &lt) == HL_OK) {
-        static const char *heads[4] = {"کالا","تعداد","قیمت واحد","جمع"};
-        render_grid(ui, &lt, heads, 4, "doc-lines");
+        static const char *heads[6] = {"کالا","تعداد","قیمت واحد",
+                                       "تخفیف ٪","مبلغ تخفیف","جمع خالص"};
+        render_grid(ui, &lt, heads, 6, "doc-lines");
         hl_table_free(&lt);
     }
     cui_separator(ui);
@@ -6581,6 +6684,9 @@ int main(int argc, char **argv) {
                      "%s", argv[++i]);
         else if (!strcmp(argv[i], "--line-price") && i + 1 < argc)
             snprintf(hl_shot_line_price, sizeof hl_shot_line_price,
+                     "%s", argv[++i]);
+        else if (!strcmp(argv[i], "--line-discount") && i + 1 < argc)
+            snprintf(hl_shot_line_discount, sizeof hl_shot_line_discount,
                      "%s", argv[++i]);
         else if (!strcmp(argv[i], "--report-from") && i + 1 < argc) {
             snprintf(A.report_from, sizeof A.report_from, "%s", argv[++i]);

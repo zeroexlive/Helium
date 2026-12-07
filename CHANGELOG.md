@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Per-item discount percent: each invoice line (sale/purchase/return/
+  quotation/draft) has a تخفیف ٪ input beside quantity/unit price
+  (`hl_line.discount_bps`, migration v5 adds
+  `document_lines.discount_bps`/`discount_amount`, default 0;
+  `line_total` is net). Calculation order: per-item discount
+  (half-up per line) → subtotal → optional whole-invoice discount
+  percent → tax. `documents.discount` stays the whole-invoice amount
+  only. Purchase cost/weighted average uses net line cost after both
+  discounts; returns must match the original line percent; duplicate
+  preserves it; detail/print/PDF (A4/A5/thermal) show it. Network
+  protocol bumped to v2: v1 hosts/clients must upgrade together.
 - Licensing: Go license server with embedded admin dashboard in
   `server/license/` (businesses, license codes shown once/hash-only,
   activations, trial claims, broadcast/targeted notifications, audit;

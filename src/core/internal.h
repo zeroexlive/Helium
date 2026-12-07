@@ -96,6 +96,7 @@ int hl_local_stock_ledger_table(hl_db *db, int64_t product_id, hl_table *out);
 int hl_local_contact_ledger_table(hl_db *db, int64_t contact_id, hl_table *out);
 int hl_local_document_lines_table(hl_db *db, int64_t document_id, hl_table *out);
 int hl_local_document_info_get(hl_db *db, int64_t document_id, hl_document_info *out);
+int hl_local_document_line_discount_bps(hl_db *db, int64_t document_id, int64_t product_id, int *out_bps);
 int hl_local_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id);
 int hl_local_delete_draft(hl_db *db, int64_t document_id);
 int hl_local_search_global(hl_db *db, const char *query, hl_search_result *out, int cap, int *count);
@@ -185,6 +186,7 @@ int hl_local_recovery_replace_granted(hl_db *db, const char *username, const cha
 #define hl_contact_ledger_table hl_local_contact_ledger_table
 #define hl_document_lines_table hl_local_document_lines_table
 #define hl_document_info_get hl_local_document_info_get
+#define hl_document_line_discount_bps hl_local_document_line_discount_bps
 #define hl_duplicate_document hl_local_duplicate_document
 #define hl_delete_draft hl_local_delete_draft
 #define hl_search_global hl_local_search_global

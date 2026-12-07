@@ -102,7 +102,9 @@ Backup and restore are host-local only.
   replaced.
 - Clients pin the SHA-256 certificate fingerprint after explicit user
   confirmation. A mismatch hard-fails before the password is sent.
-- Typed, versioned, length-prefixed RPC protocol with frame limits and
+- Typed, versioned, length-prefixed RPC protocol (v2; carries
+  per-item line discounts — v1 hosts/clients are rejected and must
+  upgrade together) with frame limits and
   timeouts. Clients cannot send arbitrary SQL, file paths, or raw C
   structs.
 - Login uses host workspace users, generic errors, and persistent

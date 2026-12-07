@@ -48,10 +48,10 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 | contact | partial | scoped tabs (ledger/invoices/payments/returns/info), typed row details, receive/pay direction; date filter/statement export missing |
 | contact-edit | partial | create + update selected; opening balance document, full fields missing |
 | sales / purchases / returns | partial | details correct ID, duplicate, void (confirm+deps), delete draft, filtered export; correct-posted, settlement filters missing |
-| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, discount percent (basis points, half-up amount, live computed amount; tested) + tax recalc, draft/post, due date; availability warning, dirty confirm missing |
-| return-edit | partial | source by document number, core eligibility/original cost; source picker + eligible-lines UI missing |
-| quotation | partial | no settlement controls, validity field, no stock/accounting effect (tested); convert-to-sale missing |
-| invoice-view | partial | correct ID header/lines/paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
+| sale-edit / purchase-edit | partial | contact/warehouse/cash/product pickers, add row via picker (re-adding a product merges quantity, no duplicate row; tested `tests/test_lines.c`), remove exactly one line, per-item discount percent per line (تخفیف ٪ beside qty/price, net line total, merge preserves/changing product resets; tested) + optional whole-invoice discount percent after item discounts + tax recalc, draft/post, due date; availability warning, dirty confirm missing |
+| return-edit | partial | source by document number, core eligibility/original cost, per-item discount prefilled from and validated against the original line; source picker + eligible-lines UI missing |
+| quotation | partial | no settlement controls, validity field, per-item discount stored net, no stock/accounting effect (tested); convert-to-sale missing |
+| invoice-view | partial | correct ID header/lines with per-item discount percent/amount/net total, paid/remaining, duplicate/void/delete/return/payment/PDF; revisions/allocations/journal links missing |
 | products | partial | search/domain filter/export, detail vs Kardex distinct (Kardex scoped), edit, archive/reactivate; category filters missing |
 | product-edit | partial | create + update selected; category/unit management, image, opening-stock flow missing |
 | inventory | partial | DB balances/value, filters/sort/export; scoped actions limited |

@@ -139,6 +139,34 @@ static void hl_migrate_discount_bps(hl_db *db) {
     hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(4)");
 }
 
+/* Migration v5 (per-item discount): document_lines.discount_bps +
+ * discount_amount; line_total becomes NET of the item discount.
+ * Existing lines default to 0, so old documents are unchanged.
+ * Idempotent; also run after restoring an older backup. */
+static void hl_migrate_line_discount(hl_db *db) {
+    static const char *cols[][2] = {
+        {"discount_bps",
+         "ALTER TABLE document_lines ADD COLUMN discount_bps "
+         "INTEGER NOT NULL DEFAULT 0"},
+        {"discount_amount",
+         "ALTER TABLE document_lines ADD COLUMN discount_amount "
+         "INTEGER NOT NULL DEFAULT 0"},
+    };
+    for (size_t c = 0; c < sizeof cols / sizeof cols[0]; c++) {
+        sqlite3_stmt *st = hl_prep(db, "PRAGMA table_info(document_lines)");
+        int have = 0;
+        if (st) {
+            while (sqlite3_step(st) == SQLITE_ROW) {
+                const char *col = (const char *)sqlite3_column_text(st, 1);
+                if (col && !strcmp(col, cols[c][0])) have = 1;
+            }
+            sqlite3_finalize(st);
+        }
+        if (!have) hl_exec(db, cols[c][1]);
+    }
+    hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(5)");
+}
+
 hl_db *hl_open(const char *path, char *err, size_t err_cap) {
     hl_db *db = calloc(1, sizeof *db);
     if (!db) return NULL;
@@ -203,6 +231,7 @@ hl_db *hl_open(const char *path, char *err, size_t err_cap) {
         hl_exec(db, "INSERT OR IGNORE INTO schema_migrations(version) VALUES(3)");
     }
     hl_migrate_discount_bps(db);
+    hl_migrate_line_discount(db);
     return db;
 }
 void hl_close(hl_db *db) {
@@ -503,6 +532,7 @@ int hl_restore(hl_db *db, const char *src_path) {
     if (rc != SQLITE_DONE) return hl_fail(db, HL_ERR, "restore failed");
     hl_exec(db, "PRAGMA foreign_keys=ON");
     hl_migrate_discount_bps(db); /* older backups may predate v4 */
+    hl_migrate_line_discount(db); /* ... or v5 (per-item discount) */
     return HL_OK;
 }
 

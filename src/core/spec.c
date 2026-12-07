@@ -158,6 +158,7 @@ static int table_from(hl_db *db, const char *sql, int64_t p1, const char *fmt,
             if (sqlite3_column_type(st, c) == SQLITE_NULL) snprintf(buf, sizeof buf, "—");
             else if (f == 'm') hl_format_money(buf, sizeof buf, sqlite3_column_int64(st, c));
             else if (f == 'q') hl_format_qty(buf, sizeof buf, sqlite3_column_int64(st, c));
+            else if (f == 'p') hl_format_percent_bps(buf, sizeof buf, sqlite3_column_int(st, c));
             else if (f == 'j') hl_fmt_date_fa(buf, sizeof buf,
                                                (const char *)sqlite3_column_text(st, c));
             else snprintf(buf, sizeof buf, "%s", (const char *)sqlite3_column_text(st, c));
@@ -181,9 +182,10 @@ int hl_contact_ledger_table(hl_db *db, int64_t contact_id, hl_table *out) {
 }
 int hl_document_lines_table(hl_db *db, int64_t document_id, hl_table *out) {
     return table_from(db,
-        "SELECT p.name,l.qty_milli,l.unit_price,l.line_total "
+        "SELECT p.name,l.qty_milli,l.unit_price,l.discount_bps,"
+        "l.discount_amount,l.line_total "
         "FROM document_lines l JOIN products p ON p.id=l.product_id "
-        "WHERE l.document_id=?1 ORDER BY l.id", document_id, "sqmm", out);
+        "WHERE l.document_id=?1 ORDER BY l.id", document_id, "sqmpmm", out);
 }
 int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
     memset(o, 0, sizeof *o);
@@ -191,7 +193,9 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         "SELECT d.id,d.kind,d.number,d.status,d.date,COALESCE(d.due_date,''),"
         "COALESCE(c.name,'—'),COALESCE(w.name,'—'),COALESCE(d.contact_id,0),"
         "COALESCE(d.warehouse_id,0),COALESCE(d.original_document_id,0),"
-        "d.total,d.discount,d.discount_bps,d.tax,"
+        "d.total,d.discount,"
+        "COALESCE((SELECT SUM(discount_amount) FROM document_lines "
+        "WHERE document_id=d.id),0),d.discount_bps,d.tax,"
         "COALESCE((SELECT SUM(amount) FROM payment_allocations WHERE document_id=d.id),0),"
         "d.note FROM documents d LEFT JOIN contacts c ON c.id=d.contact_id "
         "LEFT JOIN warehouses w ON w.id=d.warehouse_id WHERE d.id=?1");
@@ -212,15 +216,33 @@ int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *o) {
         o->original_document_id = sqlite3_column_int64(st, 10);
         o->total = sqlite3_column_int64(st, 11);
         o->discount = sqlite3_column_int64(st, 12);
-        o->discount_bps = sqlite3_column_int(st, 13);
-        o->tax = sqlite3_column_int64(st, 14);
-        o->paid = sqlite3_column_int64(st, 15);
-        copy_text(o->note, sizeof o->note, st, 16);
+        o->item_discount = sqlite3_column_int64(st, 13);
+        o->discount_bps = sqlite3_column_int(st, 14);
+        o->tax = sqlite3_column_int64(st, 15);
+        o->paid = sqlite3_column_int64(st, 16);
+        copy_text(o->note, sizeof o->note, st, 17);
         o->remaining = o->total - o->paid;
         rc = HL_OK;
     }
     sqlite3_finalize(st);
     if (rc != HL_OK) hl_fail(db, rc, "document not found");
+    return rc;
+}
+int hl_document_line_discount_bps(hl_db *db, int64_t document_id,
+                                  int64_t product_id, int *out_bps) {
+    sqlite3_stmt *st = hl_prep(db,
+        "SELECT discount_bps FROM document_lines "
+        "WHERE document_id=?1 AND product_id=?2 ORDER BY id LIMIT 1");
+    if (!st) return HL_ERR;
+    sqlite3_bind_int64(st, 1, document_id);
+    sqlite3_bind_int64(st, 2, product_id);
+    int rc = HL_ERR_NOT_FOUND;
+    if (sqlite3_step(st) == SQLITE_ROW) {
+        if (out_bps) *out_bps = sqlite3_column_int(st, 0);
+        rc = HL_OK;
+    }
+    sqlite3_finalize(st);
+    if (rc != HL_OK) hl_fail(db, rc, "product not on original document");
     return rc;
 }
 int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id) {
@@ -233,7 +255,8 @@ int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id)
      * numbering/validation stay in one place. No payment/return links. */
     hl_line lines[64]; int n = 0;
     sqlite3_stmt *st = hl_prep(db,
-        "SELECT product_id,qty_milli,unit_price FROM document_lines "
+        "SELECT product_id,qty_milli,unit_price,discount_bps "
+        "FROM document_lines "
         "WHERE document_id=?1 ORDER BY id");
     if (!st) return HL_ERR;
     sqlite3_bind_int64(st, 1, document_id);
@@ -241,6 +264,7 @@ int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id)
         lines[n].product_id = sqlite3_column_int64(st, 0);
         lines[n].qty_milli = sqlite3_column_int64(st, 1);
         lines[n].unit_price = sqlite3_column_int64(st, 2);
+        lines[n].discount_bps = sqlite3_column_int(st, 3);
         n++;
     }
     sqlite3_finalize(st);

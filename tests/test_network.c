@@ -99,7 +99,7 @@ static void *worker_main(void *arg)
     int64_t contact = 0;
     w->rc = hl_create_contact(w->db, code, name, "customer", "", 0, &contact);
     if (w->rc == HL_OK) {
-        hl_line line = {g_product, 2000, 1000};
+        hl_line line = {g_product, 2000, 1000, 0};
         hl_invoice inv;
         memset(&inv, 0, sizeof inv);
         inv.kind = HL_DOC_SALE;
@@ -305,6 +305,31 @@ CHECK(table.rows >= 16);
     CHECK(hl_document_info_get(clients[0], workers[0].invoice_id, &doc) ==
           HL_OK);
     CHECK(doc.total == 2000 && doc.paid == 500);
+
+    /* Per-item discount over RPC: 1x1000 @10% = 900 on the host. */
+    int64_t net_contact = 0;
+    CHECK(hl_create_contact(clients[0], "NET-C1", "مشتری تخفیف",
+                            "customer", "", 0, &net_contact) == HL_OK);
+    hl_line disc_line = {g_product, 1000, 1000, 1000};
+    hl_invoice disc_inv = {.kind = HL_DOC_SALE,
+        .contact_id = net_contact, .warehouse_id = g_warehouse,
+        .date = "2026-12-02", .idempotency_key = "net-item-disc-1",
+        .lines = &disc_line, .line_count = 1};
+    int64_t disc_doc = 0;
+    CHECK(hl_post_invoice(clients[0], &disc_inv, &disc_doc) == HL_OK);
+    CHECK(hl_document_info_get(clients[0], disc_doc, &doc) == HL_OK);
+    CHECK(doc.total == 900 && doc.item_discount == 100 &&
+          doc.discount == 0);
+    int disc_bps = -1;
+    CHECK(hl_document_line_discount_bps(clients[0], disc_doc, g_product,
+                                        &disc_bps) == HL_OK &&
+          disc_bps == 1000);
+    CHECK(hl_document_lines_table(clients[0], disc_doc, &table) == HL_OK);
+    CHECK(table.rows == 1 && table.cols == 6);
+    CHECK(!strcmp(table.cells[3], "۱۰٪"));
+    hl_table_free(&table);
+    CHECK(hl_document_info_get(host, disc_doc, &doc) == HL_OK);
+    CHECK(doc.total == 900 && doc.item_discount == 100);
 
     /* Client-local appearance setting stays on the client. */
     CHECK(hl_set_setting(clients[0], "ui.zoom", "125") == HL_OK);

@@ -9,7 +9,8 @@
  * mutations are serialized server-side, and permissions are checked
  * per method (owner / accountant / viewer).
  *
- * Wire protocol v1: 4-byte big-endian frame length, version byte,
+ * Wire protocol v2 (v1 clients/hosts are rejected at hello/frame
+ * version check rather than misparsing per-item line discounts): 4-byte big-endian frame length, version byte,
  * type byte, then typed fields (i64 big-endian; length-prefixed
  * strings/bytes). No SQL, no file paths, no raw structs from
  * clients. Frame limits and socket timeouts bound every message.
@@ -86,6 +87,7 @@
 #undef hl_contact_ledger_table
 #undef hl_document_lines_table
 #undef hl_document_info_get
+#undef hl_document_line_discount_bps
 #undef hl_duplicate_document
 #undef hl_delete_draft
 #undef hl_search_global
@@ -109,7 +111,7 @@
 #include <ctype.h>
 #include <time.h>
 
-#define HL_NET_PROTOCOL 1
+#define HL_NET_PROTOCOL 2
 #define HL_NET_FRAME_MAX (16u * 1024u * 1024u) /* PDF bytes */
 #define HL_NET_REQ_MAX (1024u * 1024u)         /* client -> host */
 #define HL_NET_STR_MAX (64u * 1024u)
@@ -1917,6 +1919,7 @@ static const struct { const char *name; int perm; } METHODS[] = {
     {"contact_documents", PERM_READ}, {"journal_lines", PERM_READ},
     {"stock_ledger", PERM_READ}, {"contact_ledger", PERM_READ},
     {"document_lines", PERM_READ}, {"document_info", PERM_READ},
+    {"document_line_discount", PERM_READ},
     {"search", PERM_READ}, {"notifications", PERM_READ},
     {"user_role", PERM_READ}, {"user_has_password", PERM_READ},
     {"user_protection", PERM_READ}, {"list_users", PERM_READ},
@@ -2158,6 +2161,7 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             lines[i].product_id = RI();
             lines[i].qty_milli = RI();
             lines[i].unit_price = RI();
+            lines[i].discount_bps = (int)RI();
         }
         inv.date = date;
         inv.due_date = due;
@@ -2466,12 +2470,20 @@ static int dispatch_rpc(hl_net_server *server, hl_db *db,
             buf_i64(resp, info.original_document_id);
             buf_i64(resp, info.total);
             buf_i64(resp, info.discount);
+            buf_i64(resp, info.item_discount);
             buf_i64(resp, info.tax);
             buf_i64(resp, info.paid);
             buf_i64(resp, info.remaining);
             buf_i64(resp, info.discount_bps);
             buf_str(resp, info.note);
         }
+    } else if (!strcmp(method, "document_line_discount")) {
+        int64_t doc_id = RI(), product_id = RI();
+        int bps = 0;
+        rc = rd.err ? HL_ERR_VALIDATION
+                    : hl_local_document_line_discount_bps(db, doc_id,
+                                                          product_id, &bps);
+        if (rc == HL_OK) buf_i64(resp, bps);
     } else if (!strcmp(method, "duplicate_document") ||
                !strcmp(method, "delete_draft")) {
         int64_t id = RI(), out = 0;
@@ -2962,6 +2974,7 @@ static int remote_invoice(hl_db *db, const hl_invoice *inv, int draft,
         buf_i64(&req, inv->lines[i].product_id);
         buf_i64(&req, inv->lines[i].qty_milli);
         buf_i64(&req, inv->lines[i].unit_price);
+        buf_i64(&req, inv->lines[i].discount_bps);
     }
     REQ_END(draft ? "create_draft" : "post_invoice", 0, out_id);
 }
@@ -3541,11 +3554,31 @@ int hl_document_info_get(hl_db *db, int64_t document_id,
         out->original_document_id = rd_i64(&resp);
         out->total = rd_i64(&resp);
         out->discount = rd_i64(&resp);
+        out->item_discount = rd_i64(&resp);
         out->tax = rd_i64(&resp);
         out->paid = rd_i64(&resp);
         out->remaining = rd_i64(&resp);
         out->discount_bps = (int)rd_i64(&resp);
         rd_str_into(&resp, out->note, sizeof out->note);
+        if (resp.err) rc = HL_ERR;
+    }
+    buf_free(&storage);
+    return rc;
+}
+int hl_document_line_discount_bps(hl_db *db, int64_t document_id,
+                                  int64_t product_id, int *out_bps) {
+    if (!REMOTE(db))
+        return hl_local_document_line_discount_bps(db, document_id,
+                                                   product_id, out_bps);
+    REQ_BEGIN;
+    buf_i64(&req, document_id);
+    buf_i64(&req, product_id);
+    Reader resp; Buf storage;
+    int rc = rpc_call(db, "document_line_discount", &req, 1, &resp,
+                      &storage);
+    buf_free(&req);
+    if (rc == HL_OK && out_bps) {
+        *out_bps = (int)rd_i64(&resp);
         if (resp.err) rc = HL_ERR;
     }
     buf_free(&storage);

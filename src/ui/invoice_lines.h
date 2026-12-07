@@ -2,8 +2,10 @@
  *
  * Invariant: a product appears at most once. Adding a product that is
  * already present increases that line's quantity instead of creating a
- * duplicate row; the existing line's unit price is kept (quantity merge
- * only). Removing a line removes exactly that index. */
+ * duplicate row; the existing line's unit price and per-item discount
+ * percent are kept (quantity merge only). Removing a line removes
+ * exactly that index. Changing a line to a new product resets its
+ * discount to 0. */
 #ifndef HELIUM_INVOICE_LINES_H
 #define HELIUM_INVOICE_LINES_H
 #include <stdint.h>
@@ -15,6 +17,7 @@ typedef struct {
     int product_index; /* index into the product list, for display */
     char qty[32];      /* whole units, as typed (Latin/Persian digits) */
     char price[32];    /* unit price, as typed */
+    char discount[32]; /* per-item discount percent, as typed */
 } HlEditorLine;
 
 /* Parse a whole-number quantity: Latin/Persian/Arabic digits, separators
@@ -73,6 +76,7 @@ static inline int hl_editor_line_add(HlEditorLine *lines, int *count, int cap,
     lines[i].product_index = product_index;
     snprintf(lines[i].qty, sizeof lines[i].qty, "%lld", (long long)add_qty);
     snprintf(lines[i].price, sizeof lines[i].price, "%s", price ? price : "0");
+    snprintf(lines[i].discount, sizeof lines[i].discount, "0");
     return i;
 }
 
@@ -107,6 +111,7 @@ static inline int hl_editor_line_set_product(HlEditorLine *lines, int *count,
     lines[index].product_id = product_id;
     lines[index].product_index = product_index;
     if (price) snprintf(lines[index].price, sizeof lines[index].price, "%s", price);
+    snprintf(lines[index].discount, sizeof lines[index].discount, "0");
     return index;
 }
 #endif

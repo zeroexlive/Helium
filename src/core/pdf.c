@@ -46,7 +46,8 @@ int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
 typedef struct {
     char name[256], unit[64];
     hl_qty qty_milli;
-    hl_money unit_price, line_total;
+    hl_money unit_price, line_total, discount_amount;
+    int discount_bps;
 } PdfLine;
 
 typedef struct {
@@ -54,7 +55,7 @@ typedef struct {
     char number[64], status[32], date[32], due_date[32], note[512];
     char contact_name[256], contact_code[64], contact_phone[64];
     char warehouse[128], business[256], currency[64];
-    hl_money total, discount, tax, paid;
+    hl_money total, discount, item_discount, tax, paid;
     int discount_bps;
     PdfLine *lines;
     int nlines;
@@ -118,7 +119,8 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
     if (!strcmp(d->currency, "rial")) snprintf(d->currency, sizeof d->currency, "ریال");
 
     st = hl_prep(db,
-        "SELECT p.name,p.unit,l.qty_milli,l.unit_price,l.line_total "
+        "SELECT p.name,p.unit,l.qty_milli,l.unit_price,l.line_total,"
+        "l.discount_bps,l.discount_amount "
         "FROM document_lines l JOIN products p ON p.id=l.product_id "
         "WHERE l.document_id=?1 ORDER BY l.id");
     if (!st) return HL_ERR;
@@ -136,6 +138,9 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
         l->qty_milli = sqlite3_column_int64(st, 2);
         l->unit_price = sqlite3_column_int64(st, 3);
         l->line_total = sqlite3_column_int64(st, 4);
+        l->discount_bps = sqlite3_column_int(st, 5);
+        l->discount_amount = sqlite3_column_int64(st, 6);
+        d->item_discount += l->discount_amount;
     }
     sqlite3_finalize(st);
     return HL_OK;
@@ -444,15 +449,19 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
              d.warehouse[0] ? " · انبار: " : "", d.warehouse);
     y += draw_text(&p, buf, margin, y, cw, 11, 0, C_MUTED, PANGO_ALIGN_RIGHT) + 12 * scale;
 
-    /* Lines table, RTL columns: شرح | تعداد | قیمت واحد | جمع */
-    double col_total = cw * (thermal ? 0.25 : 0.22);
-    double col_unit = cw * (thermal ? 0.25 : 0.20);
-    double col_qty = cw * (thermal ? 0.12 : 0.14);
-    double cell_size = thermal ? 10 : 12;
-    double col_desc = cw - col_total - col_unit - col_qty;
+    /* Lines table, RTL columns: شرح | تعداد | قیمت واحد |
+     * تخفیف ٪ (only when some line has one) | جمع خالص */
+    int show_line_discount = d.item_discount > 0;
+    double col_total = cw * (thermal ? 0.23 : 0.20);
+    double col_unit = cw * (thermal ? 0.19 : 0.18);
+    double col_qty = cw * (thermal ? 0.11 : 0.12);
+    double col_disc = show_line_discount ? cw * (thermal ? 0.16 : 0.13) : 0;
+    double cell_size = thermal ? (show_line_discount ? 9 : 10) : 12;
+    double col_desc = cw - col_total - col_unit - col_qty - col_disc;
     double x_desc = right - col_desc;
     double x_qty = x_desc - col_qty;
     double x_unit = x_qty - col_unit;
+    double x_disc = x_unit - col_disc;
     double x_total = margin;
     double row_h = 26 * scale;
     /* table header (repeated on each new page) */
@@ -460,9 +469,11 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
         cairo_set_source_rgb(p.cr, C_SOFT.r, C_SOFT.g, C_SOFT.b); \
         cairo_rectangle(p.cr, margin, y, cw, row_h); cairo_fill(p.cr); \
         draw_text(&p, "شرح", x_desc + 4, y + 4 * scale, col_desc - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_RIGHT); \
-        draw_text(&p, "تعداد", x_qty + 2, y + 4 * scale, col_qty - 4, thermal ? 9 : 11, 0, C_MUTED, PANGO_ALIGN_CENTER); \
+        draw_text(&p, "تعداد", x_qty + 2, y + 4 * scale, col_qty - 4, thermal ? 8 : 11, 0, C_MUTED, PANGO_ALIGN_CENTER); \
         draw_text(&p, thermal ? "قیمت" : "قیمت واحد", x_unit + 4, y + 4 * scale, col_unit - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
-        draw_text(&p, "جمع", x_total + 4, y + 4 * scale, col_total - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
+        if (show_line_discount) \
+            draw_text(&p, thermal ? "تخفیف" : "تخفیف ٪", x_disc + 2, y + 4 * scale, col_disc - 4, thermal ? 8 : 11, 0, C_MUTED, PANGO_ALIGN_CENTER); \
+        draw_text(&p, thermal ? "جمع" : "جمع خالص", x_total + 4, y + 4 * scale, col_total - 8, thermal ? 10 : 11, 0, C_MUTED, PANGO_ALIGN_LEFT); \
         y += row_h; \
     } while (0)
     TABLE_HEADER();
@@ -486,6 +497,13 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
                   C_TEXT, PANGO_ALIGN_CENTER);
         draw_text(&p, unit, x_unit + 4, y + 4 * scale, col_unit - 8, cell_size, 0,
                   C_TEXT, PANGO_ALIGN_LEFT);
+        if (show_line_discount) {
+            char pct[48];
+            hl_format_percent_bps(pct, sizeof pct, l->discount_bps);
+            draw_text(&p, pct, x_disc + 2, y + 4 * scale, col_disc - 4,
+                      thermal ? 8 : cell_size, 0, C_TEXT,
+                      PANGO_ALIGN_CENTER);
+        }
         draw_text(&p, tot, x_total + 4, y + 4 * scale, col_total - 8, cell_size, 0,
                   C_TEXT, PANGO_ALIGN_LEFT);
         y += row_h;
@@ -495,20 +513,33 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
     y += 14 * scale;
 
     /* Totals block; move to a fresh page if it would overflow. */
-    int total_rows = 3 + (d.discount > 0) + (d.tax > 0);
+    int total_rows = 3 + (d.discount > 0) + (d.tax > 0) +
+                     (d.item_discount > 0 ? 2 : 0);
     if (!thermal && y + total_rows * row_h + 90 * scale > H - margin * 1.6) {
         new_page(&p);
         y = margin;
     }
     typedef struct { const char *label; hl_money value; int bold; Color color; } TotalRow;
-    TotalRow rows[6];
+    TotalRow rows[8];
     int nr = 0;
-    rows[nr++] = (TotalRow){"جمع اقلام", subtotal, 0, C_TEXT};
+    if (d.item_discount > 0) {
+        rows[nr++] = (TotalRow){thermal ? "جمع اقلام"
+                                        : "جمع اقلام (بدون تخفیف قلم)",
+                                subtotal + d.item_discount, 0, C_TEXT};
+        rows[nr++] = (TotalRow){thermal ? "تخفیف اقلام"
+                                        : "مجموع تخفیف اقلام",
+                                d.item_discount, 0, C_TEXT};
+        rows[nr++] = (TotalRow){thermal ? "پس از تخفیف اقلام"
+                                        : "جمع پس از تخفیف اقلام",
+                                subtotal, 0, C_TEXT};
+    } else {
+        rows[nr++] = (TotalRow){"جمع اقلام", subtotal, 0, C_TEXT};
+    }
     char discount_label[96];
     {
         char pct[48];
         hl_format_percent_bps(pct, sizeof pct, d.discount_bps);
-        snprintf(discount_label, sizeof discount_label, "تخفیف %s", pct);
+        snprintf(discount_label, sizeof discount_label, "تخفیف کل %s", pct);
     }
     if (d.discount > 0) rows[nr++] = (TotalRow){discount_label, d.discount, 0, C_TEXT};
     if (d.tax > 0) rows[nr++] = (TotalRow){"مالیات", d.tax, 0, C_TEXT};
@@ -523,10 +554,10 @@ int hl_export_invoice_pdf(hl_db *db, int64_t document_id, const char *path,
         else
             snprintf(buf, sizeof buf, "%s", val);
         draw_text(&p, rows[i].label, margin + cw * 0.45, y, cw * 0.55,
-                  rows[i].bold ? (thermal ? 12 : 14) : (thermal ? 11 : 12),
+                  rows[i].bold ? (thermal ? 12 : 14) : (thermal ? 10 : 12),
                   rows[i].bold, rows[i].color, PANGO_ALIGN_RIGHT);
         draw_text(&p, buf, margin, y, cw * (thermal ? 0.48 : 0.42),
-                  rows[i].bold ? (thermal ? 12 : 15) : (thermal ? 11 : 12),
+                  rows[i].bold ? (thermal ? 12 : 15) : (thermal ? 10 : 12),
                   rows[i].bold, rows[i].color, PANGO_ALIGN_LEFT);
         y += row_h;
         if (i + 1 < nr) hline(&p, margin, y - 4 * scale, cw, C_BORDER);

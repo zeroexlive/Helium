@@ -43,9 +43,13 @@
   filter transactions in [from,to] inclusive; snapshot reports
   (contacts/stock/balance/trial) are as-of the end date (start date
   does not narrow them; the UI says so). Balance sheet groups by
-  account group only. Discount is entered as a percent (basis
-  points, half-up computed amount stored alongside); there is no
-  per-line discount.
+  account group only. Discounts are entered as percents (basis
+  points, half-up computed amounts stored alongside): per-item
+  discount on each line first, then the optional whole-invoice
+  discount on the net subtotal, then tax. `line_total` is net of
+  the per-item discount; returns must match the original line
+  percent. Network protocol v2 carries per-item discounts; v1
+  hosts/clients must upgrade together.
 - Responsive layout is verified on Linux/Xvfb screenshots from
   720x520 (minimum window) to 1920x1080 and at 200% zoom; below
   720x520 the window cannot shrink further, and narrow tables hide

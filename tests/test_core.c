@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <sqlite3.h>
+int hl_license_activate_for_test(hl_db *db, int64_t seconds);
 
 static hl_db *fresh(void) {
     char err[256] = "";
@@ -23,7 +24,7 @@ static int acceptance(void) {
     /* Opening 100 @ 60,000 */
     CHECK(hl_opening_stock(db, product, wh, 100000, 60000, "2026-01-01", &doc) == HL_OK);
     /* Sale 5 @ 100,000 */
-    hl_line ln = {product, 5000, 100000};
+    hl_line ln = {product, 5000, 100000, 0};
     hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact, .warehouse_id = wh,
         .date = "2026-01-02", .idempotency_key = "sale-1", .lines = &ln, .line_count = 1};
     int64_t sale_id;
@@ -36,13 +37,13 @@ static int acceptance(void) {
     /* Over-allocation rejected */
     CHECK(hl_post_payment(db, 1, contact, cash, 999999, "2026-01-03", sale_id, "pay-2", &doc) == HL_ERR_OVER_ALLOCATION);
     /* Return 2 at original price/cost */
-    hl_line rl = {product, 2000, 100000};
+    hl_line rl = {product, 2000, 100000, 0};
     hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = contact, .warehouse_id = wh,
         .date = "2026-01-04", .original_document_id = sale_id,
         .idempotency_key = "ret-1", .lines = &rl, .line_count = 1};
     CHECK(hl_post_invoice(db, &ret, &doc) == HL_OK);
     /* Over-return rejected (only 3 remain eligible) */
-    hl_line rl2 = {product, 4000, 100000};
+    hl_line rl2 = {product, 4000, 100000, 0};
     hl_invoice ret2 = ret; ret2.lines = &rl2; ret2.idempotency_key = "ret-2";
     CHECK(hl_post_invoice(db, &ret2, &doc) == HL_ERR_OVER_RETURN);
 
@@ -69,7 +70,7 @@ static int negative_and_rollback(void) {
     CHECK(hl_opening_stock(db, p1, wh, 10000, 100, "2026-01-01", &doc) == HL_OK);
     CHECK(hl_opening_stock(db, p2, wh, 1000, 100, "2026-01-01", &doc) == HL_OK);
     /* Second line exceeds stock: whole invoice must roll back. */
-    hl_line lines[2] = {{p1, 5000, 200}, {p2, 5000, 200}};
+    hl_line lines[2] = {{p1, 5000, 200, 0}, {p2, 5000, 200, 0}};
     hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact, .warehouse_id = wh,
         .date = "2026-01-02", .lines = lines, .line_count = 2};
     CHECK(hl_post_invoice(db, &sale, &doc) == HL_ERR_NEGATIVE_STOCK);
@@ -78,7 +79,7 @@ static int negative_and_rollback(void) {
     CHECK(hl_contact_balance(db, contact, &bal) == HL_OK && bal == 0);
     int balanced; CHECK(hl_journals_balanced(db, &balanced) == HL_OK && balanced);
     /* Draft has no effects. */
-    hl_line one = {p1, 5000, 200};
+    hl_line one = {p1, 5000, 200, 0};
     hl_invoice draft = {.kind = HL_DOC_SALE, .contact_id = contact, .warehouse_id = wh,
         .date = "2026-01-02", .lines = &one, .line_count = 1};
     CHECK(hl_create_draft(db, &draft, &doc) == HL_OK);
@@ -105,7 +106,7 @@ static int purchase_transfer_expense_cheque(void) {
     CHECK(hl_create_warehouse(db, "W2", "دوم", &wh2) == HL_OK);
     CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
     CHECK(hl_create_cash_account(db, "بانک", "bank", &bank) == HL_OK);
-    hl_line ln = {product, 10000, 500};
+    hl_line ln = {product, 10000, 500, 0};
     hl_invoice pur = {.kind = HL_DOC_PURCHASE, .contact_id = supplier, .warehouse_id = wh1,
         .date = "2026-01-02", .tax_bps = 1000, .lines = &ln, .line_count = 1};
     int64_t pur_id;
@@ -192,7 +193,7 @@ static int backup_restore_and_format(void) {
     CHECK(hl_create_product(db, "T-1", "کالای تست", "عدد", 0, 1000, 2000, 0, &product) == HL_OK);
     CHECK(hl_create_warehouse(db, "TW", "انبار تست", &wh) == HL_OK);
     CHECK(hl_opening_stock(db, product, wh, 10000, 1000, "2026-01-01", &doc) == HL_OK);
-    hl_line bl = {product, 1000, 2000};
+    hl_line bl = {product, 1000, 2000, 0};
     hl_invoice bsale = {.kind = HL_DOC_SALE, .contact_id = contact,
         .warehouse_id = wh, .date = "2026-01-02", .lines = &bl, .line_count = 1};
     CHECK(hl_post_invoice(db, &bsale, &doc) == HL_OK);
@@ -236,7 +237,7 @@ static int pdf_export(void) {
     CHECK(hl_create_warehouse(db, "TW2", "انبار تست", &wh) == HL_OK);
     int64_t odoc;
     CHECK(hl_opening_stock(db, product, wh, 10000, 1000, "2026-01-01", &odoc) == HL_OK);
-    hl_line pl2 = {product, 1000, 2000};
+    hl_line pl2 = {product, 1000, 2000, 0};
     hl_invoice psale = {.kind = HL_DOC_SALE, .contact_id = contact,
         .warehouse_id = wh, .date = "2026-01-02", .lines = &pl2, .line_count = 1};
     int64_t sale_id;
@@ -297,7 +298,7 @@ static int spec_acceptance_62(void) {
     CHECK(hl_create_product(db, "SKU-62", "کالای تست", "عدد", 0, 60000, 100000, 0, &product) == HL_OK);
     CHECK(hl_create_warehouse(db, "W01", "انبار اصلی", &wh) == HL_OK);
     CHECK(hl_create_cash_account(db, "صندوق", "cash", &cash) == HL_OK);
-    hl_line pl = {product, 100000, 60000};
+    hl_line pl = {product, 100000, 60000, 0};
     hl_invoice purchase = {.kind = HL_DOC_PURCHASE, .contact_id = supplier,
         .warehouse_id = wh, .date = "2026-02-01", .idempotency_key = "p62",
         .lines = &pl, .line_count = 1};
@@ -305,7 +306,7 @@ static int spec_acceptance_62(void) {
     /* Double-post with same key is idempotent. */
     int64_t dup;
     CHECK(hl_post_invoice(db, &purchase, &dup) == HL_OK_DUPLICATE && dup == doc);
-    hl_line sl = {product, 5000, 100000};
+    hl_line sl = {product, 5000, 100000, 0};
     hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = customer,
         .warehouse_id = wh, .date = "2026-02-02", .idempotency_key = "s62",
         .lines = &sl, .line_count = 1};
@@ -313,13 +314,13 @@ static int spec_acceptance_62(void) {
     CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
     CHECK(hl_post_payment(db, 1, customer, cash, 100000, "2026-02-03",
                           sale_id, "pay62", &doc) == HL_OK);
-    hl_line rl = {product, 2000, 100000};
+    hl_line rl = {product, 2000, 100000, 0};
     hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = customer,
         .warehouse_id = wh, .date = "2026-02-04", .original_document_id = sale_id,
         .idempotency_key = "r62", .lines = &rl, .line_count = 1};
     CHECK(hl_post_invoice(db, &ret, &doc) == HL_OK);
     /* Over-return (4 > 3 remaining) and void-with-dependents rejected. */
-    hl_line rl2 = {product, 4000, 100000};
+    hl_line rl2 = {product, 4000, 100000, 0};
     hl_invoice ret2 = ret; ret2.lines = &rl2; ret2.idempotency_key = "r62b";
     CHECK(hl_post_invoice(db, &ret2, &doc) == HL_ERR_OVER_RETURN);
     CHECK(hl_void_document(db, sale_id, "test") == HL_ERR_VALIDATION);
@@ -465,7 +466,7 @@ static int spec_services(void) {
     CHECK(hl_set_product_active(db, product, 1) == HL_OK);
     /* Sale -> duplicate to draft (no links) -> delete draft; posted delete
      * rejected; document info/lines scoped to correct ID. */
-    hl_line ln = {product, 1000, 2000};
+    hl_line ln = {product, 1000, 2000, 0};
     hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact, .warehouse_id = wh,
         .date = "2026-01-02", .idempotency_key = "svc-sale", .lines = &ln, .line_count = 1};
     int64_t sale_id, draft_id;
@@ -565,7 +566,7 @@ static int discount_percent_and_reports(void) {
     CHECK(hl_set_setting(db, "business_name", "کسب‌وکار گزارش") == HL_OK);
     CHECK(hl_opening_stock(db, product, wh, 100000, 60000, "2025-01-01", &doc) == HL_OK);
     /* Feb sale: subtotal 500,000, 10% discount -> 450,000. */
-    hl_line sl = {product, 5000, 100000};
+    hl_line sl = {product, 5000, 100000, 0};
     hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact,
         .warehouse_id = wh, .date = "2025-02-01", .discount_bps = 1000,
         .lines = &sl, .line_count = 1};
@@ -591,7 +592,7 @@ static int discount_percent_and_reports(void) {
           info.discount == 500000 && info.total == 0);
     CHECK(hl_delete_draft(db, draft_id) == HL_OK);
     /* Feb purchase: 600,000 at 12.5% -> discount 75,000, net 525,000. */
-    hl_line pl = {product, 10000, 60000};
+    hl_line pl = {product, 10000, 60000, 0};
     hl_invoice pur = {.kind = HL_DOC_PURCHASE, .contact_id = supplier,
         .warehouse_id = wh, .date = "2025-02-10", .discount_bps = 1250,
         .lines = &pl, .line_count = 1};
@@ -604,13 +605,13 @@ static int discount_percent_and_reports(void) {
     CHECK(hl_post_payment(db, 1, contact, cash, 100000, "2025-02-15", sale_id, NULL, &doc) == HL_OK);
     CHECK(hl_post_payment(db, 1, contact, cash, 9000, "2025-03-05", 0, NULL, &doc) == HL_OK);
     /* Feb return of 1 at 10% discount. */
-    hl_line rl = {product, 1000, 100000};
+    hl_line rl = {product, 1000, 100000, 0};
     hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = contact,
         .warehouse_id = wh, .date = "2025-02-20", .discount_bps = 1000,
         .original_document_id = sale_id, .lines = &rl, .line_count = 1};
     CHECK(hl_post_invoice(db, &ret, &doc) == HL_OK);
     /* March sale (after range). */
-    hl_line sl2 = {product, 1000, 100000};
+    hl_line sl2 = {product, 1000, 100000, 0};
     hl_invoice sale2 = {.kind = HL_DOC_SALE, .contact_id = contact,
         .warehouse_id = wh, .date = "2025-03-01", .lines = &sl2,
         .line_count = 1};
@@ -707,7 +708,7 @@ static int discount_percent_and_reports(void) {
     CHECK(hl_create_product(db, "A-1", "الف", "عدد", 0, 333, 500, 0, &pa) == HL_OK);
     CHECK(hl_create_product(db, "A-2", "ب", "عدد", 0, 333, 500, 0, &pb) == HL_OK);
     CHECK(hl_create_warehouse(db, "AW", "انبار تخصیص", &wh2) == HL_OK);
-    hl_line two[2] = {{pa, 1000, 333}, {pb, 1000, 333}};
+    hl_line two[2] = {{pa, 1000, 333, 0}, {pb, 1000, 333, 0}};
     hl_invoice pur2 = {.kind = HL_DOC_PURCHASE, .contact_id = sup2,
         .warehouse_id = wh2, .date = "2025-02-01", .discount_bps = 1000,
         .lines = two, .line_count = 2};
@@ -732,7 +733,7 @@ static int discount_percent_and_reports(void) {
     CHECK(hl_create_product(db, "M-1", "کالای مهاجرت", "عدد", 0, 1000, 2000, 0, &mp) == HL_OK);
     CHECK(hl_create_warehouse(db, "MW", "انبار مهاجرت", &mwh) == HL_OK);
     CHECK(hl_opening_stock(db, mp, mwh, 10000, 1000, "2025-01-01", &doc) == HL_OK);
-    hl_line ml = {mp, 1000, 2000};
+    hl_line ml = {mp, 1000, 2000, 0};
     hl_invoice msale = {.kind = HL_DOC_SALE, .contact_id = mc,
         .warehouse_id = mwh, .date = "2025-01-02", .discount_bps = 1250,
         .lines = &ml, .line_count = 1};
@@ -770,6 +771,200 @@ static int discount_percent_and_reports(void) {
     return 0;
 }
 
+static int item_discount_percent(void) {
+    hl_db *db = fresh();
+    int64_t contact, pa, pb, pc, wh, doc;
+    CHECK(hl_create_contact(db, "1", "مشتری", "customer", "", 0, &contact) == HL_OK);
+    CHECK(hl_create_product(db, "A", "الف", "عدد", 0, 100, 1000, 0, &pa) == HL_OK);
+    CHECK(hl_create_product(db, "B", "ب", "عدد", 0, 100, 500, 0, &pb) == HL_OK);
+    CHECK(hl_create_product(db, "C", "ج", "عدد", 0, 100, 333, 0, &pc) == HL_OK);
+    CHECK(hl_create_warehouse(db, "W", "اصلی", &wh) == HL_OK);
+    CHECK(hl_opening_stock(db, pa, wh, 100000, 100, "2026-01-01", &doc) == HL_OK);
+    CHECK(hl_opening_stock(db, pb, wh, 100000, 100, "2026-01-01", &doc) == HL_OK);
+    CHECK(hl_opening_stock(db, pc, wh, 100000, 100, "2026-01-01", &doc) == HL_OK);
+
+    /* Mixed lines, no whole-invoice discount, tax after item discounts:
+     * A 2x1000 @10% = 1800, B 1x500 @0% = 500,
+     * C 3x333=999 @12.5% -> discount 125, net 874.
+     * Subtotal 3174, item discounts 325, tax 10% = 317, total 3491. */
+    hl_line mixed[3] = {{pa, 2000, 1000, 1000},
+                        {pb, 1000, 500, 0},
+                        {pc, 3000, 333, 1250}};
+    hl_invoice sale = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-02", .tax_bps = 1000,
+        .idempotency_key = "item-disc-1", .lines = mixed, .line_count = 3};
+    int64_t sale_id;
+    CHECK(hl_post_invoice(db, &sale, &sale_id) == HL_OK);
+    hl_document_info info;
+    CHECK(hl_document_info_get(db, sale_id, &info) == HL_OK);
+    CHECK(info.item_discount == 325 && info.discount == 0);
+    CHECK(info.tax == 317 && info.total == 3491);
+    hl_table t;
+    CHECK(hl_document_lines_table(db, sale_id, &t) == HL_OK);
+    CHECK(t.rows == 3 && t.cols == 6);
+    CHECK(!strcmp(t.cells[0 * 6 + 3], "۱۰٪"));
+    CHECK(cell_money(&t, 0, 4) == 200 && cell_money(&t, 0, 5) == 1800);
+    CHECK(cell_money(&t, 1, 4) == 0 && cell_money(&t, 1, 5) == 500);
+    CHECK(!strcmp(t.cells[2 * 6 + 3], "۱۲٫۵٪"));
+    CHECK(cell_money(&t, 2, 4) == 125 && cell_money(&t, 2, 5) == 874);
+    hl_table_free(&t);
+    int bps = -1;
+    CHECK(hl_document_line_discount_bps(db, sale_id, pc, &bps) == HL_OK &&
+          bps == 1250);
+    CHECK(hl_document_line_discount_bps(db, sale_id, 999999, &bps) ==
+          HL_ERR_NOT_FOUND);
+
+    /* Combined: item discount first, whole-invoice discount on the
+     * net subtotal, tax last. A 1x1000 @10% = 900; whole 10% = 90;
+     * tax 10% of 810 = 81; total 891. documents.discount stays the
+     * whole-invoice amount only (90, not 190). */
+    hl_line one = {pa, 1000, 1000, 1000};
+    hl_invoice combined = {.kind = HL_DOC_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-03", .discount_bps = 1000,
+        .tax_bps = 1000, .idempotency_key = "item-disc-2",
+        .lines = &one, .line_count = 1};
+    int64_t combined_id;
+    CHECK(hl_post_invoice(db, &combined, &combined_id) == HL_OK);
+    CHECK(hl_document_info_get(db, combined_id, &info) == HL_OK);
+    CHECK(info.item_discount == 100 && info.discount == 90);
+    CHECK(info.tax == 81 && info.total == 891);
+
+    /* Invalid per-item percent rejected (posted and draft). */
+    hl_line bad = {pa, 1000, 1000, 10001};
+    hl_invoice badinv = combined;
+    badinv.lines = &bad; badinv.discount_bps = 0; badinv.tax_bps = 0;
+    badinv.idempotency_key = "item-disc-bad";
+    CHECK(hl_post_invoice(db, &badinv, &doc) == HL_ERR_VALIDATION);
+    bad.discount_bps = -1;
+    CHECK(hl_create_draft(db, &badinv, &doc) == HL_ERR_VALIDATION);
+
+    /* Quotation/draft keep net lines without stock/journal effect. */
+    hl_qty qty_before; hl_money value_before;
+    CHECK(hl_stock(db, pa, wh, &qty_before, &value_before) == HL_OK);
+    hl_line ql = {pa, 1000, 1000, 2500};
+    hl_invoice quote = {.kind = HL_DOC_QUOTATION, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-04",
+        .idempotency_key = "item-disc-quote", .lines = &ql, .line_count = 1};
+    int64_t quote_id;
+    CHECK(hl_create_draft(db, &quote, &quote_id) == HL_OK);
+    CHECK(hl_document_info_get(db, quote_id, &info) == HL_OK);
+    CHECK(info.item_discount == 250 && info.total == 750);
+    hl_qty qty_after; hl_money value_after;
+    CHECK(hl_stock(db, pa, wh, &qty_after, &value_after) == HL_OK);
+    CHECK(qty_after == qty_before && value_after == value_before);
+
+    /* Duplicate preserves per-line percent (tax percent is not
+     * stored on documents, so the draft total is the net subtotal). */
+    int64_t dup_id;
+    CHECK(hl_duplicate_document(db, sale_id, &dup_id) == HL_OK);
+    CHECK(hl_document_info_get(db, dup_id, &info) == HL_OK);
+    CHECK(info.item_discount == 325 && info.total == 3174);
+    CHECK(hl_document_line_discount_bps(db, dup_id, pa, &bps) == HL_OK &&
+          bps == 1000);
+
+    /* Return must match the original line discount. */
+    hl_line wrong = {pa, 1000, 1000, 0};
+    hl_invoice ret = {.kind = HL_DOC_RETURN_SALE, .contact_id = contact,
+        .warehouse_id = wh, .date = "2026-01-05",
+        .original_document_id = sale_id,
+        .idempotency_key = "item-disc-ret-bad", .lines = &wrong,
+        .line_count = 1};
+    CHECK(hl_post_invoice(db, &ret, &doc) == HL_ERR_VALIDATION);
+    hl_line right = {pa, 1000, 1000, 1000};
+    ret.lines = &right; ret.idempotency_key = "item-disc-ret";
+    int64_t ret_id;
+    CHECK(hl_post_invoice(db, &ret, &ret_id) == HL_OK);
+    CHECK(hl_document_info_get(db, ret_id, &info) == HL_OK);
+    CHECK(info.item_discount == 100 && info.total == 900);
+
+    /* Purchase: inventory cost is net of item discount and of the
+     * allocated whole-invoice discount, exactly.
+     * A 10x1000 @10% = 9000, B 10x500 @0% = 5000, subtotal 14000,
+     * whole 10% = 1400, allocated 900/500, cost 8100+4500 = 12600. */
+    hl_db *db2 = fresh();
+    int64_t sup2, p2a, p2b, wh2;
+    CHECK(hl_create_contact(db2, "2", "تأمین‌کننده", "supplier", "", 0, &sup2) == HL_OK);
+    CHECK(hl_create_product(db2, "A", "الف", "عدد", 0, 0, 1000, 0, &p2a) == HL_OK);
+    CHECK(hl_create_product(db2, "B", "ب", "عدد", 0, 0, 500, 0, &p2b) == HL_OK);
+    CHECK(hl_create_warehouse(db2, "W", "اصلی", &wh2) == HL_OK);
+    hl_line buy[2] = {{p2a, 10000, 1000, 1000}, {p2b, 10000, 500, 0}};
+    hl_invoice purchase = {.kind = HL_DOC_PURCHASE, .contact_id = sup2,
+        .warehouse_id = wh2, .date = "2026-01-02", .discount_bps = 1000,
+        .idempotency_key = "item-disc-buy", .lines = buy, .line_count = 2};
+    int64_t purchase_id;
+    CHECK(hl_post_invoice(db2, &purchase, &purchase_id) == HL_OK);
+    CHECK(hl_document_info_get(db2, purchase_id, &info) == HL_OK);
+    CHECK(info.item_discount == 1000 && info.discount == 1400 &&
+          info.total == 12600);
+    hl_money va, vb;
+    CHECK(hl_stock(db2, p2a, wh2, &qty_after, &va) == HL_OK && va == 8100);
+    CHECK(hl_stock(db2, p2b, wh2, &qty_after, &vb) == HL_OK && vb == 4500);
+    hl_money bal;
+    CHECK(hl_contact_balance(db2, sup2, &bal) == HL_OK && bal == -12600);
+    int balanced;
+    CHECK(hl_journals_balanced(db2, &balanced) == HL_OK && balanced);
+    /* Purchase return with matching discount reverses at net value. */
+    hl_line buy_ret = {p2a, 10000, 1000, 1000};
+    hl_invoice pret = {.kind = HL_DOC_RETURN_PURCHASE, .contact_id = sup2,
+        .warehouse_id = wh2, .date = "2026-01-03",
+        .original_document_id = purchase_id,
+        .idempotency_key = "item-disc-buy-ret", .lines = &buy_ret,
+        .line_count = 1};
+    CHECK(hl_post_invoice(db2, &pret, &doc) == HL_OK);
+    CHECK(hl_document_info_get(db2, doc, &info) == HL_OK);
+    CHECK(info.item_discount == 1000 && info.total == 9000);
+    CHECK(hl_journals_balanced(db2, &balanced) == HL_OK && balanced);
+    hl_close(db2);
+
+    /* Migration: an old DB without the columns reopens with default 0
+     * and existing documents unchanged. */
+    const char *path = "helium-item-discount-migration.db";
+    remove(path); remove("helium-item-discount-migration.db-wal");
+    remove("helium-item-discount-migration.db-shm");
+    remove("helium-item-discount-migration.db.license");
+    remove("helium-item-discount-migration.db.license.key");
+    char err[256] = "";
+    hl_db *mdb = hl_open(path, err, sizeof err);
+    CHECK(mdb != NULL);
+    if (hl_license_available())
+        CHECK(hl_license_activate_for_test(mdb, 86400) == HL_OK);
+    int64_t mc, mp, mwh;
+    CHECK(hl_create_contact(mdb, "1", "مشتری", "customer", "", 0, &mc) == HL_OK);
+    CHECK(hl_create_product(mdb, "A", "الف", "عدد", 0, 100, 200, 0, &mp) == HL_OK);
+    CHECK(hl_create_warehouse(mdb, "W", "اصلی", &mwh) == HL_OK);
+    CHECK(hl_opening_stock(mdb, mp, mwh, 10000, 100, "2026-01-01", &doc) == HL_OK);
+    hl_line ml = {mp, 1000, 200, 0};
+    hl_invoice msale = {.kind = HL_DOC_SALE, .contact_id = mc,
+        .warehouse_id = mwh, .date = "2026-01-02",
+        .idempotency_key = "mig-1", .lines = &ml, .line_count = 1};
+    int64_t msale_id;
+    CHECK(hl_post_invoice(mdb, &msale, &msale_id) == HL_OK);
+    hl_close(mdb);
+    sqlite3 *raw = NULL;
+    CHECK(sqlite3_open(path, &raw) == SQLITE_OK);
+    char *sqlerr = NULL;
+    CHECK(sqlite3_exec(raw,
+        "ALTER TABLE document_lines DROP COLUMN discount_bps;"
+        "ALTER TABLE document_lines DROP COLUMN discount_amount;"
+        "DELETE FROM schema_migrations WHERE version=5;",
+        NULL, NULL, &sqlerr) == SQLITE_OK);
+    sqlite3_close(raw);
+    mdb = hl_open(path, err, sizeof err);
+    CHECK(mdb != NULL);
+    CHECK(hl_document_info_get(mdb, msale_id, &info) == HL_OK);
+    CHECK(info.total == 200 && info.item_discount == 0);
+    CHECK(hl_document_line_discount_bps(mdb, msale_id, mp, &bps) == HL_OK &&
+          bps == 0);
+    hl_close(mdb);
+    remove(path); remove("helium-item-discount-migration.db-wal");
+    remove("helium-item-discount-migration.db-shm");
+    remove("helium-item-discount-migration.db.license");
+    remove("helium-item-discount-migration.db.license.key");
+
+    hl_close(db);
+    printf("item discount percent ok\n");
+    return 0;
+}
 int main(void) {
     if (acceptance()) return 1;
     if (negative_and_rollback()) return 1;
@@ -781,6 +976,7 @@ int main(void) {
     if (session_persistence()) return 1;
     if (spec_services()) return 1;
     if (discount_percent_and_reports()) return 1;
+    if (item_discount_percent()) return 1;
     printf("all core tests passed\n");
     return 0;
 }

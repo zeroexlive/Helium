@@ -110,6 +110,7 @@ typedef struct {
     int64_t product_id;
     hl_qty qty_milli;
     hl_money unit_price;
+    int discount_bps; /* per-item discount percent, 1000 = 10% */
 } hl_line;
 
 typedef struct {
@@ -263,10 +264,15 @@ typedef struct {
     int64_t id; int kind; char number[64]; char status[32];
     char date[32]; char due_date[32]; char contact[160]; char warehouse[128];
     int64_t contact_id, warehouse_id, original_document_id;
-    hl_money total, discount, tax, paid, remaining; int discount_bps;
+    hl_money total, discount, item_discount, tax, paid, remaining;
+    int discount_bps;
     char note[256];
 } hl_document_info;
 int hl_document_info_get(hl_db *db, int64_t document_id, hl_document_info *out);
+/* Per-item discount percent of a product line on a document (returns
+ * prefill/validation). HL_ERR_NOT_FOUND if the product is not on it. */
+int hl_document_line_discount_bps(hl_db *db, int64_t document_id,
+                                  int64_t product_id, int *out_bps);
 /* Duplicate into a new draft (no payment/return links). */
 int hl_duplicate_document(hl_db *db, int64_t document_id, int64_t *out_draft_id);
 /* Delete only an unposted draft; posted documents are rejected. */
