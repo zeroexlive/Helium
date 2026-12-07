@@ -61,7 +61,8 @@ typedef struct {
     } prefs, prefs_draft;
     int prefs_loaded, appearance_editing;
     int search_open, search_sel, enter_pressed;
-    int show_notifications, show_user_menu, locked;
+    int show_notifications, locked;
+    int profile_menu_req; /* 0 none, 1 toggle, 2 close (popover owns state) */
     int nav_open; /* small breakpoint: navigation drawer open */
     int64_t sel_contact_id, sel_document_id, sel_product_id;
     int64_t pick_contact_id, pick_warehouse_id, pick_cash_id;
@@ -162,7 +163,7 @@ static void logout_session_ui(void) {
     A.locked = 1;
     A.authenticated = 0;
     ob_wipe_secrets();
-    A.show_user_menu = 0;
+    A.profile_menu_req = 2;
     /* Route by startup policy, not hardcoded login: protected ->
      * login, unprotected -> account selection. */
     if (A.db && hl_user_protection(A.db, A.auth_user) == 1) {
@@ -853,7 +854,7 @@ static bool input_hook(cui_ctx *ui, const cui_input_event *ev, void *user) {
         return true;
     case CUI_KEY_ESCAPE:
         A.focus_id[0] = 0; A.anchor = -1;
-        A.search_open = 0; A.show_notifications = 0; A.show_user_menu = 0;
+        A.search_open = 0; A.show_notifications = 0; A.profile_menu_req = 2;
         A.picker_kind = 0;
         return true;
     case CUI_KEY_ENTER:
@@ -1087,7 +1088,59 @@ static void header_icons(cui_ctx *ui) {
         A.nav_open = 1;
     if (cui_icon_button(ui, CUI_ICON_CIRCLE_USER, .variant = CUI_BUTTON_OUTLINE, .size = compact_layout(ui) ? CUI_SIZE_SM : CUI_SIZE_MD,
                         .tooltip = "منوی کاربر"))
-        A.show_user_menu = !A.show_user_menu;
+        cui_popover_toggle(ui, "profile-menu");
+    /* Anchored popup under the profile icon (overlay; page content is
+     * not pushed). CUI closes it on outside press / Esc / item pick. */
+    if (A.profile_menu_req == 1) cui_popover_toggle(ui, "profile-menu");
+    else if (A.profile_menu_req == 2) cui_popover_close(ui, "profile-menu");
+    A.profile_menu_req = 0;
+    {
+        float vw = cui_viewport_size(ui).x;
+        float pw = zpx(280);
+        if (vw > 0 && pw > vw - 24) pw = vw - 24;
+        if (pw < 220) pw = 220;
+        cui_popover(ui, "profile-menu", .placement = CUI_PLACE_BOTTOM_START,
+                    .width = pw, .pad = 8, .gap = 8) {
+            char owner[128] = "", role[32] = "", biz[128] = "";
+            current_username(owner, sizeof owner);
+            if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
+            hl_get_setting(A.db, "business_name", biz, sizeof biz);
+            const char *role_fa = !strcmp(role, "viewer") ? "مشاهده‌گر" :
+                                  !strcmp(role, "owner") || !role[0] ? "مالک" : role;
+            cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
+                    .direction = CUI_DIRECTION_RTL) {
+                cui_box(ui, .dir = CUI_ROW, .width = CUI_FILL, .pad_x = 10,
+                        .pad_y = 8, .gap = 10, .align = CUI_ALIGN_CENTER,
+                        .direction = CUI_DIRECTION_RTL) {
+                    cui_icon(ui, CUI_ICON_CIRCLE_USER, 34, C_ACCENT);
+                    cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .gap = 2,
+                            .direction = CUI_DIRECTION_RTL) {
+                        text_r(ui, owner[0] ? owner : "کاربر", 14, C_TEXT, 1);
+                        char sub[280];
+                        if (biz[0])
+                            snprintf(sub, sizeof sub, "%s · %s", role_fa, biz);
+                        else
+                            snprintf(sub, sizeof sub, "%s", role_fa);
+                        text_r(ui, sub, 12, C_MUTED, 0);
+                    }
+                }
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, "ظاهر برنامه", .icon = CUI_ICON_PALETTE))
+                    go("appearance");
+                if (cui_menu_item(ui, "تنظیمات", .icon = CUI_ICON_SETTINGS))
+                    go("settings");
+                if (cui_menu_item(ui, "کاربران و دسترسی", .icon = CUI_ICON_USERS))
+                    go("users");
+                if (cui_menu_item(ui, "امنیت و ورود", .icon = CUI_ICON_SHIELD))
+                    dispatch_action("dashboard.security", HL_ENT_NONE, 0, "dashboard");
+                cui_menu_separator(ui);
+                if (cui_menu_item(ui, "قفل نشست", .icon = CUI_ICON_LOCK))
+                    lock_session_ui();
+                if (cui_menu_item(ui, "خروج", .icon = CUI_ICON_LOG_OUT, .danger = true))
+                    logout_session_ui();
+            }
+        }
+    }
     hl_notification notes[24]; int nnotes = 0;
     hl_notifications(A.db, notes, 24, &nnotes);
     char bell_tip[64];
@@ -1215,40 +1268,6 @@ static void header(cui_ctx *ui) {
                 }
                 cui_pop_id(ui);
             }
-        }
-    }
-    if (A.show_user_menu) {
-        char owner[128] = "", role[32] = "";
-        current_username(owner, sizeof owner);
-        if (owner[0]) hl_user_role(A.db, owner, role, sizeof role);
-        cui_box(ui, .dir = CUI_COLUMN, .width = CUI_FILL, .pad = 12, .gap = 4,
-                .bg = C_SURFACE, .border = 1, .border_color = C_BORDER,
-                .radius = P_.radius, .direction = CUI_DIRECTION_RTL) {
-            cui_push_id(ui, "user-menu");
-            char line[200];
-            snprintf(line, sizeof line, "کاربر: %s · نقش: %s",
-                     owner[0] ? owner : "—", role[0] ? role : "owner");
-            text_r(ui, line, 13, C_TEXT, 1);
-            if (cui_button(ui, "ظاهر برنامه", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; go("appearance");
-            }
-            if (cui_button(ui, "تنظیمات", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; go("settings");
-            }
-            if (cui_button(ui, "کاربران و دسترسی", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; go("users");
-            }
-            if (cui_button(ui, "امنیت و ورود", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0;
-                dispatch_action("dashboard.security", HL_ENT_NONE, 0, "dashboard");
-            }
-            if (cui_button(ui, "قفل نشست", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; lock_session_ui();
-            }
-            if (cui_button(ui, "خروج", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-                A.show_user_menu = 0; logout_session_ui();
-            }
-            cui_pop_id(ui);
         }
     }
 }
@@ -3387,7 +3406,7 @@ static void dispatch_action(const char *action_id, int entity_kind,
         else if (!strcmp(action_id, "shell.notifications"))
             A.show_notifications = !A.show_notifications;
         else if (!strcmp(action_id, "shell.avatar"))
-            A.show_user_menu = !A.show_user_menu;
+            A.profile_menu_req = 1;
         else if (!strcmp(action_id, "shell.sidebar-toggle")) {
             A.prefs.sidebar_collapsed = !A.prefs.sidebar_collapsed;
             A.prefs_draft.sidebar_collapsed = A.prefs.sidebar_collapsed;
@@ -5014,7 +5033,7 @@ static void frame(cui_ctx *ui) {
     }
     if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
         A.search_open = 0; A.show_notifications = 0;
-        A.show_user_menu = 0; A.picker_kind = 0;
+        A.profile_menu_req = 2; A.picker_kind = 0;
     }
     if (is_onboarding_route(route->id)) {
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
@@ -5235,6 +5254,7 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--dark")) { A.dark = 1; dark_arg = 1; }
         else if (!strcmp(argv[i], "--nav-open")) A.nav_open = 1;
+        else if (!strcmp(argv[i], "--profile-menu")) A.profile_menu_req = 1; /* dev/screenshot preset */
         else if (!strcmp(argv[i], "--zoom") && i + 1 < argc)
             zoom_arg = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--search") && i + 1 < argc) {
