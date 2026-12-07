@@ -26,7 +26,10 @@ const sessionTTL = 12 * time.Hour
 type sessionPayload struct {
 	Exp   int64  `json:"exp"`
 	CSRF  string `json:"csrf"`
-	Scope string `json:"scope,omitempty"` // full | pending2fa | enroll
+	Scope string `json:"scope,omitempty"` // full | pending2fa | enroll | affiliate
+	// Affiliate sessions only:
+	AffiliateID string `json:"affiliate_id,omitempty"`
+	Version     int64  `json:"version,omitempty"`
 }
 
 func (s *server) makeSession(scope string, ttl time.Duration) (cookieValue, csrf string, err error) {
@@ -45,16 +48,29 @@ func (s *server) makeSession(scope string, ttl time.Duration) (cookieValue, csrf
 	if err != nil {
 		return "", "", err
 	}
+	return s.signSessionPayload(payload), csrf, nil
+}
+
+func (s *server) signSessionPayload(payload []byte) string {
 	mac := hmac.New(sha256.New, s.sessionSecret)
 	mac.Write(payload)
-	cookieValue = base64.RawURLEncoding.EncodeToString(payload) + "." +
+	return base64.RawURLEncoding.EncodeToString(payload) + "." +
 		base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	return cookieValue, csrf, nil
 }
 
 func (s *server) parseSession(r *http.Request) (sessionPayload, bool) {
+	p, ok := s.parseSessionCookie(r, sessionCookie)
+	// An affiliate session value copied into the admin cookie name
+	// must never authenticate as admin.
+	if !ok || p.Scope == sessionScopeAffiliate || p.AffiliateID != "" {
+		return sessionPayload{}, false
+	}
+	return p, true
+}
+
+func (s *server) parseSessionCookie(r *http.Request, name string) (sessionPayload, bool) {
 	var p sessionPayload
-	cookie, err := r.Cookie(sessionCookie)
+	cookie, err := r.Cookie(name)
 	if err != nil || cookie.Value == "" {
 		return p, false
 	}
@@ -302,6 +318,18 @@ func (s *server) handleAdminAPI(w http.ResponseWriter, r *http.Request) {
 		s.adminCreateNotification(w, r)
 	case len(parts) == 3 && parts[0] == "notifications" && r.Method == http.MethodPost:
 		s.adminNotificationAction(w, r, parts[1], parts[2])
+	case path == "affiliates" && r.Method == http.MethodGet:
+		s.adminAffiliates(w, r)
+	case path == "affiliates" && r.Method == http.MethodPost:
+		s.adminCreateAffiliate(w, r)
+	case len(parts) == 3 && parts[0] == "affiliates" && r.Method == http.MethodPost:
+		s.adminAffiliateAction(w, r, parts[1], parts[2])
+	case path == "commissions" && r.Method == http.MethodGet:
+		s.adminCommissions(w, r)
+	case len(parts) == 3 && parts[0] == "commissions" && r.Method == http.MethodPost:
+		s.adminCommissionAction(w, r, parts[1], parts[2])
+	case len(parts) == 3 && parts[0] == "businesses" && parts[2] == "affiliate" && r.Method == http.MethodPost:
+		s.adminBusinessAffiliate(w, r, parts[1])
 	case path == "audit" && r.Method == http.MethodGet:
 		s.adminAudit(w, r)
 	default:
@@ -391,6 +419,18 @@ func (s *server) adminStats(w http.ResponseWriter, r *http.Request) {
 		stats["trial_claims_active"] = claimsActive
 		stats["notifications_active"] = notifActive
 		stats["notifications"] = len(d.Notifications)
+		stats["affiliates"] = len(d.Affiliates)
+		var commPending, commPaid int64
+		for _, c := range d.Commissions {
+			if c.Status == "pending" || c.Status == "approved" {
+				commPending += c.AmountMinor
+			}
+			if c.Status == "paid" {
+				commPaid += c.AmountMinor
+			}
+		}
+		stats["commissions_pending_minor"] = commPending
+		stats["commissions_paid_minor"] = commPaid
 		stats["licenses_active_paid"] = licActivePaid
 		stats["licenses_active_trial"] = licActiveTrial
 		// Daily series for the overview charts: one bucket per UTC day for
@@ -569,6 +609,8 @@ type createLicenseRequest struct {
 	DurationDays   int    `json:"duration_days"`
 	MaxActivations int    `json:"max_activations"`
 	Note           string `json:"note"`
+	AffiliateID    string `json:"affiliate_id"`
+	PriceMinor     int64  `json:"price_minor"`
 }
 
 func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
@@ -598,6 +640,11 @@ func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_request")
 		return
 	}
+	req.AffiliateID = strings.TrimSpace(req.AffiliateID)
+	if req.PriceMinor < 0 || req.PriceMinor > 1_000_000_000_000_000 {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
 	code, err := generateLicenseCode()
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
@@ -606,6 +653,9 @@ func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
 	now := s.now()
 	var created License
 	err = s.store.mutate(func(d *storeData) error {
+		if req.AffiliateID != "" && findAffiliateByID(d, req.AffiliateID) == nil {
+			return errInvalidRequest
+		}
 		lic := &License{
 			ID:             nextID(d, "lic"),
 			CodeHash:       hashCode(code),
@@ -616,6 +666,8 @@ func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
 			MaxActivations: req.MaxActivations,
 			Status:         "active",
 			Note:           strings.TrimSpace(req.Note),
+			AffiliateID:    req.AffiliateID,
+			PriceMinor:     req.PriceMinor,
 			CreatedAt:      now,
 			UpdatedAt:      now,
 		}
@@ -626,6 +678,10 @@ func (s *server) adminCreateLicense(w http.ResponseWriter, r *http.Request) {
 		created.CodeHash = ""
 		return nil
 	})
+	if errors.Is(err, errInvalidRequest) {
+		writeError(w, http.StatusBadRequest, "invalid_request")
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal_error")
 		return
@@ -659,6 +715,7 @@ func (s *server) adminLicenseAction(w http.ResponseWriter, r *http.Request, id, 
 		switch action {
 		case "revoke":
 			lic.Status = "revoked"
+			cancelPendingCommissionsLocked(d, now, lic.ID)
 		case "disable":
 			if lic.Status != "revoked" {
 				lic.Status = "disabled"

@@ -131,7 +131,7 @@ typedef struct {
         char error[256];
         int show_pw[8];
         char selected_user[128];
-        char lic_endpoint[512], lic_code[160];
+        char lic_endpoint[512], lic_code[160], lic_affiliate[64];
         int lic_share;
     } ob;
     /* networking: local config separate from business DB; password
@@ -153,7 +153,7 @@ typedef struct {
     } net;
     /* licensing */
     struct {
-        char endpoint[512], code[160];
+        char endpoint[512], code[160], affiliate[64];
         int share, loaded;
         hl_license_status status;
         hl_server_notification notes[64];
@@ -5816,6 +5816,9 @@ static void lic_reload(void) {
                                            : HL_LICENSE_DEFAULT_ENDPOINT);
     }
     A.lic.share = A.lic.status.share_business;
+    if (!A.lic.affiliate[0])
+        snprintf(A.lic.affiliate, sizeof A.lic.affiliate, "%s",
+                 A.lic.status.affiliate_code);
     A.lic.nnotes = 0;
     A.lic.unread = 0;
     hl_license_notifications(A.db, A.lic.notes, 64, &A.lic.nnotes,
@@ -5877,6 +5880,9 @@ static void license_view(cui_ctx *ui) {
     text_r(ui, "کد آزمایشی Helium یا کد مجوز خریداری‌شده", 12, C_MUTED, 0);
     rtl_input(ui, "license-code", A.lic.code, sizeof A.lic.code,
               "Helium", CUI_FILL, 40, 0, 0, 0);
+    text_r(ui, "کد معرف (اختیاری)", 12, C_MUTED, 0);
+    rtl_input(ui, "license-affiliate", A.lic.affiliate,
+              sizeof A.lic.affiliate, "", CUI_FILL, 40, 0, 0, 0);
     {
         bool share = A.lic.share != 0;
         if (cui_checkbox(ui,
@@ -5892,6 +5898,7 @@ static void license_view(cui_ctx *ui) {
         cui_push_id(ui, "license-activate");
         if (cui_button(ui, "فعال‌سازی", .variant = CUI_BUTTON_PRIMARY,
                        .icon = CUI_ICON_SHIELD)) {
+            hl_license_set_affiliate_code(A.db, A.lic.affiliate);
             if (hl_license_activate(A.db, A.lic.code, A.lic.endpoint,
                                     A.lic.share) == HL_OK) {
                 A.lic.code[0] = 0;
@@ -5914,6 +5921,7 @@ static void license_view(cui_ctx *ui) {
         cui_push_id(ui, "license-save-endpoint");
         if (cui_button(ui, "ذخیره نشانی و رضایت",
                        .variant = CUI_BUTTON_OUTLINE)) {
+            hl_license_set_affiliate_code(A.db, A.lic.affiliate);
             if (hl_license_configure(A.db, A.lic.endpoint,
                                      A.lic.share) == HL_OK) {
                 lic_reload();
@@ -6446,6 +6454,7 @@ static void ob_action(const char *id) {
         snprintf(A.auth_user, sizeof A.auth_user, "%s", A.ob.admin_user);
         A.authenticated = 1;
         A.locked = 0;
+        hl_license_set_affiliate_code(A.db, A.ob.lic_affiliate);
         if (A.ob.lic_code[0]) {
             if (hl_license_activate(A.db, A.ob.lic_code,
                                     A.ob.lic_endpoint[0]
@@ -7265,6 +7274,9 @@ static void ob_fields(cui_ctx *ui, const char *id, int small) {
         ob_field(ui, "کد آزمایشی یا مجوز (Helium = آزمایشی ۱۴ روزه)",
                  "license.code", A.ob.lic_code, sizeof A.ob.lic_code,
                  "Helium", 0, 0, -1);
+        ob_field(ui, "کد معرف (اختیاری)", "license.affiliate",
+                 A.ob.lic_affiliate, sizeof A.ob.lic_affiliate,
+                 "", 0, 0, -1);
         {
             bool share = A.ob.lic_share != 0;
             if (cui_checkbox(ui,

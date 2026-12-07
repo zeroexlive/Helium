@@ -60,6 +60,7 @@ typedef struct {
     char fingerprint[96];
     int share;
     char kind[16], plan[64], license_id[96];
+    char affiliate_code[64];
     int64_t issued, expires, last_seen;
     int revoked, trial_used;
     char token[2048];
@@ -257,6 +258,8 @@ static char *state_serialize(const LicState *st) {
     ADD("kind=%s\n", st->kind);
     hex_encode(st->plan, hex, sizeof hex); ADD("plan=%s\n", hex);
     ADD("license_id=%s\n", st->license_id);
+    hex_encode(st->affiliate_code, hex, sizeof hex);
+    ADD("affiliate_code=%s\n", hex);
     ADD("issued=%lld\n", (long long)st->issued);
     ADD("expires=%lld\n", (long long)st->expires);
     ADD("last_seen=%lld\n", (long long)st->last_seen);
@@ -297,6 +300,8 @@ static void state_parse(char *txt, LicState *st) {
             hex_decode(v, st->plan, sizeof st->plan);
         else if (!strcmp(line, "license_id"))
             snprintf(st->license_id, sizeof st->license_id, "%s", v);
+        else if (!strcmp(line, "affiliate_code"))
+            hex_decode(v, st->affiliate_code, sizeof st->affiliate_code);
         else if (!strcmp(line, "issued")) st->issued = atoll(v);
         else if (!strcmp(line, "expires")) st->expires = atoll(v);
         else if (!strcmp(line, "last_seen")) st->last_seen = atoll(v);
@@ -477,6 +482,8 @@ static void status_from_state(const LicState *st, hl_license_status *out) {
     snprintf(out->plan, sizeof out->plan, "%s", st->plan);
     snprintf(out->kind, sizeof out->kind, "%s", st->kind);
     snprintf(out->license_id, sizeof out->license_id, "%s", st->license_id);
+    snprintf(out->affiliate_code, sizeof out->affiliate_code, "%s",
+             st->affiliate_code);
     out->issued_at = st->issued;
     out->expires_at = st->expires;
     out->share_business = st->share;
@@ -1472,6 +1479,32 @@ int hl_license_configure(hl_db *db, const char *endpoint,
         return lic_fail(db, "cannot save encrypted license file");
     return HL_OK;
 }
+int hl_license_set_affiliate_code(hl_db *db, const char *code) {
+    if (!db || db->remote)
+        return lic_fail(db, "license is managed on the host");
+    if (!hl_license_available())
+        return lic_fail(db, "licensing not built: OpenSSL not found");
+    LicState st;
+    state_load(db, &st);
+    if (st.tampered)
+        return lic_fail(db, "license file is damaged or tampered; "
+                            "reactivate");
+    ensure_identity(db, &st);
+    /* Trim surrounding whitespace; referral codes are short tokens. */
+    char trimmed[64] = "";
+    if (code) {
+        while (*code && isspace((unsigned char)*code)) code++;
+        size_t n = strlen(code);
+        while (n && isspace((unsigned char)code[n - 1])) n--;
+        if (n >= sizeof trimmed)
+            return lic_fail(db, "affiliate code is too long");
+        memcpy(trimmed, code, n);
+    }
+    snprintf(st.affiliate_code, sizeof st.affiliate_code, "%s", trimmed);
+    if (state_save(db, &st) != 0)
+        return lic_fail(db, "cannot save encrypted license file");
+    return HL_OK;
+}
 int hl_license_test_endpoint(hl_db *db, const char *endpoint) {
     if (!db) return HL_ERR_VALIDATION;
     LicState st;
@@ -1536,20 +1569,23 @@ int hl_license_activate(hl_db *db, const char *code,
     biz_gather(db, &biz);
     IdentityHashes idh;
     identity_hashes(&biz, &idh);
-    char bizj[4096], code_esc[512], body[8192];
+    char bizj[4096], code_esc[512], aff_esc[256], body[8192];
     char sigj[1024], bizhj[1024];
     biz_json(&biz, st.share, bizj, sizeof bizj);
     hash_array_json(idh.signals, idh.nsignals, sigj, sizeof sigj);
     hash_array_json(idh.business_hashes, idh.nbusiness, bizhj,
                     sizeof bizhj);
     json_escape(code, code_esc, sizeof code_esc);
+    json_escape(st.affiliate_code, aff_esc, sizeof aff_esc);
     snprintf(body, sizeof body,
-        "{\"code\":\"%s\",\"device_id\":\"%s\","
+        "{\"code\":\"%s\",\"affiliate_code\":\"%s\","
+        "\"device_id\":\"%s\","
         "\"business_fingerprint\":\"%s\","
         "\"device_fingerprint\":\"%s\",\"device_signals\":%s,"
         "\"business_identity_hashes\":%s,\"consent\":%s,"
         "\"business\":%s}",
-        code_esc, st.device_id, st.fingerprint, idh.device_fingerprint,
+        code_esc, aff_esc, st.device_id, st.fingerprint,
+        idh.device_fingerprint,
         sigj, bizhj, st.share ? "true" : "false", bizj);
     char *resp = NULL;
     int status = 0;
@@ -1688,19 +1724,21 @@ int hl_license_refresh(hl_db *db) {
     biz_gather(db, &biz);
     IdentityHashes idh;
     identity_hashes(&biz, &idh);
-    char bizj[4096], body[8192], sigj[1024], bizhj[1024];
+    char bizj[4096], body[8192], sigj[1024], bizhj[1024], aff_esc[256];
     biz_json(&biz, st.share, bizj, sizeof bizj);
     hash_array_json(idh.signals, idh.nsignals, sigj, sizeof sigj);
     hash_array_json(idh.business_hashes, idh.nbusiness, bizhj,
                     sizeof bizhj);
+    json_escape(st.affiliate_code, aff_esc, sizeof aff_esc);
     snprintf(body, sizeof body,
-        "{\"device_id\":\"%s\",\"business_fingerprint\":\"%s\","
+        "{\"affiliate_code\":\"%s\",\"device_id\":\"%s\","
+        "\"business_fingerprint\":\"%s\","
         "\"device_fingerprint\":\"%s\",\"device_signals\":%s,"
         "\"business_identity_hashes\":%s,"
         "\"consent\":%s,\"license_id\":\"%s\",\"app_version\":\"0.1.0\","
         "\"os\":\"%s\",\"business\":%s}",
-        st.device_id, st.fingerprint, idh.device_fingerprint, sigj,
-        bizhj, st.share ? "true" : "false",
+        aff_esc, st.device_id, st.fingerprint, idh.device_fingerprint,
+        sigj, bizhj, st.share ? "true" : "false",
         st.license_id, os_name(), bizj);
     char *resp = NULL;
     int status = 0;

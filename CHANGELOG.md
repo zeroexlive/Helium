@@ -1,6 +1,17 @@
 # Changelog
 
 ## Unreleased
+- Affiliate (sales partner) system: admin «همکاران فروش» tab registers
+  affiliates with commission rate + referral code and shows the
+  generated username/password once to send manually (PBKDF2 hash only,
+  reset/disable invalidates sessions); separate Persian affiliate
+  dashboard at /affiliate (own businesses/commissions/payouts only,
+  session isolation from admin); first-touch referral attribution from
+  trial/activation/heartbeat `affiliate_code` (desktop «کد معرف» field
+  in setup + Settings → مجوز و اشتراک), license-assigned affiliate +
+  sale price on license creation, commission ledger on paid activation
+  (price × rate snapshot, idempotent, revoke cancels pending),
+  approve/pay flow audited.
 - Setup layouts restyled to the approved New Layouts v2 logo + design
   system on every setup screen (welcome, business, fiscal,
   warehouse/cash, admin/protection, recovery key, backup/appearance

@@ -731,6 +731,7 @@ typedef struct {
     char plan[64];
     char kind[16];      /* trial / paid / "" */
     char license_id[96];
+    char affiliate_code[64]; /* optional referral code (کد معرف) */
     char endpoint[512];
     char device_id[96];
     char business_fingerprint[96];
@@ -756,6 +757,10 @@ int hl_license_activate(hl_db *db, const char *code,
  * re-pins the server public key on next successful contact. */
 int hl_license_configure(hl_db *db, const char *endpoint,
                          int share_business);
+/* Persist the optional affiliate referral code (کد معرف); sent with
+ * trial claim, activation and heartbeat for first-touch attribution.
+ * Empty clears it. */
+int hl_license_set_affiliate_code(hl_db *db, const char *code);
 /* Test endpoint health + pinned-key check. */
 int hl_license_test_endpoint(hl_db *db, const char *endpoint);
 /* Heartbeat (business info only with consent), revocation/renewal

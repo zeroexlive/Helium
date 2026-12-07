@@ -287,8 +287,9 @@ func (s *server) route(w http.ResponseWriter, r *http.Request) {
 
 	path := r.URL.Path
 	isAdminPage := path == "/admin" || path == "/admin/"
-	// Rate limit everything except the static admin page shell.
-	if !isAdminPage {
+	isPageShell := isAdminPage || path == "/affiliate" || path == "/affiliate/"
+	// Rate limit everything except the static page shells.
+	if !isPageShell {
 		if !s.limiter.allow(s.clientIP(r)) {
 			writeError(w, http.StatusTooManyRequests, "rate_limited")
 			return
@@ -324,6 +325,16 @@ func (s *server) route(w http.ResponseWriter, r *http.Request) {
 		s.handleAdminMe(w, r)
 	case strings.HasPrefix(path, "/admin/api/"):
 		s.handleAdminAPI(w, r)
+	case (path == "/affiliate" || path == "/affiliate/") && r.Method == http.MethodGet:
+		s.handleAffiliatePage(w, r)
+	case path == "/affiliate/login" && r.Method == http.MethodPost:
+		s.handleAffiliateLogin(w, r)
+	case path == "/affiliate/logout" && r.Method == http.MethodPost:
+		s.handleAffiliateLogout(w, r)
+	case path == "/affiliate/me" && r.Method == http.MethodGet:
+		s.handleAffiliateMe(w, r)
+	case strings.HasPrefix(path, "/affiliate/api/"):
+		s.handleAffiliateAPI(w, r)
 	default:
 		// Known path with wrong method vs unknown path: both generic JSON.
 		if isKnownPath(path) {
@@ -340,10 +351,12 @@ func isKnownPath(path string) bool {
 		"/api/v1/license/renew", "/api/v1/business/heartbeat", "/api/v1/notifications",
 		"/api/v1/notifications/ack", "/admin", "/admin/", "/admin/login",
 		"/admin/login/2fa",
-		"/admin/logout", "/admin/me":
+		"/admin/logout", "/admin/me", "/affiliate", "/affiliate/",
+		"/affiliate/login", "/affiliate/logout", "/affiliate/me":
 		return true
 	}
-	return strings.HasPrefix(path, "/admin/api/")
+	return strings.HasPrefix(path, "/admin/api/") ||
+		strings.HasPrefix(path, "/affiliate/api/")
 }
 
 func main() {

@@ -74,7 +74,10 @@ tr.clickable{cursor:pointer}tr.clickable:hover td{background:var(--mint2)}
 .pill{display:inline-block;padding:1px 10px;border-radius:99px;font-size:11px;font-weight:700;white-space:nowrap}
 .pill.active,.pill.trial{background:var(--mint);color:var(--dark)}
 .pill.revoked,.pill.disabled,.pill.expired{background:#FEE2E2;color:#991B1B}
-.pill.reset,.pill.unknown,.pill.none{background:#E5E7EB;color:#374151}
+.pill.reset,.pill.unknown,.pill.none,.pill.cancelled{background:#E5E7EB;color:#374151}
+.pill.pending{background:#FEF3C7;color:#92400E}
+.pill.approved{background:#E0F2FE;color:#075985}
+.pill.paid{background:var(--mint);color:var(--dark)}
 .banner{border:1px solid var(--success);background:var(--mint2);border-radius:var(--radius);padding:16px;margin-bottom:16px}
 .banner .code{font-size:20px;font-weight:800;letter-spacing:.04em;direction:ltr;text-align:right}
 .kv{display:grid;grid-template-columns:200px 1fr;gap:8px 16px;font-size:14px}
@@ -207,6 +210,7 @@ nav button.active .ic{background:rgba(255,255,255,.22);color:#fff}
       <button data-tab="licenses"><span class="ic"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg></span>مجوزها</button>
       <button data-tab="activations"><span class="ic"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6z"/></svg></span>فعال‌سازی‌ها</button>
       <button data-tab="trial-claims"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg></span>دوره‌های آزمایشی</button>
+      <button data-tab="affiliates"><span class="ic"><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.8-3.2 3.4-5 6.5-5s5.7 1.8 6.5 5"/><path d="M16 5.5a3.5 3.5 0 0 1 0 5.6M18.5 15.4c1.7.7 2.7 2.2 3.1 4.6"/></svg></span>همکاران فروش</button>
       <button data-tab="notifications"><span class="ic"><svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 1 0-12 0c0 7-3 8-3 8h18s-3-1-3-8"/><path d="M10 21a2 2 0 0 0 4 0"/></svg></span>اعلان‌ها</button>
       <button data-tab="security"><span class="ic"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.5 7.5-8 9-4.5-1.5-8-4.5-8-9V6z"/><path d="m9 12 2 2 4-4"/></svg></span>تنظیمات امنیت</button>
       <button data-tab="audit"><span class="ic"><svg viewBox="0 0 24 24"><path d="M6 2h9l5 5v15H6z"/><path d="M14 2v6h6M9 13h6M9 17h6"/></svg></span>گزارش رویدادها</button>
@@ -248,13 +252,15 @@ const TAB_TITLES = {
   "licenses": ["مجوزها", "ساخت، تمدید، غیرفعال‌سازی و لغو کدهای مجوز"],
   "activations": ["فعال‌سازی‌ها", "دستگاه‌های فعال‌شده با هر مجوز"],
   "trial-claims": ["دوره‌های آزمایشی", "درخواست‌های دوره آزمایشی چهارده‌روزه در سمت سرور"],
+  "affiliates": ["همکاران فروش", "ثبت همکار، نرخ کمیسیون، کد معرف و دفتر کمیسیون‌ها"],
   "notifications": ["اعلان‌ها", "ارسال پیام به همه مشتریان یا یک کسب‌وکار مشخص"],
   "security": ["تنظیمات امنیت", "ورود دومرحله‌ای با برنامه احراز هویت و کدهای بازیابی"],
   "audit": ["گزارش رویدادها", "رویدادهای مدیریتی و امنیتی ثبت‌شده"]
 };
 const STATUS_FA = {
   active: "فعال", trial: "آزمایشی", revoked: "لغوشده", disabled: "غیرفعال",
-  expired: "منقضی‌شده", reset: "بازنشانی‌شده", unknown: "نامشخص", none: "بدون مجوز"
+  expired: "منقضی‌شده", reset: "بازنشانی‌شده", unknown: "نامشخص", none: "بدون مجوز",
+  pending: "در انتظار", approved: "تأییدشده", paid: "پرداخت‌شده", cancelled: "لغوشده"
 };
 const KIND_FA = {paid: "پولی", trial: "آزمایشی"};
 const TARGET_FA = {
@@ -282,7 +288,16 @@ const ACTION_FA = {
   "trial.reset": "بازنشانی دوره آزمایشی",
   "notification.create": "ساخت اعلان",
   "notification.activate": "فعال‌سازی اعلان",
-  "notification.deactivate": "غیرفعال‌سازی اعلان"
+  "notification.deactivate": "غیرفعال‌سازی اعلان",
+  "affiliate.create": "ثبت همکار فروش", "affiliate.update": "ویرایش همکار فروش",
+  "affiliate.delete": "حذف همکار فروش",
+  "affiliate.reset_password": "بازنشانی رمز همکار فروش",
+  "affiliate.login": "ورود همکار فروش",
+  "affiliate.login_failed": "تلاش ناموفق ورود همکار",
+  "affiliate.change_password": "تغییر رمز همکار فروش",
+  "commission.create": "ثبت کمیسیون", "commission.approve": "تأیید کمیسیون",
+  "commission.paid": "پرداخت کمیسیون", "commission.cancel": "لغو کمیسیون",
+  "business.affiliate": "تغییر همکار کسب‌وکار"
 };
 const ERROR_FA = {
   invalid_credentials: "رمز عبور نادرست است.",
@@ -296,7 +311,10 @@ const ERROR_FA = {
   two_factor_not_enabled: "ورود دومرحله‌ای فعال نیست.",
   invalid_request: "درخواست نامعتبر است؛ ورودی‌ها را بررسی کنید.",
   not_found: "موردی یافت نشد.",
-  csrf_failed: "درخواست رد شد؛ صفحه را تازه‌سازی کنید."
+  csrf_failed: "درخواست رد شد؛ صفحه را تازه‌سازی کنید.",
+  username_taken: "این نام کاربری قبلاً ثبت شده است.",
+  referral_code_taken: "این کد معرف قبلاً ثبت شده است.",
+  has_records: "این همکار سابقه کمیسیون یا کسب‌وکار دارد؛ به‌جای حذف، او را غیرفعال کنید."
 };
 
 function el(tag, text, cls) {
@@ -360,6 +378,18 @@ function row(cells, onclick) {
   return tr;
 }
 function monoCell(text) { return el("span", text || "—", "mono"); }
+function faMoney(n) { return faNum(n) + " تومان"; }
+function rateFa(bps) {
+  const v = (Number(bps || 0) / 100);
+  return v.toLocaleString("fa-IR", {maximumFractionDigits: 2}) + "٪";
+}
+function parsePercentBps(text) {
+  const norm = String(text || "").replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d))
+    .replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(",", ".").replace("٪", "").trim();
+  const v = parseFloat(norm);
+  if (!isFinite(v) || v < 0 || v > 100) return null;
+  return Math.round(v * 100);
+}
 function actionBtn(label, cls, fn) {
   const b = el("button", label, cls || "");
   b.addEventListener("click", async (ev) => {
@@ -393,6 +423,7 @@ async function render() {
     else if (currentTab === "licenses") await viewLics(view);
     else if (currentTab === "activations") await viewActs(view);
     else if (currentTab === "trial-claims") await viewTrials(view);
+    else if (currentTab === "affiliates") await viewAffiliates(view);
     else if (currentTab === "notifications") await viewNotifs(view);
     else if (currentTab === "security") await viewSec(view);
     else if (currentTab === "audit") await viewLog(view);
@@ -789,6 +820,27 @@ async function viewBizDetail(view, id) {
     dl.appendChild(dd);
   });
   card.appendChild(dl);
+  const affRow = el("div", null, "row");
+  const affSel2 = el("select");
+  const none2 = el("option", "بدون همکار"); none2.value = "";
+  affSel2.appendChild(none2);
+  try {
+    const affs = await api("/admin/api/affiliates");
+    affs.affiliates.forEach(a => {
+      const o = el("option", a.name + " (" + a.referral_code + ")");
+      o.value = a.id; affSel2.appendChild(o);
+    });
+  } catch (e) { /* بدون فهرست */ }
+  affSel2.value = b.affiliate_id || "";
+  affRow.appendChild(field("همکار فروش این کسب‌وکار", affSel2));
+  const affBtnWrap = el("div", null, "shrink");
+  affBtnWrap.appendChild(actionBtn("ثبت همکار", "primary", async () => {
+    await api("/admin/api/businesses/" + b.id + "/affiliate",
+      {method: "POST", body: {affiliate_id: affSel2.value}});
+    await viewBizDetail(view, b.id);
+  }));
+  affRow.appendChild(affBtnWrap);
+  card.appendChild(affRow);
   view.appendChild(card);
   const card2 = el("div", null, "card");
   card2.appendChild(el("h2", "فعال‌سازی‌های این کسب‌وکار"));
@@ -809,15 +861,30 @@ async function viewLics(view) {
   const days = el("input"); days.type = "number"; days.value = "365"; days.min = "1";
   const max = el("input"); max.type = "number"; max.value = "1"; max.min = "1";
   const note = el("input"); note.placeholder = "نام مشتری یا یادداشت";
+  const price = el("input"); price.type = "number"; price.min = "0";
+  price.placeholder = "قیمت فروش (تومان)";
+  const affSel = el("select");
+  const noneOpt = el("option", "بدون همکار"); noneOpt.value = "";
+  affSel.appendChild(noneOpt);
+  try {
+    const affs = await api("/admin/api/affiliates");
+    affs.affiliates.forEach(a => {
+      const o = el("option", a.name + " (" + a.referral_code + ")");
+      o.value = a.id; affSel.appendChild(o);
+    });
+  } catch (e) { /* فهرست همکاران در دسترس نیست */ }
   r.appendChild(field("طرح", plan));
   r.appendChild(field("مدت اعتبار (روز)", days));
   r.appendChild(field("بیشترین تعداد فعال‌سازی", max));
   r.appendChild(field("یادداشت", note));
+  r.appendChild(field("قیمت فروش (تومان)", price));
+  r.appendChild(field("همکار فروش", affSel));
   const btnWrap = el("div", null, "shrink");
   btnWrap.appendChild(actionBtn("ساخت کد مجوز", "primary", async () => {
     const data = await api("/admin/api/licenses", {method: "POST", body: {
       plan: plan.value, duration_days: parseInt(days.value, 10) || 365,
-      max_activations: parseInt(max.value, 10) || 1, note: note.value
+      max_activations: parseInt(max.value, 10) || 1, note: note.value,
+      affiliate_id: affSel.value, price_minor: parseInt(price.value, 10) || 0
     }});
     const banner = el("div", null, "banner");
     banner.appendChild(el("div", "کد مجوز فقط همین یک بار نمایش داده می‌شود؛ همین حالا آن را کپی کنید:", "muted"));
@@ -876,13 +943,188 @@ async function refreshLicenseTable(view) {
       monoCell(l.code_hint ? "…" + l.code_hint : "—"),
       faNum(l.activations_count) + " از " + faNum(l.max_activations),
       faNum(l.duration_days) + " روز",
+      l.price_minor ? faMoney(l.price_minor) : "—",
       l.latest_expires_at ? fmtTime(l.latest_expires_at) : "هنوز فعال نشده است",
       l.note, actionsCell(acts)
     ]);
   });
   card.appendChild(table(
-    ["شناسه", "طرح", "نوع", "وضعیت", "کد", "فعال‌سازی‌ها", "مدت", "پایان اعتبار", "یادداشت", "عملیات"], rows));
+    ["شناسه", "طرح", "نوع", "وضعیت", "کد", "فعال‌سازی‌ها", "مدت", "قیمت", "پایان اعتبار", "یادداشت", "عملیات"], rows));
   holder.appendChild(card);
+}
+
+async function viewAffiliates(view) {
+  const form = el("div", null, "card");
+  form.appendChild(el("h2", "ثبت همکار فروش"));
+  form.appendChild(el("p",
+    "پس از ثبت، نام کاربری و رمز عبور ساخته‌شده فقط یک بار نمایش داده می‌شود تا برای همکار بفرستید؛ رمز در سرور فقط به‌صورت هش ذخیره می‌شود.",
+    "muted"));
+  const r = el("div", null, "row");
+  const name = el("input"); name.placeholder = "نام همکار";
+  const username = el("input"); username.placeholder = "نام کاربری"; username.dir = "ltr";
+  const email = el("input"); email.placeholder = "ایمیل (اختیاری)"; email.dir = "ltr";
+  const phone = el("input"); phone.placeholder = "تلفن (اختیاری)"; phone.dir = "ltr";
+  const rate = el("input"); rate.placeholder = "مثلاً ۱۰ یا ۱۲٫۵"; rate.dir = "ltr";
+  const code = el("input"); code.placeholder = "خالی = ساخت خودکار"; code.dir = "ltr";
+  r.appendChild(field("نام همکار", name));
+  r.appendChild(field("نام کاربری", username));
+  r.appendChild(field("ایمیل", email));
+  r.appendChild(field("تلفن", phone));
+  r.appendChild(field("نرخ کمیسیون (درصد)", rate));
+  r.appendChild(field("کد معرف", code));
+  form.appendChild(r);
+  const activeWrap = el("div");
+  const active = el("input"); active.type = "checkbox"; active.checked = true;
+  active.style.width = "auto";
+  const activeLbl = el("label", "همکار فعال است");
+  activeLbl.appendChild(active);
+  activeWrap.appendChild(activeLbl);
+  form.appendChild(activeWrap);
+  let editingId = "";
+  const onEdit = (a) => {
+    editingId = a.id;
+    name.value = a.name; username.value = a.username; username.disabled = true;
+    email.value = a.email || ""; phone.value = a.phone || "";
+    rate.value = String(a.commission_bps / 100);
+    code.value = a.referral_code; active.checked = a.active;
+    submitBtn.textContent = "ذخیره ویرایش همکار";
+    window.scrollTo(0, 0);
+  };
+  const submitBtn = actionBtn("ثبت همکار و ساخت رمز عبور", "primary", async () => {
+    const bps = parsePercentBps(rate.value);
+    if (bps === null) { showErr("نرخ کمیسیون باید عددی بین ۰ تا ۱۰۰ درصد باشد."); return; }
+    const body = {name: name.value, username: username.value, email: email.value,
+      phone: phone.value, commission_bps: bps, referral_code: code.value,
+      active: active.checked};
+    if (editingId) {
+      await api("/admin/api/affiliates/" + editingId + "/update",
+        {method: "POST", body});
+      editingId = ""; username.disabled = false;
+      submitBtn.textContent = "ثبت همکار و ساخت رمز عبور";
+      await render();
+      return;
+    }
+    const data = await api("/admin/api/affiliates", {method: "POST", body});
+    showCredentials(form, data.username, data.password_once,
+      data.affiliate.referral_code);
+    await refreshAffiliateTables(view, onEdit);
+  });
+  form.appendChild(submitBtn);
+  view.appendChild(form);
+  const holder = el("div"); holder.id = "affiliate-tables";
+  view.appendChild(holder);
+  await refreshAffiliateTables(view, onEdit);
+}
+
+function showCredentials(form, username, password, referralCode) {
+  const banner = el("div", null, "banner");
+  banner.appendChild(el("div",
+    "مشخصات ورود همکار فقط همین یک بار نمایش داده می‌شود؛ آن را برای همکار بفرستید. نشانی داشبورد همکار: /affiliate",
+    "muted"));
+  banner.appendChild(el("div", "نام کاربری: " + username, "code mono"));
+  banner.appendChild(el("div", "رمز عبور: " + password, "code mono"));
+  if (referralCode) {
+    banner.appendChild(el("div", "کد معرف: " + referralCode, "code mono"));
+  }
+  banner.appendChild(actionBtn("کپی مشخصات ورود", "", async () => {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(
+        "نام کاربری: " + username + "\nرمز عبور: " + password +
+        (referralCode ? "\nکد معرف: " + referralCode : ""));
+    }
+  }));
+  form.insertBefore(banner, form.children[2]);
+}
+
+async function refreshAffiliateTables(view, onEdit) {
+  const holder = view.querySelector("#affiliate-tables");
+  if (!holder) return;
+  holder.textContent = "";
+  const data = await api("/admin/api/affiliates");
+  const card = el("div", null, "card");
+  card.appendChild(el("h2", "همکاران فروش (" + faNum(data.total) + ")"));
+  if (!data.affiliates.length) {
+    card.appendChild(el("div", "هنوز همکاری ثبت نشده است.", "empty"));
+  } else {
+    const rows = data.affiliates.map(a => {
+      const acts = [];
+      if (onEdit) acts.push(actionBtn("ویرایش", "", async () => onEdit(a)));
+      acts.push(actionBtn("بازنشانی رمز", "", async () => {
+        if (!confirm("رمز همکار " + a.name + " بازنشانی شود؟ نشست‌های او بسته می‌شود.")) return;
+        const res = await api("/admin/api/affiliates/" + a.id + "/reset-password",
+          {method: "POST", body: {}});
+        const form = view.querySelector(".card");
+        showCredentials(form, res.username, res.password_once, a.referral_code);
+        window.scrollTo(0, 0);
+      }));
+      acts.push(actionBtn(a.active ? "غیرفعال‌سازی" : "فعال‌سازی", "", async () => {
+        await api("/admin/api/affiliates/" + a.id + "/update", {method: "POST", body: {
+          name: a.name, email: a.email || "", phone: a.phone || "",
+          commission_bps: a.commission_bps, referral_code: a.referral_code,
+          active: !a.active}});
+        await render();
+      }));
+      acts.push(actionBtn("حذف", "danger", async () => {
+        if (!confirm("همکار " + a.name + " حذف شود؟")) return;
+        await api("/admin/api/affiliates/" + a.id + "/delete",
+          {method: "POST", body: {}});
+        await render();
+      }));
+      return row([
+        a.name, monoCell(a.username), monoCell(a.referral_code), rateFa(a.commission_bps),
+        a.active ? pill("active") : pill("disabled"),
+        faNum(a.totals.businesses), faNum(a.totals.active_licenses),
+        faMoney(a.totals.earned_minor),
+        faMoney(a.totals.pending_minor + a.totals.approved_minor),
+        faMoney(a.totals.paid_minor), actionsCell(acts)
+      ]);
+    });
+    card.appendChild(table(
+      ["نام", "نام کاربری", "کد معرف", "نرخ کمیسیون", "وضعیت", "کسب‌وکارها",
+       "مجوزهای فعال", "کسب‌شده", "در انتظار پرداخت", "پرداخت‌شده", "عملیات"], rows));
+  }
+  holder.appendChild(card);
+
+  const comms = await api("/admin/api/commissions");
+  const ccard = el("div", null, "card");
+  ccard.appendChild(el("h2", "دفتر کمیسیون‌ها (" + faNum(comms.total) + ")"));
+  if (!comms.commissions.length) {
+    ccard.appendChild(el("div",
+      "هنوز کمیسیونی ثبت نشده است؛ با فعال‌سازی مجوز پولیِ دارای قیمت و همکار، کمیسیون ساخته می‌شود.",
+      "empty"));
+  } else {
+    const rows = comms.commissions.map(c => {
+      const acts = [];
+      if (c.status === "pending") {
+        acts.push(actionBtn("تأیید", "primary", async () => {
+          await api("/admin/api/commissions/" + c.id + "/approve",
+            {method: "POST", body: {}});
+          await render();
+        }));
+      }
+      if (c.status === "pending" || c.status === "approved") {
+        acts.push(actionBtn("ثبت پرداخت", "", async () => {
+          await api("/admin/api/commissions/" + c.id + "/paid",
+            {method: "POST", body: {}});
+          await render();
+        }));
+        acts.push(actionBtn("لغو", "danger", async () => {
+          await api("/admin/api/commissions/" + c.id + "/cancel",
+            {method: "POST", body: {}});
+          await render();
+        }));
+      }
+      return row([
+        c.affiliate_name, c.business_name || "—", faMoney(c.price_minor),
+        rateFa(c.rate_bps), faMoney(c.amount_minor), pill(c.status),
+        fmtTime(c.created_at), c.note || "—", actionsCell(acts)
+      ]);
+    });
+    ccard.appendChild(table(
+      ["همکار", "کسب‌وکار", "مبلغ مجوز", "نرخ", "کمیسیون", "وضعیت", "تاریخ", "یادداشت", "عملیات"],
+      rows));
+  }
+  holder.appendChild(ccard);
 }
 
 async function viewActs(view) {

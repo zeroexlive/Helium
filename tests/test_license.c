@@ -84,6 +84,10 @@ int main(void) {
     CHECK(hl_license_status_get(db, &st) == HL_OK);
     CHECK(st.share_business == 1);
     CHECK(!strcmp(st.endpoint, "https://licenses.example.com"));
+    /* Affiliate referral code persists (trimmed) in encrypted state. */
+    CHECK(hl_license_set_affiliate_code(db, "  HEL-ABC123 ") == HL_OK);
+    CHECK(hl_license_status_get(db, &st) == HL_OK);
+    CHECK(!strcmp(st.affiliate_code, "HEL-ABC123"));
     /* Offline: only 72h provisional grace until server claim. */
     CHECK(hl_license_activate(db, "  helium ", "http://127.0.0.1:9", 0)
           == HL_OK);

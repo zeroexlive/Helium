@@ -117,6 +117,26 @@ badge, mark read/all, offline cache, and refresh on startup/manual.
 Server messages are plain text (optional link shown as text); they never
 execute actions or HTML. Lucas composes messages in the admin dashboard.
 
+## Affiliates (sales partners)
+
+The admin can register sales affiliates («همکاران فروش» tab) with a
+commission rate and referral code; the generated username/password is
+shown once for the admin to send manually (no email/SMS sending).
+Affiliates sign in at `/affiliate` and see only their own referred
+businesses, commission ledger, and payouts (Persian dashboard, separate
+session; no license codes or customer contact details).
+
+The desktop app has an optional «کد معرف» field in the setup license
+section and in Settings → مجوز و اشتراک, persisted locally in the
+encrypted license state and sent with trial claim, activation, and
+heartbeat. Attribution is first-touch on the server (first valid code
+wins; admin can reassign). Paid license activations create a commission
+of sale price × affiliate rate (rate snapshot, integer تومان) when the
+license has a price and an affiliate (license-assigned affiliate takes
+precedence over the business's first-touch affiliate); trials earn
+nothing. The admin approves/marks commissions paid; revoking a license
+cancels pending commissions.
+
 ## Limits
 
 - Backend not deployed; no domain/credentials in this repo.

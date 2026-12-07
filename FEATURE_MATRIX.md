@@ -140,8 +140,8 @@ Core acceptance §6.2 and the original acceptance scenario are tested.
 
 | Capability | Status | Evidence / gap |
 |---|---|---|
-| Go license server + admin dashboard | implemented, tested | `server/license/` stdlib-only, atomic JSON store, Ed25519 entitlements, businesses/licenses/activations/trial-claims/notifications/audit; `go vet` + 13 Go tests; not deployed |
+| Go license server + admin dashboard | implemented, tested | `server/license/` stdlib-only, atomic JSON store, Ed25519 entitlements, businesses/licenses/activations/trial-claims/notifications/audit, Persian admin + TOTP 2FA, affiliates with commission ledger + separate /affiliate dashboard; `go vet` + Go tests incl. race; not deployed |
 | Server-claimed 14-day trial (`Helium`) | implemented, tested | One online claim per hashed device/business identity; reinstall/same-business second trial refused; 72h offline provisional + disclosed marker; admin reset |
 | Read-only enforcement | implemented, tested | Core mutating APIs + host RPC deny writes without entitlement; reads/reports/PDF/backup allowed; `tests/test_license.c` |
-| Setup/Settings license UI + notification center | implemented | Endpoint (HTTPS except localhost), code activation, consent disclosure, days-left/<4-day reminder, bell popover with server messages |
+| Setup/Settings license UI + notification center | implemented | Endpoint (HTTPS except localhost), code activation, optional کد معرف referral field, consent disclosure, days-left/<4-day reminder, bell popover with server messages |
 | Docs | implemented | `docs/LICENSING.md`, `server/license/README.md` |

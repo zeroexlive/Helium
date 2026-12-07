@@ -51,11 +51,15 @@ type Business struct {
 	OS         string `json:"os,omitempty"`
 	AppVersion string `json:"app_version,omitempty"`
 	Consent    bool   `json:"consent"`
-	Status     string `json:"status"`
-	LicenseID  string `json:"license_id,omitempty"`
-	FirstSeen  int64  `json:"first_seen"`
-	LastSeen   int64  `json:"last_seen"`
-	Heartbeats int64  `json:"heartbeats"`
+	// AffiliateID is first-touch attribution (immutable from clients;
+	// admin may reassign). Empty = unattributed.
+	AffiliateID string `json:"affiliate_id,omitempty"`
+	AffiliateAt int64  `json:"affiliate_at,omitempty"`
+	Status      string `json:"status"`
+	LicenseID   string `json:"license_id,omitempty"`
+	FirstSeen   int64  `json:"first_seen"`
+	LastSeen    int64  `json:"last_seen"`
+	Heartbeats  int64  `json:"heartbeats"`
 }
 
 type License struct {
@@ -68,8 +72,13 @@ type License struct {
 	MaxActivations int    `json:"max_activations"`
 	Status         string `json:"status"` // "active", "revoked", "disabled"
 	Note           string `json:"note,omitempty"`
-	CreatedAt      int64  `json:"created_at"`
-	UpdatedAt      int64  `json:"updated_at"`
+	// AffiliateID optionally assigns this license to a sales affiliate;
+	// PriceMinor is the sale price in تومان minor units (integer) used
+	// for commission computation. Existing licenses have price 0.
+	AffiliateID string `json:"affiliate_id,omitempty"`
+	PriceMinor  int64  `json:"price_minor,omitempty"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 type Activation struct {
@@ -98,6 +107,44 @@ type TrialClaim struct {
 	ExpiresAt              int64    `json:"expires_at"`
 	Status                 string   `json:"status"` // "active", "reset", "expired"
 	LicenseID              string   `json:"license_id"`
+}
+
+// Affiliate is a sales partner registered by the admin. Only the salted
+// PBKDF2 password hash is stored; the generated password is shown once.
+type Affiliate struct {
+	ID            string `json:"id"`
+	Name          string `json:"name"`
+	Username      string `json:"username"`
+	Email         string `json:"email,omitempty"`
+	Phone         string `json:"phone,omitempty"`
+	CommissionBps int    `json:"commission_bps"` // 1000 = 10%
+	ReferralCode  string `json:"referral_code"`
+	PasswordHash  string `json:"password_hash"`
+	Active        bool   `json:"active"`
+	// SessionVersion invalidates affiliate sessions on password
+	// reset/change or disable.
+	SessionVersion int64 `json:"session_version"`
+	CreatedAt      int64 `json:"created_at"`
+	UpdatedAt      int64 `json:"updated_at"`
+	LastLoginAt    int64 `json:"last_login_at,omitempty"`
+}
+
+// Commission is one ledger entry created on a paid activation.
+// AmountMinor = PriceMinor * RateBps / 10000 (integer, snapshot rate).
+type Commission struct {
+	ID           string `json:"id"`
+	AffiliateID  string `json:"affiliate_id"`
+	BusinessID   string `json:"business_id,omitempty"`
+	LicenseID    string `json:"license_id"`
+	ActivationID string `json:"activation_id"`
+	PriceMinor   int64  `json:"price_minor"`
+	RateBps      int    `json:"rate_bps"`
+	AmountMinor  int64  `json:"amount_minor"`
+	Status       string `json:"status"` // pending|approved|paid|cancelled
+	Note         string `json:"note,omitempty"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
+	PaidAt       int64  `json:"paid_at,omitempty"`
 }
 
 type Notification struct {
@@ -148,6 +195,8 @@ type storeData struct {
 	Activations   []*Activation    `json:"activations"`
 	TrialClaims   []*TrialClaim    `json:"trial_claims"`
 	Notifications []*Notification  `json:"notifications"`
+	Affiliates    []*Affiliate     `json:"affiliates,omitempty"`
+	Commissions   []*Commission    `json:"commissions,omitempty"`
 	Acks          []*Ack           `json:"acks"`
 	Audit         []*AuditEntry    `json:"audit"`
 	Counters      map[string]int64 `json:"counters"`
@@ -161,6 +210,8 @@ func emptyStore() *storeData {
 		Activations:   []*Activation{},
 		TrialClaims:   []*TrialClaim{},
 		Notifications: []*Notification{},
+		Affiliates:    []*Affiliate{},
+		Commissions:   []*Commission{},
 		Acks:          []*Ack{},
 		Audit:         []*AuditEntry{},
 		Counters:      map[string]int64{},
@@ -232,6 +283,12 @@ func loadStoreFile(path string) (*storeData, error) {
 	}
 	if d.Notifications == nil {
 		d.Notifications = []*Notification{}
+	}
+	if d.Affiliates == nil {
+		d.Affiliates = []*Affiliate{}
+	}
+	if d.Commissions == nil {
+		d.Commissions = []*Commission{}
 	}
 	if d.Acks == nil {
 		d.Acks = []*Ack{}

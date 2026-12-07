@@ -273,6 +273,58 @@ GET  /admin/api/audit
 `target_type` is `broadcast`, `fingerprint`, `device`, or `business`
 (business id as shown in the dashboard).
 
+## Affiliates (sales partners)
+
+The admin registers affiliates in the «همکاران فروش» tab: name, unique
+username, optional email/phone, commission rate (percent, stored as
+basis points), referral code (auto-generated `HEL-XXXXXX`, editable),
+active toggle. On create (and on password reset) the generated password
+is shown **once** in a copyable box so the admin can send the
+username/password to the affiliate manually — there is no email/SMS
+sending. Only a salted PBKDF2 hash is stored; reset/disable invalidates
+affiliate sessions. Delete is refused when the affiliate has
+commissions, businesses, or assigned licenses (disable instead).
+
+Affiliates sign in at `/affiliate` (separate session cookie, CSRF, rate
+limit; admin and affiliate sessions cannot call each other's APIs) and
+see only their own data: referral code, rate, earned/pending/paid
+totals, referred businesses (name/status/plan/expiry/commission — no
+license codes, no contact details), commission ledger, and payout
+history, in the same Persian design system. They can change their own
+password.
+
+Attribution and commissions:
+
+- Trial claim, license activation/renewal, and heartbeat accept an
+  optional `affiliate_code`. The first valid code from an active
+  affiliate wins (first-touch) and client codes never change it later;
+  the admin can reassign a business's affiliate manually (audited).
+- License creation optionally assigns an affiliate and a sale price
+  (`price_minor`, integer تومان; existing licenses have price 0). A
+  license-assigned affiliate takes precedence for that activation's
+  commission.
+- A commission ledger entry is created on each new paid activation
+  (including renewal with a new code): `price × rate` with the rate
+  snapshot at that time, integer math, idempotent per activation.
+  Trials earn nothing. Status flow: pending → approved → paid (admin,
+  audited). Revoking a license cancels its pending commissions; paid
+  entries stay with a note.
+
+Admin API additions:
+
+```
+GET  /admin/api/affiliates
+POST /admin/api/affiliates {name,username,email,phone,commission_bps,referral_code,active}
+POST /admin/api/affiliates/{id}/update|reset-password|delete
+GET  /admin/api/commissions?affiliate_id=
+POST /admin/api/commissions/{id}/approve|paid|cancel
+POST /admin/api/businesses/{id}/affiliate {affiliate_id}
+POST /admin/api/licenses {..., affiliate_id, price_minor}
+POST /affiliate/login {username,password}
+GET  /affiliate/api/overview
+POST /affiliate/api/change-password {current_password,new_password}
+```
+
 ## Deployment notes
 
 - Put the server behind HTTPS (reverse proxy) in production: license codes,

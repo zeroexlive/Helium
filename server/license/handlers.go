@@ -37,6 +37,7 @@ type activateRequest struct {
 	BusinessIdentityHashes []string     `json:"business_identity_hashes"`
 	Consent                bool         `json:"consent"`
 	Business               BusinessInfo `json:"business"`
+	AffiliateCode          string       `json:"affiliate_code"`
 }
 
 // identityHashes is the validated/normalized form of the anti-cheat fields.
@@ -203,6 +204,7 @@ func (s *server) handleActivate(w http.ResponseWriter, r *http.Request, mode str
 			existing.LastSeen = now
 			status := "active"
 			biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, status, lic.ID, identity)
+			attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 			existing.BusinessID = biz.ID
 			res = result{*lic, *existing}
 			return nil
@@ -229,7 +231,9 @@ func (s *server) handleActivate(w http.ResponseWriter, r *http.Request, mode str
 		}
 		d.Activations = append(d.Activations, act)
 		biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, "active", lic.ID, identity)
+		attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 		act.BusinessID = biz.ID
+		createCommissionLocked(d, now, lic, act, biz)
 		action := "license.activate"
 		if mode == "renew" {
 			action = "license.renew"
@@ -279,6 +283,7 @@ func activateTrialLocked(d *storeData, now int64, req activateRequest, identity 
 		}
 		act.LastSeen = now
 		biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, "trial", lic.ID, identity)
+		attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 		act.BusinessID = biz.ID
 		return lic, act, nil
 	}
@@ -325,6 +330,7 @@ func activateTrialLocked(d *storeData, now int64, req activateRequest, identity 
 			}
 			act.LastSeen = now
 			biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, "trial", lic.ID, identity)
+			attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 			act.BusinessID = biz.ID
 			// Backfill a claim record so future reinstalls are caught.
 			d.TrialClaims = append(d.TrialClaims, &TrialClaim{
@@ -382,6 +388,7 @@ func activateTrialLocked(d *storeData, now int64, req activateRequest, identity 
 	}
 	d.TrialClaims = append(d.TrialClaims, claim)
 	biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, "trial", lic.ID, identity)
+	attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 	act.BusinessID = biz.ID
 	auditLocked(d, now, "client", "trial.activate", "license="+lic.ID+" claim="+claim.ID+" business="+biz.ID)
 	return lic, act, nil
@@ -468,6 +475,7 @@ type heartbeatRequest struct {
 	BusinessIdentityHashes []string     `json:"business_identity_hashes"`
 	Consent                bool         `json:"consent"`
 	Business               BusinessInfo `json:"business"`
+	AffiliateCode          string       `json:"affiliate_code"`
 	LicenseID              string       `json:"license_id"`
 	AppVersion             string       `json:"app_version"`
 	OS                     string       `json:"os"`
@@ -532,6 +540,7 @@ func (s *server) handleHeartbeat(w http.ResponseWriter, r *http.Request) {
 			validLic = &licCopy
 		}
 		biz := upsertBusinessLocked(d, now, req.DeviceID, req.BusinessFingerprint, req.Consent, req.Business, status, licenseID, identity)
+		attributeBusinessLocked(d, biz, req.AffiliateCode, now)
 		biz.Heartbeats++
 		if validAct != nil {
 			for _, a := range d.Activations {
