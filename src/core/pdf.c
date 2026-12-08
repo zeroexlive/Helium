@@ -150,6 +150,51 @@ static int load_doc(hl_db *db, int64_t doc_id, PdfDoc *d) {
  * Cairo embeds (subsets) it into the PDF. Search mirrors the UI font
  * search: $HELIUM_FONT_DIR, ./assets/fonts, installed share dir, build
  * font dir, system dirs. */
+static const char *vazirmatn_files[] = {"Vazirmatn-Regular.ttf",
+                                        "Vazirmatn-Medium.ttf",
+                                        "Vazirmatn-Bold.ttf", NULL};
+
+static int add_vazirmatn_files(FcConfig *config, const char *const *dirs) {
+    int found = 0;
+    for (int i = 0; i < 9; i++) {
+        if (!dirs[i] || !dirs[i][0]) continue;
+        for (int f = 0; vazirmatn_files[f]; f++) {
+            char path[1200];
+            snprintf(path, sizeof path, "%s/%s", dirs[i], vazirmatn_files[f]);
+            if (FcConfigAppFontAddFile(config, (const FcChar8 *)path))
+                found = 1;
+        }
+    }
+    return found;
+}
+
+/* Can fontconfig actually resolve family "Vazirmatn" (bold) to one of
+ * our files? Adding a file can report success while matching still
+ * falls back: CI run #26 on Windows printed "Fontconfig error: Cannot
+ * load default config file" and Pango fell back to Sans for every size,
+ * even though the files were added and the export otherwise succeeded.
+ * Probe the match the way Pango will do it, so a silent fallback turns
+ * into a loud, diagnosable failure instead of a wrong-font PDF. */
+static int vazirmatn_matchable(void) {
+    FcPattern *pat = FcPatternCreate();
+    if (!pat) return 0;
+    FcPatternAddString(pat, FC_FAMILY, (const FcChar8 *)"Vazirmatn");
+    FcPatternAddInteger(pat, FC_WEIGHT, FC_WEIGHT_BOLD);
+    FcConfigSubstitute(NULL, pat, FcMatchPattern);
+    FcDefaultSubstitute(pat);
+    FcResult res;
+    FcPattern *m = FcFontMatch(NULL, pat, &res);
+    int ok = 0;
+    if (m) {
+        FcChar8 *file = NULL;
+        if (FcPatternGetString(m, FC_FILE, 0, &file) == FcResultMatch && file)
+            ok = strstr((const char *)file, "Vazirmatn") != NULL;
+        FcPatternDestroy(m);
+    }
+    FcPatternDestroy(pat);
+    return ok;
+}
+
 static int register_vazirmatn(void) {
     static int done = 0, found = 0;
     if (done) return found;
@@ -179,17 +224,33 @@ static int register_vazirmatn(void) {
     dirs[7] = "/usr/local/share/fonts";
     dirs[8] = "/usr/share/fonts";
     dirs[9] = NULL;
-    static const char *files[] = {"Vazirmatn-Regular.ttf",
-                                  "Vazirmatn-Medium.ttf",
-                                  "Vazirmatn-Bold.ttf", NULL};
     FcInit();
-    for (int i = 0; i < 9; i++) {
-        if (!dirs[i] || !dirs[i][0]) continue;
-        for (int f = 0; files[f]; f++) {
-            char path[1200];
-            snprintf(path, sizeof path, "%s/%s", dirs[i], files[f]);
-            if (FcConfigAppFontAddFile(NULL, (const FcChar8 *)path))
+    found = add_vazirmatn_files(NULL, dirs);
+    if (found && vazirmatn_matchable()) return found;
+    /* The default fontconfig config cannot resolve our fonts. This is
+     * the normal state on Windows: vcpkg's fontconfig ships no usable
+     * fonts.conf (its default config path is deliberately invalid), so
+     * FcInit() cannot load one. Build an explicit config holding only
+     * our bundled files and make it the process-wide current config,
+     * then check again. This only triggers when the default config is
+     * already unusable for our fonts, so behaviour on a working
+     * Linux/macOS setup is unchanged. */
+    fprintf(stderr, "helium: fontconfig default config cannot resolve "
+                    "Vazirmatn; using explicit config\n");
+    FcConfig *cfg = FcConfigCreate();
+    if (cfg) {
+        if (add_vazirmatn_files(cfg, dirs)) {
+            FcConfigSetCurrent(cfg);
+            if (vazirmatn_matchable()) {
                 found = 1;
+                return found;
+            }
+            fprintf(stderr, "helium: WARNING: Vazirmatn still not "
+                            "matchable with explicit fontconfig config\n");
+        } else {
+            FcConfigDestroy(cfg);
+            fprintf(stderr, "helium: WARNING: no Vazirmatn files found "
+                            "for explicit fontconfig config\n");
         }
     }
     return found;
