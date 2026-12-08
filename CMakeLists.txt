@@ -106,12 +106,12 @@ if(HELIUM_PDF)
   find_package(PkgConfig QUIET)
   if(PkgConfig_FOUND)
     pkg_check_modules(HELIUM_PDF_DEPS IMPORTED_TARGET
-      pangocairo cairo fontconfig)
+      pangocairo cairo fontconfig pangoft2)
   endif()
 endif()
 if(HELIUM_REQUIRE_PDF AND NOT HELIUM_PDF_DEPS_FOUND)
   message(FATAL_ERROR
-    "HELIUM_REQUIRE_PDF=ON but pangocairo/cairo/fontconfig not found")
+    "HELIUM_REQUIRE_PDF=ON but pangocairo/cairo/fontconfig/pangoft2 not found")
 endif()
 
 # stb_image (public domain, v2.30) for barcode image-file decoding and

@@ -36,6 +36,7 @@ int hl_export_report_pdf(hl_db *db, const char *route_id, const char *title,
 #include <cairo.h>
 #include <cairo-pdf.h>
 #include <pango/pangocairo.h>
+#include <pango/pangofc-fontmap.h>
 #include <fontconfig/fontconfig.h>
 #include <math.h>
 #include "../helium_mark_asset.h"
@@ -154,6 +155,21 @@ static const char *vazirmatn_files[] = {"Vazirmatn-Regular.ttf",
                                         "Vazirmatn-Medium.ttf",
                                         "Vazirmatn-Bold.ttf", NULL};
 
+/* Paths of the Vazirmatn files successfully handed to fontconfig, for
+ * the Pango push below (at most one entry per file; deduped by path). */
+static char vazirmatn_added[3][1200];
+static int vazirmatn_added_n = 0;
+
+static void note_vazirmatn_added(const char *path) {
+    for (int i = 0; i < vazirmatn_added_n; i++)
+        if (!strcmp(vazirmatn_added[i], path)) return;
+    if (vazirmatn_added_n < 3) {
+        snprintf(vazirmatn_added[vazirmatn_added_n],
+                 sizeof vazirmatn_added[0], "%s", path);
+        vazirmatn_added_n++;
+    }
+}
+
 static int add_vazirmatn_files(FcConfig *config, const char *const *dirs) {
     int found = 0;
     for (int i = 0; i < 9; i++) {
@@ -161,8 +177,10 @@ static int add_vazirmatn_files(FcConfig *config, const char *const *dirs) {
         for (int f = 0; vazirmatn_files[f]; f++) {
             char path[1200];
             snprintf(path, sizeof path, "%s/%s", dirs[i], vazirmatn_files[f]);
-            if (FcConfigAppFontAddFile(config, (const FcChar8 *)path))
+            if (FcConfigAppFontAddFile(config, (const FcChar8 *)path)) {
                 found = 1;
+                note_vazirmatn_added(path);
+            }
         }
     }
     return found;
@@ -193,6 +211,64 @@ static int vazirmatn_matchable(void) {
     }
     FcPatternDestroy(pat);
     return ok;
+}
+
+/* Push the bundled Vazirmatn files into Pango's own font map and make
+ * the map rebuild its fontset. Registering with fontconfig is not
+ * enough: CI run #28 (Windows, Pango 1.58) still fell back to Sans for
+ * every size even though FcFontMatch resolved Vazirmatn — the raw
+ * fontconfig match and Pango's font map disagree. Reproduced locally
+ * (Pango 1.52): a layout created before the fonts are registered keeps
+ * resolving to the fallback even after registration, until
+ * pango_fc_font_map_cache_clear() — the map caches its fontset at
+ * first use and never re-reads fontconfig on its own. So after
+ * registering, force the map to know about our files: load them
+ * straight into the map (Pango >= 1.56) and clear any cached fontset.
+ * This runs once, inside register_vazirmatn(), before any layout
+ * exists in the normal flow — and it also repairs the case where a
+ * map already exists (e.g. the app created one for the UI). */
+static void push_vazirmatn_to_pango(void) {
+    PangoFontMap *map = pango_cairo_font_map_get_default();
+    if (!map) return;
+#ifdef PANGO_VERSION_CHECK
+#if PANGO_VERSION_CHECK(1, 56, 0)
+    for (int i = 0; i < vazirmatn_added_n; i++) {
+        if (!pango_font_map_add_font_file(map, vazirmatn_added[i]))
+            fprintf(stderr, "helium: WARNING: Pango could not load %s\n",
+                    vazirmatn_added[i]);
+    }
+#endif
+#endif
+    if (PANGO_IS_FC_FONT_MAP(map))
+        pango_fc_font_map_cache_clear(PANGO_FC_FONT_MAP(map));
+}
+
+/* Diagnostic: ask Pango itself what "Vazirmatn Bold 20" resolves to and
+ * say so loudly if it is not Vazirmatn. On a working setup this prints
+ * nothing; on CI it pinpoints whether the map or fontconfig is at
+ * fault, without needing a PDF inspection. */
+static void warn_if_pango_misses_vazirmatn(void) {
+    PangoFontMap *map = pango_cairo_font_map_get_default();
+    if (!map) return;
+    PangoContext *ctx = pango_context_new();
+    if (!ctx) return;
+    pango_context_set_font_map(ctx, map);
+    PangoFontDescription *desc =
+        pango_font_description_from_string("Vazirmatn Bold 20");
+    PangoFont *font = pango_font_map_load_font(map, ctx, desc);
+    if (font) {
+        PangoFontDescription *fd = pango_font_describe(font);
+        char *s = pango_font_description_to_string(fd);
+        if (s && !strstr(s, "Vazirmatn"))
+            fprintf(stderr,
+                    "helium: WARNING: Pango resolves Vazirmatn Bold 20 to '%s'\n",
+                    s);
+        g_free(s);
+        pango_font_description_free(fd);
+        g_object_unref(font);
+    }
+    pango_font_description_free(desc);
+    g_object_unref(ctx);
 }
 
 static int register_vazirmatn(void) {
@@ -226,7 +302,7 @@ static int register_vazirmatn(void) {
     dirs[9] = NULL;
     FcInit();
     found = add_vazirmatn_files(NULL, dirs);
-    if (found && vazirmatn_matchable()) return found;
+    if (!found || !vazirmatn_matchable()) {
     /* The default fontconfig config cannot resolve our fonts. This is
      * the normal state on Windows: vcpkg's fontconfig ships no usable
      * fonts.conf (its default config path is deliberately invalid), so
@@ -243,15 +319,20 @@ static int register_vazirmatn(void) {
             FcConfigSetCurrent(cfg);
             if (vazirmatn_matchable()) {
                 found = 1;
-                return found;
-            }
+            } else {
             fprintf(stderr, "helium: WARNING: Vazirmatn still not "
                             "matchable with explicit fontconfig config\n");
+            }
         } else {
             FcConfigDestroy(cfg);
             fprintf(stderr, "helium: WARNING: no Vazirmatn files found "
                             "for explicit fontconfig config\n");
         }
+    }
+    }
+    if (found) {
+        push_vazirmatn_to_pango();
+        warn_if_pango_misses_vazirmatn();
     }
     return found;
 }
