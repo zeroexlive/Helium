@@ -183,7 +183,11 @@ static int backup_restore_and_format(void) {
     remove("helium-test-backup.db"); remove("helium-test-backup.db.license");
     remove("helium-test-backup.db.license.key");
     remove("helium-test-marker.dat");
+#if defined(_WIN32)
+    _putenv("HELIUM_LICENSE_MARKER=helium-test-marker.dat");
+#else
     setenv("HELIUM_LICENSE_MARKER", "helium-test-marker.dat", 1);
+#endif
     hl_db *db = hl_open("helium-test.db", err, sizeof err);
     CHECK(db != NULL);
     /* Offline provisional trial so the file workspace can write. */
