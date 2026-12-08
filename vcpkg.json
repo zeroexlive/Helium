@@ -9,7 +9,7 @@
     "cairo",
     "fontconfig",
     "pkgconf",
-    "zxing-cpp"
+    "nu-book-zxing-cpp"
   ],
   "description": "Helium offline accounting desktop (Windows dependency manifest; Linux uses system packages)",
   "name": "helium",
