@@ -36,7 +36,7 @@ the optional ZXing-C++ barcode decoder wrapper and its test), and
 Barcode/QR invoice scanning («اسکن بارکد» in the invoice editors)
 decodes locally with ZXing-C++ when found at build time
 (`HELIUM_BARCODE`, default on; Debian/Ubuntu: `libzxing-dev`;
-Windows vcpkg manifest includes `zxing-cpp`; set
+Windows vcpkg manifest includes `nu-book-zxing-cpp`; set
 `HELIUM_REQUIRE_BARCODE=ON` to fail configure without it). Without
 ZXing the scan dialog shows an honest unavailable state and manual /
 USB keyboard-wedge entry still works. Live camera capture works on

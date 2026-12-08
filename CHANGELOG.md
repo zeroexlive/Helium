@@ -29,7 +29,7 @@
   with live Linux V4L2 camera preview (worker thread, YUYV/MJPEG/
   GREY/RGB24/BGR24, device selector, Persian device/permission
   errors), throttled local decoding via optional ZXing-C++
-  (`HELIUM_BARCODE`, vcpkg `zxing-cpp`; QR, DataMatrix, Aztec,
+  (`HELIUM_BARCODE`, vcpkg `nu-book-zxing-cpp`; QR, DataMatrix, Aztec,
   PDF417, EAN-13/8, UPC-A/E, Code128/39/93, ITF, Codabar), and
   continuous scanning that adds one unit per scan with ~1.2 s
   same-code debounce, merging into the existing line while keeping

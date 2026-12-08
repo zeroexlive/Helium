@@ -74,7 +74,7 @@
   stronger border but have no distinct pressed fill in CUI.
 - Barcode/QR scanning: decoding needs ZXing-C++ at build time
   (`HELIUM_BARCODE`, default on; Debian/Ubuntu `libzxing-dev`,
-  vcpkg `zxing-cpp`). Without it the scan dialog shows an honest
+  vcpkg `nu-book-zxing-cpp`). Without it the scan dialog shows an honest
   unavailable state and only manual/USB keyboard-wedge entry works.
   Live camera capture: Linux V4L2 (YUYV/MJPEG/GREY/RGB24/BGR24) and
   Windows Media Foundation (IMFSourceReader, RGB32/NV12/YUY2,
