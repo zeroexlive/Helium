@@ -233,9 +233,13 @@ static void push_vazirmatn_to_pango(void) {
 #ifdef PANGO_VERSION_CHECK
 #if PANGO_VERSION_CHECK(1, 56, 0)
     for (int i = 0; i < vazirmatn_added_n; i++) {
-        if (!pango_font_map_add_font_file(map, vazirmatn_added[i]))
-            fprintf(stderr, "helium: WARNING: Pango could not load %s\n",
-                    vazirmatn_added[i]);
+        GError *err = NULL;
+        if (!pango_font_map_add_font_file(map, vazirmatn_added[i], &err)) {
+            fprintf(stderr, "helium: WARNING: Pango could not load %s: %s\n",
+                    vazirmatn_added[i],
+                    err ? err->message : "unknown error");
+            g_clear_error(&err);
+        }
     }
 #endif
 #endif
