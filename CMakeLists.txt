@@ -392,6 +392,13 @@ if(NOT HELIUM_CORE_ONLY)
        assets/onboarding/tokens.json)
   install(FILES ${HELIUM_ONBOARDING_ASSETS}
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/assets/onboarding)
+  # Helium icon pack: 44 custom SVGs recreated from the approved
+  # icon-pack board (24x24 grid, #0E4E3B strokes, #22C55E accents);
+  # see assets/icons/README.md. Installed as data, not wired into
+  # the UI yet — nav/buttons still use the Lucide font in CUI.
+  file(GLOB HELIUM_ICON_PACK assets/icons/*.svg assets/icons/README.md)
+  install(FILES ${HELIUM_ICON_PACK}
+          DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/assets/icons)
   install(FILES migrations/001_init.sql
           DESTINATION ${CMAKE_INSTALL_DATADIR}/helium/migrations)
 endif()
